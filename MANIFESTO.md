@@ -1,0 +1,56 @@
+# Manifesto for Forensic Email
+
+## Email is evidence. Build it like evidence.
+
+Every day, courts convict and acquit on the basis of an email. Governments fall on the basis of an email. Careers end on the basis of an email.
+
+And every day, that email rests on nothing but trust in a server.
+
+We are told to trust that the provider did not alter it. To trust that the administrator did not fabricate it. To trust that the log was not rewritten. To trust that the key that signed it five years ago — a key that has since been rotated and deleted — once said what the provider now claims it said.
+
+**Trust is not proof. And in a criminal trial, trust is not enough.**
+
+## The asymmetry
+
+A citizen accused by an email cannot inspect the server that produced it. They cannot subpoena the signing key that no longer exists. They cannot prove a negative — that a message was *not* written, *not* altered, *not* backdated — when the only witness is the infrastructure of the accuser.
+
+A state that can fabricate the email that incriminates you does not need to fabricate anything else. The rest of the process — the warrant, the indictment, the trial — follows lawfully from a lie.
+
+This is true in every country, under every legal system, for every citizen. It is not a partisan claim. It is an architectural fact.
+
+## What we demand is small
+
+We do not demand that all email change. We do not demand that anyone publish their messages. We do not demand a new company, a new coin, or a new trusted authority.
+
+We demand four things, all of them already possible, all of them cheap:
+
+1. **That the author sign the message on their own device**, with a key the server never holds — so a server cannot forge authorship.
+2. **That the message be hashed with a fresh random salt** — so any alteration is detectable and the hash reveals nothing.
+3. **That delivery be proven by a signed receipt** — so existence is not confused with transmission.
+4. **That the hash be anchored in a public timechain, through a Merkle tree** — so time itself is witnessed by the world, not by the suspect.
+
+No content goes public. One 32-byte root per period anchors thousands of messages. The cost is a few dollars a day. The mathematics is fifty years old. The only thing missing is the decision to do it.
+
+## To Google, and to every provider
+
+You carry the world's official correspondence. That is not only a business. It is a public trust.
+
+Lead. Build the optional Forensic Mode. Publish it as an open standard. Invite your competitors to adopt the same format, so that a forensic email from Gmail verifies in Outlook, and vice versa. The provider that makes forgery mathematically infeasible will not lose trust — it will become the place trust lives.
+
+## To governments and courts
+
+Require forensic email for official acts. And when the state offers an email as evidence in a criminal case, require the verification bundle: the signature, the hash, the receipt, the Merkle proof, the anchor.
+
+If it verifies, admit it. If it does not verify, do not admit it on the word of a server log.
+
+A legal system that accepts "trust us" as proof has already decided who wins.
+
+## To everyone reading this
+
+An email that can be forged by the powerful is a weapon. An email that cannot be forged is a shield — for the innocent, for the whistleblower, for the journalist, for the official who did nothing wrong and needs to prove it.
+
+We publish this proposal in the open, in English and in Portuguese, so that it can be attacked, improved, translated, and implemented by anyone. No permission is needed. No one owns it.
+
+**Do not trust the server. Verify the mathematics.**
+
+*Read the full argument: [WHITEPAPER.md](WHITEPAPER.md)*

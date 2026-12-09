@@ -1,0 +1,269 @@
+# Architecture — Forensic Email Protocol (Draft v0.1)
+
+This document defines the protocol design at a level sufficient for an Internet-Draft. It is a draft for debate, not a final specification. Where a choice is open, the choice and its trade-offs are stated explicitly.
+
+Normative language (MUST / SHOULD / MAY) is used in the RFC 2119 sense, but nothing here is yet normative — it is a proposal for what *should become* normative.
+
+---
+
+## 1. Overview and message flow
+
+```
+  Author device                 Sender server              Recipient server           Recipient device
+ ┌─────────────┐                 ┌──────────────┐           ┌────────────────┐         ┌──────────────┐
+ │ compose     │                 │              │           │                │         │              │
+ │ canonicalize│                 │  transmit    │           │  verify hash   │         │ verify       │
+ │ salt + hash │─── H, sig ───▶  │  (SMTP,      │── H ───▶  │  sign receipt  │── R ─▶  │ signature,   │
+ │ sign(H)     │                 │   unchanged) │           │  R = sign(H)   │         │ receipt,     │
+ └─────────────┘                 └──────────────┘           └────────────────┘         │ Merkle proof │
+       ▲                                                                            └──────────────┘
+       │                                                                                    │
+       └────────────── Anchor service (provider or independent) ─────────────────────────────┘
+                        collects H and R over a period → Merkle tree → root → public timechain
+```
+
+The **verification bundle** for a message is the portable exhibit:
+
+```
+{
+  "message":        <canonical message bytes>,
+  "salt":           <32 bytes, base64>,
+  "hash":           <32 bytes, base64, SHA-256>,
+  "author_signature": <signature over hash, algorithm + key id + certificate>,
+  "delivery_receipt": <signed receipt over hash, signer + timestamp>,
+  "merkle_proof":   <list of sibling hashes + index + root>,
+  "anchor":         <timechain id, block height/hash, transaction id, timestamp>
+}
+```
+
+A verifier needs no account, no provider cooperation, and no network access to the provider. It needs: the bundle, the author's public key / certificate chain, and a copy of (or a trusted view of) the timechain.
+
+---
+
+## 2. Canonicalization
+
+Two implementations MUST produce the same hash for the same message. That requires a canonical form *before* hashing.
+
+### 2.1 Canonical body
+
+- The body is the MIME body as transmitted, after decoding transfer encodings (quoted-printable, base64) to raw bytes, and before any provider-added footer, disclaimer, or tracking pixel is appended.
+- Line endings are normalized to CRLF. Trailing whitespace on each line is stripped. A single trailing CRLF is enforced.
+- Character encoding is normalized to UTF-8. Messages that cannot be losslessly converted to UTF-8 MUST be hashed in their original byte form, with the encoding recorded in the canonicalization header.
+
+### 2.2 Critical headers
+
+The following headers, in this order, in lowercase, with values trimmed and with folding whitespace collapsed to a single space, are included:
+
+`from`, `to`, `cc`, `date`, `subject`, `message-id`, `in-reply-to`, `references`
+
+Any other header that the author wishes to bind MAY be included, listed explicitly in a `Forensic-Covered-Headers` header. Headers added by intermediaries after signing (e.g., `Received`, `Authentication-Results`, `DKIM-Signature`) are NOT covered — they are transport metadata, not author content, and covering them would make the hash fragile.
+
+### 2.3 Attachments
+
+Each attachment is hashed independently (`SHA-256` of its raw bytes), and the list of attachment hashes, in order, is included in the hashed input. This allows a verifier to identify *which* attachment changed, if any.
+
+### 2.4 Hash input
+
+```
+hash_input =  "FE1" || 0x00 ||
+              canonical_body ||
+              0x00 || covered_headers ||
+              0x00 || attachment_hashes ||
+              0x00 || salt
+H = SHA-256(hash_input)
+```
+
+`"FE1"` is the domain-separation tag for Forensic Email v1. Domain separation prevents cross-protocol confusion (the same hash being mistaken for a hash of something else).
+
+---
+
+## 3. Author signature
+
+### 3.1 What is signed
+
+The author signs `H` — not the body directly. Signing `H` binds the signature to the body, the headers, the attachments, and the salt in one operation.
+
+### 3.2 Algorithms
+
+- **Default (v1):** Ed25519 (RFC 8032). Small signatures, fast verification, no trusted setup.
+- **Also supported:** ECDSA P-256 (for compatibility with existing S/MIME / hardware keys), RSA-PSS 3072+ (legacy compatibility only).
+- **Reserved:** ML-DSA (FIPS 204) — see §6.
+
+The signature format is CMS (Cryptographic Message Syntax, RFC 5652) for S/MIME compatibility, with a compact detached JWS-style encoding permitted for the native mode.
+
+### 3.3 Long-term validation (LTV)
+
+A forensic signature MUST be verifiable long after the signing certificate expires. Therefore the signature bundle MUST include, at signing time or at first receipt:
+
+- The full certificate chain;
+- An OCSP response or CRL covering the signing certificate at signing time (embedded, not fetched later);
+- A trusted timestamp (RFC 3161) over the signature, OR the timechain anchor itself as the timestamp (the anchor is the stronger proof, and is always present in Forensic-Full mode).
+
+A verifier MUST accept a signature whose certificate has expired, provided the embedded revocation status shows it was valid at signing time and the anchor proves the signature existed before expiry.
+
+### 3.4 Key identifiers and headers
+
+New headers (all prefixed `X-Forensic-` in v0.1; to be renamed in the IETF draft):
+
+```
+X-Forensic-Version: 1
+X-Forensic-Hash: base64(H)
+X-Forensic-Salt: base64(salt)
+X-Forensic-Signature: base64(signature); alg=ed25519; keyid=...
+X-Forensic-Covered-Headers: from to cc date subject message-id
+```
+
+Headers are informational: the authoritative values are in the verification bundle. Headers exist so that a mail client can display a "forensic" badge without fetching the bundle.
+
+---
+
+## 4. Delivery receipt
+
+### 4.1 Format
+
+A receipt is a signed JSON object (JWS) or CMS object containing:
+
+```
+{
+  "type": "forensic-delivery-receipt",
+  "version": 1,
+  "message_hash": H,
+  "recipient": "<recipient address>",
+  "received_at": "<RFC 3339 timestamp, recipient clock>",
+  "signer": "<recipient server or client identity>",
+  "signer_key_id": "...",
+  "signature": "..."
+}
+```
+
+The recipient signs `H`, not the message content — so the recipient does not need to retain the content to prove receipt, and the receipt can be stored and anchored independently.
+
+### 4.2 Who signs
+
+- **Level 1 (server receipt):** The recipient's mail server signs on receipt. This proves the message reached the recipient's provider.
+- **Level 2 (client receipt):** The recipient's mail client signs when the message is opened or explicitly acknowledged. This proves the message reached the recipient's device. Level 2 is optional and privacy-sensitive (it reveals read behavior); it MUST be opt-in by the recipient.
+
+Forensic-Full mode requires Level 1. Level 2 is an additional assurance for high-value mail.
+
+### 4.3 Signed non-delivery
+
+If a message is rejected, bounced, quarantined, or held, the recipient's server MUST return a signed non-delivery object of the same format with `"type": "forensic-non-delivery"` and a machine-readable reason code. Silence is not an acceptable outcome: a sender who receives neither a receipt nor a signed non-delivery within a defined window has evidence of a *gap*, which is itself informative in a dispute.
+
+---
+
+## 5. Merkle trees and timechain anchoring
+
+### 5.1 Batching
+
+Over a fixed period `T` (recommended: 10 minutes; configurable per anchorer, but MUST be published), the anchorer collects:
+
+- All message hashes `H` submitted for anchoring in that period;
+- All receipt hashes `SHA-256(receipt)` in that period.
+
+The list is sorted (by hash value) to make the tree deterministic and to prevent the anchorer from leaking ordering information. The sorted list is the leaf set.
+
+### 5.2 Tree construction
+
+- Leaves are `SHA-256(0x00 || H)`; internal nodes are `SHA-256(0x01 || left || right)` (the RFC 6962 / Certificate Transparency domain separation, preventing second-preimage attacks between leaves and nodes).
+- Odd nodes are duplicated (standard Merkle construction).
+- The root `R` is 32 bytes.
+
+### 5.3 Transparency log (recommended intermediate layer)
+
+Before (or alongside) timechain anchoring, the anchorer SHOULD publish `R` and the leaf set's hashes to an append-only transparency log (e.g., Trillian, following the Certificate Transparency model, RFC 6962). The log provides:
+
+- Fast, public, auditable publication of roots without waiting for a block;
+- A signed tree head that can be monitored for forks or omissions;
+- A place where independent monitors can check that a given hash was included.
+
+The log is *not* the ultimate trust anchor — a log operator could, in principle, fork the log — but the timechain anchor of the log's signed tree head makes a fork detectable and, for practical purposes, infeasible to hide.
+
+### 5.4 Timechain anchoring
+
+The root `R` is anchored by embedding it in a public timechain transaction. Reference implementation: Bitcoin, via OpenTimestamps (an `OP_RETURN` output containing `R`, or an OTS proof). The anchor record is:
+
+```
+{
+  "chain": "bitcoin",
+  "block_height": N,
+  "block_hash": "...",
+  "block_time": "<timestamp>",
+  "txid": "...",
+  "root": R
+}
+```
+
+The anchorer SHOULD publish the anchor record publicly and return it to the sender and recipient with the Merkle proof.
+
+### 5.5 Multi-chain anchoring
+
+The standard MUST permit the same root to be anchored in more than one chain. High-value deployments SHOULD anchor in at least two independent chains. The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
+
+### 5.6 Inclusion proof
+
+For a leaf `H_i`, the proof is the list of sibling hashes on the path from the leaf to the root, plus the leaf index. Verification is:
+
+```
+h = leaf_hash(H_i)
+for each (sibling, is_left) in proof:
+    h = hash_node(sibling, h) or hash_node(h, sibling)
+assert h == R
+assert R is anchored in the stated block
+```
+
+Proof size is `O(log n)`. For `n = 1,000,000`, about 20 hashes (~640 bytes).
+
+---
+
+## 6. Post-quantum readiness
+
+Classical signatures (Ed25519, ECDSA) are secure today against classical adversaries, but a cryptographically relevant quantum computer would break them retroactively: an attacker who records a signature today could forge one tomorrow, and — more importantly for an archive — could claim that a *genuine* signature from the past was forged by a quantum computer, casting doubt on the whole archive.
+
+Mitigations:
+
+- The verification-bundle format reserves a `pq_signature` field for a second signature using ML-DSA (FIPS 204). Deployments SHOULD add a post-quantum signature alongside the classical one as soon as hardware and library support permits.
+- The hash (SHA-256) is quantum-resistant in the relevant sense (Grover's algorithm gives only a quadratic speedup; SHA-256 remains secure at 128-bit post-quantum security). No change is needed to the hash.
+- The Merkle-tree / timechain layer is hash-based and therefore quantum-resistant by construction. Even if all signatures were broken, the *time* proof survives: the hash existed no later than the anchor, regardless of who signed it.
+
+This is a deliberate design property: **time is proven by hashes, not by signatures.** Signatures prove authorship; hashes prove time. The two fail independently.
+
+---
+
+## 7. Verification
+
+A verifier (open-source, offline-capable) takes a verification bundle and:
+
+1. Recomputes `H` from the message + salt + covered headers + attachment hashes, and checks it matches the bundle's hash.
+2. Verifies the author signature over `H` against the author's public key / certificate chain, including LTV status.
+3. Verifies the delivery receipt signature over `H`.
+4. Recomputes the Merkle root from `H` and the inclusion proof, and checks it matches the bundle's root.
+5. Checks that the root is anchored in the stated block (by consulting a local copy of the chain, a trusted block explorer, or an OTS proof).
+6. Outputs a human-readable verdict: **VERIFIED** (all checks pass), **PARTIAL** (e.g., anchor verifies but receipt is missing), or **FAILED** (with the specific check that failed).
+
+The verifier MUST NOT require an account with any provider, and MUST NOT contact the sender's or recipient's provider. Verification that requires the cooperation of the accused party is not verification.
+
+---
+
+## 8. Graduated modes
+
+| Mode | Signature | Hash | Receipt | Anchor | Use case |
+|------|-----------|------|---------|--------|----------|
+| **Forensic-Lite** | — | ✓ | — | ✓ | Low-friction timestamping; proves existence by a time |
+| **Forensic-Standard** | ✓ | ✓ | — | ✓ | Authorship + time; no delivery proof |
+| **Forensic-Full** | ✓ | ✓ | ✓ | ✓ | Authorship + delivery + time; the recommended mode for official acts |
+
+A message MUST declare its mode in its headers, and a verifier MUST report the mode. A Lite message MUST NOT be presented as if it proved authorship or delivery.
+
+---
+
+## 9. Open design questions
+
+1. **Canonicalization of HTML and rich text.** The canonical form for HTML bodies — whether to hash the raw HTML, a normalized DOM, or the plain-text rendering — needs a decision, with a test suite.
+2. **Anchorer identity and aggregation.** Should roots mix hashes from many organizations (better privacy) or be per-organization (simpler accountability)? The draft recommends mixing, with a per-organization opt-out.
+3. **Receipt clock trust.** A recipient's clock can be wrong or manipulated. Should receipts require a trusted timestamp (RFC 3161) as well as the recipient's own timestamp? The draft recommends: recipient timestamp for immediacy, plus the anchor as the authoritative "no later than" bound.
+4. **Revocation semantics.** If an author's key is reported compromised *after* a message was anchored, what should a verifier conclude? Proposed rule: the message remains verified as of the anchor time if the compromise is reported after the anchor; it is flagged if the compromise predates the anchor and the key was already revoked. This needs legal input, not just technical input.
+5. **Header naming and IETF registration.** `X-Forensic-*` is provisional. The Internet-Draft should register proper header names and a media type for the verification bundle.
+
+---
+
+*See [WHITEPAPER.md](WHITEPAPER.md) for the argument, [THREAT_MODEL.md](THREAT_MODEL.md) for the adversary model, and [proof-of-concept/](proof-of-concept/) for a working demo of the Merkle layer.*

@@ -1,0 +1,153 @@
+# Forensic Email — An Auditable, Time-Anchored Standard for Email as Legal Evidence
+
+> **Email is treated as evidence. It is not built to be evidence.**
+>
+> Today, an email can be fabricated, altered, or backdated with the connivance — or the compromise — of the central servers that carry it. DKIM, SPF, and DMARC prove that *a server* sent something. They do not prove that *a human* wrote it, that it was actually delivered, or that it existed at the claimed time.
+>
+> This project proposes an open, optional **Forensic / Auditable Email** mode that removes blind trust in the server — without publishing any content.
+
+**Português:** [README.pt-BR.md](README.pt-BR.md) · **Whitepaper (EN):** [WHITEPAPER.md](WHITEPAPER.md) · **Whitepaper (PT-BR):** [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) · **Manifesto (EN):** [MANIFESTO.md](MANIFESTO.md) · **Manifesto (PT-BR):** [MANIFESTO.pt-BR.md](MANIFESTO.pt-BR.md)
+
+---
+
+## The problem in one paragraph
+
+In court, in Congress, in a company investigation, and in journalism, an email is routinely treated as a document: who wrote it, when, to whom, and what it said. But the architecture of email was designed for delivery, not for proof.
+
+If sender and recipient use the same provider — Gmail to Gmail, Workspace to Workspace, Outlook to Outlook — a single operator controls both ends, both mailboxes, the logs, and (historically) the signing keys. An insider, an attacker who compromised the infrastructure, or a provider coerced by a state can:
+
+1. **Fabricate** a message that was never written;
+2. **Alter** a real message and re-sign it;
+3. **Backdate** a message by re-signing it with an old key or by rewriting logs;
+4. **Deny** a real message by deleting it from both mailboxes and the logs.
+
+DKIM does not prevent any of this. DKIM is a *server* signature, not an *author* signature. It expires in practice when keys rotate and old DNS records disappear. And a timestamp from the same server that is accused of forgery is not independent evidence — it is the suspect testifying for itself.
+
+This is not a hypothetical edge case. It goes to the heart of criminal law in every country: forgery of documents, procedural fraud, obstruction of justice, spoliation of evidence, and the chain of custody. When the original proof is vulnerable, everything built on it falls — the "fruit of the poisonous tree."
+
+## The proposal in one paragraph
+
+Add an **optional, open, interoperable Forensic Mode** to email — first for Google Workspace Enterprise / Government and Gmail, then as an IETF open standard for every provider — built on four pillars that together remove blind trust in any single server:
+
+| # | Pillar | What it proves | What it removes |
+|---|--------|----------------|-----------------|
+| 1 | **Local author signature** | The human author signed this exact content, on their own device, with a key the server never holds | Forgery by a server admin or a compromised cloud |
+| 2 | **Salted cryptographic hash** | This exact body, attachments, and critical headers existed, byte for byte | Silent alteration; brute-force guessing of short messages from a public hash |
+| 3 | **Signed delivery receipt** | The recipient (or their server) received *this* hash, at *this* time | "Drawer proof" — a timestamp that proves existence but not transmission or receipt |
+| 4 | **Public timechain anchoring via Merkle trees** | This hash existed no later than a public, immutable, independently verifiable point in time | Backdating, retroactive fabrication, and key-rotation amnesia |
+
+No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Privacy is preserved at 100%. The cost is negligible: one anchor can cover an entire organization, or the entire world, for a period.
+
+See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCHITECTURE.md) for the protocol design, [THREAT_MODEL.md](THREAT_MODEL.md) for the adversary model, and [LEGAL.md](LEGAL.md) for the criminal-law implications in Brazil, the United States, and the EU.
+
+## Why this matters beyond technology
+
+- **Criminal law:** A forged email can convict the innocent or acquit the guilty. A provably authentic email can do the opposite. The standard of proof should not depend on trusting the accused's own infrastructure.
+- **Public administration:** Orders, authorizations, and approvals sent by email by public officials must be auditable years later, after governments change and keys rotate.
+- **Corporate accountability:** Internal approvals, whistleblower reports, and compliance records must survive a hostile administrator.
+- **Journalism and history:** Leaked or archived emails are only as credible as their chain of custody. A time-anchored hash turns "trust us" into "verify it yourself."
+- **Every citizen:** If the state can fabricate the email that incriminates you, no procedural safeguard downstream can save you.
+
+## What this project is — and is not
+
+**It is:**
+- A public proposal for an open standard, addressed first to Google (Gmail / Workspace) and then to the IETF, Microsoft, Apple, Proton, and every provider;
+- A whitepaper and a manifesto, in English and Portuguese, for public debate;
+- A concrete architecture and a working proof of concept (Merkle-tree anchoring demo);
+- An invitation: improve it, attack it, implement it.
+
+**It is not:**
+- A product, a company, or a claim that any provider has committed a forgery;
+- A replacement for email, PGP, or S/MIME — it builds on them;
+- A demand that all email become forensic. The mode is **optional** and **opt-in per message, per user, or per organization**. Ordinary email stays ordinary.
+- A blockchain product pitch. The timechain is used only as a public, append-only clock — one 32-byte anchor per batch. Any public timechain (Bitcoin via OpenTimestamps is the reference design) or a multi-chain anchor works.
+
+## The four pillars, in brief
+
+### 1. Local author signature — authorship, not session
+
+The message is signed on the sender's device with a private key under the author's exclusive control: S/MIME, PGP, or natively integrated hardware keys / FIDO2 / official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). The server never holds the key and cannot sign on the author's behalf. A server that wants to forge a message would need the author's device or hardware key — not just admin access.
+
+*Improvement over the original draft:* the signature must cover the salted hash (Pillar 2), not just the body, and must be a long-term validation (LTV) signature with embedded revocation status, so it remains verifiable decades later even after the certificate expires (see ARCHITECTURE.md §3).
+
+### 2. Salted hash — integrity and privacy
+
+`H = SHA-256(canonical body || attachments || critical headers || salt)`
+
+A random 256-bit salt/nonce per message prevents dictionary and brute-force attacks against short, predictable messages ("Approved.", "Yes."). The hash is the message's fingerprint: any one-byte change produces a completely different hash. The salt is stored with the message (it is not secret — it only prevents precomputation), and the content itself never leaves the mailboxes.
+
+### 3. Signed delivery receipt — transmission, not just existence
+
+A timestamp alone proves a file existed. It does not prove it was *sent to* or *received by* anyone. The protocol therefore requires a signed receipt: the recipient's server (and, in the strongest mode, the recipient's client) signs the hash it received and returns a verifiable receipt. This closes the loop: send → receive → receipt, each step signed by a different party. The receipt is itself hashed and anchored (Pillar 4).
+
+*Improvement:* receipts use the existing MDN / DSN concepts (RFC 8098, RFC 3464) but with a cryptographic signature over the hash, and with a "receipt of non-delivery" that is equally signed — so a provider cannot silently suppress a message and later claim it was never sent.
+
+### 4. Public timechain anchoring — immutable time
+
+Periodically (e.g., every 10 minutes), all message hashes and receipts of that period are grouped into a Merkle tree. Only the tree's root — 32 bytes — is anchored in a public timechain (Bitcoin, via OpenTimestamps, is the reference; see ARCHITECTURE.md §5 for multi-chain anchoring). Anyone, years later, can verify:
+
+- the message hashes to the leaf,
+- the leaf is in the tree (Merkle proof, logarithmic size),
+- the root is in a block with a known timestamp,
+- therefore the message existed **no later than** that block.
+
+Backdating would require rewriting the public chain — not just one provider's logs. Rotating a DKIM key no longer erases history, because history is anchored outside the provider.
+
+## Proof of concept
+
+[`proof-of-concept/`](proof-of-concept/) contains a small, dependency-free Python demo:
+
+- builds a salted hash for a message,
+- signs it (Ed25519, standing in for a hardware key),
+- builds a Merkle tree over a batch of messages and receipts,
+- produces a Merkle inclusion proof,
+- verifies the whole chain offline.
+
+```bash
+cd proof-of-concept
+python3 merkle_demo.py
+python3 -m pytest test_merkle_demo.py -q
+```
+
+It proves the *mechanism*, not the *deployment*. Deployment needs the provider, the client, and the standard — that is what this proposal asks for.
+
+## Suggested implementation path
+
+See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full path. In short:
+
+1. **Phase 0 — Standard (months 0–6):** Publish as an Internet-Draft; form a working group with Google, Microsoft, and independent cryptographers; freeze the canonicalization, hash, and Merkle formats.
+2. **Phase 1 — Client signing (months 3–9):** Workspace/Gmail adds opt-in local signing with hardware keys and S/MIME LTV; the client displays a "forensic" badge and stores the salt + signature as standard headers.
+3. **Phase 2 — Receipts (months 6–12):** Signed delivery receipts between providers that support the standard; receipts stored alongside the message.
+4. **Phase 3 — Anchoring (months 9–15):** Provider (or an independent anchor service) batches hashes into Merkle trees and anchors roots on a public timechain; a public verifier lets anyone check a message without an account.
+5. **Phase 4 — Ecosystem (months 12+):** Other providers adopt the same format; courts, archives, and e-discovery tools accept the verification bundle as a standard exhibit; post-quantum signatures (ML-DSA) are added alongside classical ones.
+
+## Files in this repository
+
+| File | Contents |
+|------|----------|
+| `WHITEPAPER.md` / `WHITEPAPER.pt-BR.md` | Full technical and legal argument (EN / PT-BR) |
+| `MANIFESTO.md` / `MANIFESTO.pt-BR.md` | Short public manifesto for debate (EN / PT-BR) |
+| `ARCHITECTURE.md` | Protocol design: canonicalization, signatures, Merkle trees, anchoring, verification |
+| `THREAT_MODEL.md` | Adversaries, capabilities, and what each pillar does — and does not — defend against |
+| `LEGAL.md` | Criminal-law and procedural implications (Brazil, US, EU) and evidentiary standards |
+| `IMPLEMENTATION.md` | Implementation suggestions, rollout phases, costs, open questions |
+| `proof-of-concept/` | Working Merkle-tree / signing demo in Python |
+| `CONTRIBUTING.md` | How to contribute, attack, or improve the proposal |
+
+## Open questions — we need your help
+
+- Should anchoring be done by each provider, by an independent non-profit anchor service, or by both (dual anchoring)?
+- One timechain or several? Bitcoin only, or Bitcoin + a second chain for redundancy?
+- How should key loss, key compromise, and author death be handled for long-term verification?
+- Should the receipt be mandatory for forensic mode, or is anchoring alone enough for some use cases?
+- What is the right granularity: per-message anchoring for high-value mail, batched anchoring for everything else?
+
+Open an issue. Attack the design. The proposal is stronger for it.
+
+## License
+
+MIT. This is a public proposal: copy it, translate it, send it to your provider, your parliament, your court. No permission needed.
+
+---
+
+*This repository is a proposal for public debate. It does not allege that any provider has forged any email. It argues that the architecture should make forgery mathematically infeasible — so that nobody ever needs to trust a denial or an accusation on faith alone.*

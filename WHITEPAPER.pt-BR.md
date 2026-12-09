@@ -1,0 +1,266 @@
+# E-mail Forense: Um Padrão Auditável e Ancorado no Tempo para o E-mail como Prova Jurídica
+
+**Versão:** 0.1 — Proposta para debate público
+**Status:** Rascunho. Não é um padrão. Não é uma implementação. É um convite para construir um.
+**Idiomas:** Português (este arquivo) · English: [WHITEPAPER.md](WHITEPAPER.md)
+
+---
+
+## Resumo
+
+O e-mail é tratado por tribunais, governos, empresas, jornalistas e historiadores como um documento — com autor, data, destinatários e um conteúdo capaz de decidir um julgamento, encerrar uma carreira ou mover um mercado. O e-mail nunca foi desenhado para ser um documento. Foi desenhado para entregar texto entre servidores que confiavam uns nos outros.
+
+Este whitepaper argumenta que a distância entre *como o e-mail é usado* e *como o e-mail é construído* é hoje um risco jurídico sistêmico, e propõe um remédio concreto, opcional, aberto e barato: um modo de **E-mail Forense / Auditável** construído sobre quatro camadas integradas — (1) assinatura local do autor, (2) hash criptográfico com sal, (3) recibo assinado de entrega e (4) ancoragem em timechain pública das raízes de árvores de Merkle — que, juntas, eliminam a confiança cega em qualquer servidor central, preservam a privacidade do conteúdo em 100% e produzem uma prova que pode ser verificada de forma independente, anos depois, por qualquer pessoa, sem pedir ao provedor que ateste a si mesmo.
+
+A proposta é dirigida primeiro ao Google (Gmail / Google Workspace), o maior provedor de e-mail institucional do mundo, e depois à IETF e a todos os demais provedores, como padrão aberto. É deliberadamente incremental, retrocompatível e opt-in. O e-mail comum não é tocado.
+
+---
+
+## 1. Contexto e relevância jurídica
+
+### 1.1 O e-mail já é um documento jurídico na prática
+
+Em praticamente todas as jurisdições:
+
+- Um e-mail de um agente público ordenando, autorizando ou aprovando um ato é tratado como ato oficial, ou ao menos como prova de um ato.
+- Um e-mail entre executivos aprovando uma transação é tratado como registro corporativo.
+- Um e-mail produzido em discovery (*e-discovery*, produção de provas) é tratado como documento cuja autenticidade pode decidir um caso.
+- Um e-mail vazado para a imprensa é tratado pelo público como prova do que foi dito, por quem e quando.
+
+Os tribunais se adaptaram a essa realidade com regras sobre autenticação (por exemplo, a Regra 901 das Federal Rules of Evidence, nos EUA), cadeia de custódia (no Brasil, art. 158-A e seguintes do Código de Processo Penal, introduzidos pela Lei 13.964/2019) e assinaturas eletrônicas (por exemplo, o Regulamento eIDAS 910/2014, na UE). Mas todas essas regras pressupõem, explícita ou implicitamente, que o registro subjacente *é capaz* de ser autenticado. Este texto argumenta que, na arquitetura dominante, muitas vezes ele não é — ao menos não contra o adversário mais perigoso: o próprio operador da infraestrutura.
+
+### 1.2 Os "frutos da árvore envenenada"
+
+No processo penal, a prova obtida ilicitamente — ou uma prova cuja origem está comprometida — pode contaminar tudo o que dela deriva. Nos Estados Unidos, essa é a doutrina do *fruit of the poisonous tree* (*Wong Sun v. United States*, 371 U.S. 471 (1963)). No Brasil, o art. 5º, LVI da Constituição torna inadmissíveis as provas obtidas por meios ilícitos, e o art. 157 do Código de Processo Penal estende essa inadmissibilidade às provas derivadas. Princípios semelhantes existem na maioria dos sistemas de civil law e de common law.
+
+A consequência é sistêmica, não individual: **uma prova originária vulnerável não apenas enfraquece um caso; ela gera nulidades, novos julgamentos e insegurança jurídica sistêmica.** Se um e-mail que fundamenta um mandado de busca, uma denúncia, um impeachment ou uma demissão pode, plausivelmente, ter sido fabricado pela parte que controla o servidor, então todo ato posterior herda essa dúvida. A defesa não precisa *provar* a falsificação; basta torná-la *plausível* — e, na arquitetura atual, ela é.
+
+### 1.3 Por que agora
+
+Três tendências convergem:
+
+1. **Concentração.** Um punhado de provedores carrega a maior parte do e-mail institucional. O tráfego Gmail-para-Gmail e Workspace-para-Workspace é, para fins práticos, intra-provedor: um único operador controla as duas pontas.
+2. **Centralização da confiança.** DKIM, SPF e DMARC — ferramentas valiosas contra spam e phishing — tornaram-se silenciosamente o mecanismo *de fato* de autenticidade do e-mail nos tribunais, embora nunca tenham sido desenhados para rigor forense.
+3. **Capacidade.** As primitivas criptográficas necessárias para corrigir isso — assinatura com suporte de hardware, árvores de Merkle, timechains públicas, OpenTimestamps — são maduras, baratas e já implantadas em larga escala em outros domínios (cadeia de suprimento de software, transparência de certificados, carimbo de tempo de documentos). A peça que falta não é tecnologia. É um padrão e a decisão de implantá-lo.
+
+---
+
+## 2. O problema estrutural
+
+### 2.1 O que DKIM, SPF e DMARC realmente provam — e o que não provam
+
+| Mecanismo | O que prova | O que não prova |
+|-----------|-------------|-----------------|
+| **SPF** | O servidor remetente estava autorizado pelo dono do domínio (no momento da checagem) | Quem escreveu a mensagem; que o conteúdo não foi alterado após o envio; qualquer coisa anos depois |
+| **DKIM** | Um servidor com a chave privada do domínio assinou a mensagem (ou cabeçalhos selecionados + hash do corpo) em algum momento | Que um *autor humano* a escreveu; que o servidor não a fabricou; que a assinatura continua verificável após a rotação de chaves |
+| **DMARC** | A política do domínio para alinhamento de SPF/DKIM e um canal de relatórios | Autoria, entrega ou autenticidade de longo prazo |
+
+O DKIM é o mais próximo de uma ferramenta forense, e seus limites são instrutivos:
+
+- **É uma assinatura do servidor, não do autor.** A chave privada vive na infraestrutura do provedor, sob controle administrativo do provedor. Quem controla o servidor — um administrador desonesto, um invasor que o comprometeu ou o próprio provedor sob coação — pode assinar *qualquer* mensagem como se tivesse vindo de *qualquer* usuário daquele domínio.
+- **Está vinculado a uma sessão, não a uma pessoa.** A autenticação na sessão de webmail (senha, cookie, token OAuth) não é prova criptográfica de que o titular humano redigiu o conteúdo. Sequestro de sessão, impersonação por administrador ("enviar como"), ferramentas de acesso legal e APIs de envio quebram o elo entre "a conta enviou" e "a pessoa escreveu".
+- **Expira por desenho.** As chaves DKIM giram. As chaves públicas antigas são removidas do DNS. Uma mensagem de cinco anos atrás pode ser criptograficamente inverificável hoje — não porque foi forjada, mas porque a infraestrutura que poderia verificá-la já mudou. Para um sistema jurídico que precisa julgar fatos anos depois de ocorridos, isso é um defeito estrutural.
+- **Não prova nada sobre entrega.** O DKIM não diz nada sobre se a mensagem chegou ao destinatário, quando, ou em que forma.
+
+Nada disso é uma crítica aos desenhistas do DKIM. O DKIM foi desenhado para combater spam e phishing em escala de internet, e faz isso bem. O erro é *nosso*: tratar um mecanismo antispam como padrão forense.
+
+### 2.2 As quatro fragilidades críticas
+
+**Fragilidade 1 — Dependência do servidor (o problema do operador único).**
+Quando o mesmo provedor controla origem e destino, ou mantém chaves privadas antigas após a rotação, não há prova matemática independente de que uma mensagem não foi alterada ou fabricada retroativamente. O provedor é, ao mesmo tempo, testemunha, custodiante e potencial parte interessada. Nenhum sistema jurídico aceitaria esse arranjo para um arquivo em papel: o arquivista não pode ser também a única testemunha da integridade do arquivo. No entanto, aceitamos isso para o e-mail.
+
+**Fragilidade 2 — Autoria vinculada à sessão, não ao autor.**
+O servidor assina o envio; ele não prova criptograficamente que o titular humano redigiu o conteúdo fora do controle da nuvem. Envio delegado, caixas compartilhadas, "enviar como" por administrador, envio por API e sessões comprometidas criam negação plausível — nas duas direções. Um autor genuíno pode negar uma mensagem real ("alguém usou minha conta"), e um falsificador pode atribuir uma mensagem falsa a um autor real ("veio da conta dele").
+
+**Fragilidade 3 — "Prova de gaveta" (existência sem transmissão).**
+Um carimbo de tempo — mesmo um carimbo confiável (RFC 3161) — prova que um *arquivo* existia num momento. Não prova que o arquivo foi *transmitido* a alguém, *recebido* por alguém, ou recebido *naquela forma*. Uma parte pode carimbar uma mensagem que nunca enviou, ou enviar uma mensagem diferente daquela que carimbou. A prova forense de um e-mail precisa provar a *comunicação*, não apenas a existência de um documento numa gaveta.
+
+**Fragilidade 4 — Expiração da validação.**
+A rotação de chaves e a remoção do DNS tornam a auditoria independente difícil ou impossível anos após o envio. A validação de longo prazo (LTV) — embutir status de revogação e carimbos de tempo para que uma assinatura continue verificável após a expiração do certificado — existe para assinaturas em PDF e S/MIME (ETSI EN 319 142, RFC 4998 Evidence Record Syntax), mas não é o padrão para e-mail. Resultado: quanto mais antiga e importante uma mensagem se torna, mais difícil é verificá-la.
+
+### 2.3 O adversário, dito com clareza
+
+Veja [THREAT_MODEL.md](THREAT_MODEL.md) para o modelo completo. Em resumo, o desenho precisa resistir a:
+
+- **Um insider malicioso** no provedor (administrador, engenheiro, contratado) com acesso a caixas postais, logs e chaves de assinatura;
+- **Um invasor externo** que comprometeu a infraestrutura do provedor;
+- **Um provedor coagido** — compelido por um Estado, por ordem judicial ou por extorsão a fabricar, alterar ou apagar uma mensagem, e a produzir um rastro de logs plausível;
+- **Um remetente ou destinatário malicioso** que depois nega, altera ou fabrica uma mensagem para obter vantagem num litígio;
+- **Um endpoint comprometido** — o dispositivo do autor — que está fora do alcance das defesas do lado do servidor, mas cujo custo de ataque a assinatura local com hardware eleva significativamente.
+
+O desenho **não** precisa resistir a um Estado capaz de reescrever uma grande timechain pública, nem a um autor que assina voluntariamente uma declaração falsa. Nenhum sistema pode provar que uma declaração assinada é *verdadeira*; ele só pode provar que *uma pessoa específica assinou um conteúdo específico num momento específico e que ele foi entregue*. Isso já é muito mais do que o e-mail prova hoje.
+
+---
+
+## 3. A proposta: quatro pilares
+
+Propõe-se que o Google desenvolva e ofereça um modo opcional de **"E-mail Forense / Auditável"** — inicialmente para o Google Workspace Enterprise e Government, depois como padrão aberto — eliminando a necessidade de confiança cega no servidor por meio de quatro camadas integradas. Cada pilar é necessário; nenhum é suficiente sozinho.
+
+### 3.1 Pilar A — Assinatura criptográfica local (autoria)
+
+**Regra:** A mensagem deve ser assinada digitalmente *no dispositivo do remetente*, com uma chave privada sob controle exclusivo do remetente, antes de a mensagem chegar ao servidor.
+
+**Mecanismos (qualquer um deles, de forma interoperável):**
+
+- **S/MIME** com certificado emitido para a pessoa natural (não para o domínio), com validação de longo prazo (LTV) — status OCSP/CRL embutido e carimbo de tempo confiável, para que a assinatura continue verificável após a expiração;
+- **OpenPGP** com chave guardada em token de hardware ou no enclave seguro do dispositivo;
+- **Integração nativa com chaves de hardware / FIDO2 / passkeys** — o cliente de e-mail pede à chave de hardware uma assinatura do hash da mensagem; a chave nunca sai do dispositivo;
+- **Certificados oficiais** — por exemplo, ICP-Brasil, certificados qualificados eIDAS (UE) ou certificados emitidos por governos — para que a assinatura tenha o mesmo peso jurídico de uma assinatura eletrônica qualificada.
+
+**O que muda:** Forjar uma mensagem passa a exigir o dispositivo ou a chave de hardware do autor, e não apenas acesso de administrador a uma conta em nuvem. Um administrador de servidor ainda pode *apagar* uma mensagem (disponibilidade é um problema separado), mas não pode *criar* uma mensagem que se verifique como sendo do autor.
+
+**O que não faz:** Não prova que o *conteúdo é verdadeiro*. Prova *quem o assinou*. Também não ajuda se o dispositivo do autor for comprometido — mas comprometer um dispositivo de cada vez é um ataque fundamentalmente diferente (e muito mais caro) do que comprometer um servidor que atende milhões.
+
+**Aprimoramento em relação ao rascunho original:** A assinatura deve cobrir o *hash com sal* definido no Pilar B, e não apenas o corpo puro — para que uma única assinatura ateste simultaneamente conteúdo, anexos, cabeçalhos críticos e o sal. E a assinatura deve ser LTV: uma assinatura que não pode ser verificada em dez anos não é uma assinatura forense.
+
+### 3.2 Pilar B — Hash criptográfico com alta entropia (integridade e privacidade)
+
+**Regra:** Para cada mensagem forense, calcular:
+
+```
+H = SHA-256( corpo_canônico || anexos || cabeçalhos_críticos || sal )
+```
+
+em que `sal` é um valor aleatório novo de 256 bits gerado por mensagem, e `corpo_canônico` é o corpo da mensagem numa forma canônica definida pelo padrão (ver ARCHITECTURE.md §2).
+
+**Por que o sal importa:** Um hash de uma mensagem curta e previsível ("Aprovado.", "Sim.", "Prossiga.") é vulnerável a ataque de dicionário: um invasor que vê o hash público pode adivinhar o conteúdo testando hashes de mensagens candidatas. Um sal de 256 bits torna a pré-computação inviável e a força bruta sem sentido. O sal *não* é secreto — é guardado com a mensagem e transmitido com o pacote de verificação — mas precisa ser novo e imprevisível por mensagem.
+
+**Por que o hash cobre cabeçalhos e anexos:** Uma mensagem não é só seu corpo. Os cabeçalhos `To`, `Cc`, `Date`, `Subject`, `Message-ID` e `In-Reply-To` fazem parte do que um tribunal precisa estabelecer. Os anexos fazem parte do documento. Um hash que cobre só o corpo permite que um invasor mude a lista de destinatários ou troque um anexo sem ser detectado.
+
+**Privacidade:** O hash não revela nada sobre o conteúdo (assumindo um sal adequado e um hash resistente a colisões). Publicar o hash — ou a raiz de Merkle que o contém — não divulga texto, metadados ou identidades. É isso que torna a ancoragem pública (Pilar D) compatível com a confidencialidade, incluindo sigilo advogado-cliente, segredo de Estado e segredos comerciais.
+
+### 3.3 Pilar C — Recibo criptográfico de entrega (prova de transmissão)
+
+**Regra:** O servidor do destinatário — e, no modo mais forte, o cliente do destinatário — assina o hash recebido e devolve um recibo verificável.
+
+**Desenho:**
+
+- O recibo assina `H` (o hash da mensagem), a identidade do destinatário e um carimbo de tempo do relógio do destinatário (ou, melhor, de uma fonte de tempo confiável).
+- O recibo é devolvido ao remetente e guardado junto à mensagem nas duas caixas postais.
+- O recibo é, ele próprio, hashed e incluído no lote de Merkle para ancoragem (Pilar D), de modo que o *fato da entrega* também é ancorado no tempo.
+- Um **recibo assinado de não entrega** é igualmente exigido: se uma mensagem for rejeitada, devolvida, colocada em quarentena ou suprimida, o servidor do destinatário deve assinar uma declaração nesse sentido. Um provedor não pode suprimir silenciosamente uma mensagem e depois alegar que ela nunca foi enviada, nem alegar que uma mensagem foi entregue quando não foi.
+
+**Por que importa:** Isso fecha a lacuna da "prova de gaveta". Um carimbo prova existência; um recibo prova *comunicação*. A cadeia completa é:
+
+```
+autor assina H  →  servidor do remetente transmite H  →  destinatário assina recibo(H)  →  recibo é ancorado
+```
+
+Cada passo é assinado por uma parte *diferente*. Para fabricar a cadeia inteira, um invasor precisaria comprometer o autor, o destinatário *e* a timechain pública — não apenas um provedor.
+
+**Relação com padrões existentes:** Isso se constrói sobre, em vez de substituir, as Notificações de Disposição de Mensagem (MDN, RFC 8098) e as Notificações de Status de Entrega (DSN, RFC 3464). Esses padrões definem *que* um recibo existe; esta proposta define *que o recibo é assinado criptograficamente sobre o hash* e *que ele é ancorado*.
+
+### 3.4 Pilar D — Ancoragem em timechain pública via árvores de Merkle (imutabilidade temporal)
+
+**Regra:** Periodicamente, os hashes das mensagens e dos recibos são agrupados numa árvore de Merkle. Apenas a raiz da árvore é ancorada numa timechain pública e distribuída.
+
+**Como funciona (ver ARCHITECTURE.md §5 e a prova de conceito):**
+
+1. Num período (por exemplo, 10 minutos), coletam-se os hashes `H_1 … H_n` de todas as mensagens e recibos forenses daquele período.
+2. Constrói-se uma árvore de Merkle; calcula-se sua raiz `R` (32 bytes).
+3. Ancora-se `R` numa timechain pública — por exemplo, embutindo-a numa transação Bitcoin (OP_RETURN) via OpenTimestamps, ou publicando-a num log de transparência que é, ele próprio, ancorado.
+4. Publica-se, junto a cada mensagem, uma **prova de inclusão de Merkle**: a lista de tamanho logarítmico de hashes irmãos que permite a qualquer pessoa recalcular `R` a partir de `H_i`.
+5. Qualquer pessoa, anos depois, pode verificar offline: `H_i` → (prova) → `R` → (bloco) → timestamp. Portanto, `H_i` existia **no mais tardar** no bloco que contém `R`.
+
+**Por que árvores de Merkle:** Ancorar cada mensagem individualmente seria caro e ineficiente. Uma árvore de Merkle agrega um número arbitrário de mensagens numa única raiz de 32 bytes. Uma âncora pode cobrir uma mensagem, uma organização ou o mundo inteiro naquele período. O custo por mensagem tende a zero à medida que o lote cresce. A prova de inclusão é `O(log n)` — para um milhão de mensagens, cerca de 20 hashes.
+
+**Por que uma timechain pública:** Um carimbo de tempo emitido pelo mesmo provedor acusado de falsificação não é prova independente. Um carimbo numa ledger pública, distribuída e append-only — mantida por milhares de partes independentes sem interesse em nenhum e-mail específico — é. Para retrodatá-la, um invasor precisaria reescrever a cadeia pública: bifurcar o histórico do Bitcoin, por exemplo, exigiria uma quantidade inviável de trabalho e seria publicamente visível. Essa é a diferença entre "confie no log do provedor" e "verifique o relógio do mundo".
+
+**Por que não colocar o hash de cada mensagem diretamente na cadeia:** Custo e escala. Uma raiz de Merkle é uma âncora por período por ancorador. O desenho de referência ancora uma raiz a cada 10 minutos por provedor participante (ou por serviço independente de ancoragem). Nos níveis atuais de taxas do Bitcoin, isso é da ordem de poucos dólares por dia por ancorador — trivial diante do valor da prova.
+
+**Ancoragem em várias cadeias (aprimoramento):** O padrão deve permitir — e implantações de alto valor devem usar — a ancoragem da mesma raiz em *duas ou mais* timechains independentes (por exemplo, Bitcoin e uma segunda cadeia, ou Bitcoin e um log de transparência ancorado no Bitcoin). A redundância protege contra a falha ou o comprometimento de qualquer cadeia isolada.
+
+**O que a ancoragem prova — dito com precisão:** A ancoragem prova que o hash existia **no mais tardar** no momento da âncora. Ela *não* prova que a mensagem foi criada *naquele* momento (ela poderia ser mais antiga), e não prova que o conteúdo é verdadeiro. Combinada com a assinatura do autor (que vincula o conteúdo a uma pessoa) e o recibo de entrega (que o vincula a uma transmissão), as três juntas dão: *esta pessoa assinou este conteúdo, ele foi entregue a este destinatário, e existia no mais tardar neste momento público*. Esse é o núcleo forense.
+
+---
+
+## 4. O que o desenho aprimora — resumo das melhorias
+
+O rascunho original propôs os quatro pilares corretamente. Este whitepaper os fortalece das seguintes formas (cada uma desenvolvida nos arquivos complementares):
+
+1. **Assinaturas LTV.** As assinaturas devem continuar verificáveis após a expiração do certificado, com status de revogação embutido (ARCHITECTURE.md §3).
+2. **Canonização.** Uma forma canônica precisa para corpo, cabeçalhos e anexos é definida *antes* do hashing, para que duas implementações produzam o mesmo hash para a mesma mensagem (ARCHITECTURE.md §2).
+3. **Não entrega assinada.** A supressão deve deixar um rastro assinado, e não silêncio (§3.3 acima).
+4. **Ancoragem em várias cadeias.** Uma cadeia é um ponto único de falha; o padrão permite várias (ARCHITECTURE.md §5).
+5. **Log de transparência como camada intermediária.** Um log no estilo Certificate Transparency (por exemplo, Trillian) pode oferecer publicação rápida, auditável e append-only das raízes, com a timechain como âncora final (ARCHITECTURE.md §5.3).
+6. **Prontidão pós-quântica.** Assinaturas clássicas (Ed25519 / ECDSA) são o padrão hoje; o formato reserva um campo para uma segunda assinatura pós-quântica (ML-DSA, FIPS 204), para que um futuro computador quântico não invalide retroativamente o arquivo (ARCHITECTURE.md §6).
+7. **Tratamento de comprometimento e perda de chave.** Um protocolo de revogação e rotação, e uma regra sobre o que um verificador deve concluir quando uma chave é posteriormente relatada como comprometida (THREAT_MODEL.md §4).
+8. **Pacote de verificação.** Uma peça única, portátil e autocontida — mensagem + sal + assinatura + recibo + prova de Merkle + referência da âncora — que um tribunal, um auditor ou um jornalista pode verificar offline com ferramentas de código aberto (ARCHITECTURE.md §7).
+9. **Modos graduados.** Nem todo e-mail precisa da pilha completa. O padrão define *Forense-Leve* (só hash + âncora) e *Forense-Completo* (assinatura + hash + recibo + âncora), para que a adoção possa começar onde o valor é maior (ARCHITECTURE.md §8).
+10. **Análise de abuso e coação.** O desenho trata explicitamente de fabricação compelida, apagamento compelido e o problema do "autor voluntário" — e declara o que não pode resolver (THREAT_MODEL.md §5).
+
+---
+
+## 5. Impacto estratégico
+
+Se o Google liderar isso como padrão aberto e o implementar nativamente no Gmail e no Google Workspace, ele não apenas protege seus clientes governamentais e corporativos contra fraudes e contestações de cadeia de custódia. Ele estabelece o novo padrão global de autenticidade documental na comunicação eletrônica — transformando o e-mail de uma *alegação* sobre o passado numa *prova* sobre o passado.
+
+A lógica competitiva e institucional é direta:
+
+- **Para governos:** Um governo que adota o e-mail forense pode provar, anos depois, que suas ordens eram genuínas — e pode detectar uma ordem forjada atribuída a ele. Isso é um interesse de soberania, não um pedido de recurso.
+- **Para empresas:** Compliance, investigações internas e litigation hold dependem de e-mails que não podem ser negados ou fabricados de forma plausível por um único administrador.
+- **Para tribunais:** Um pacote de verificação padrão reduz o custo e a incerteza de autenticar e-mails, e reduz o número de casos que giram em torno de uma disputa de "ele disse, o servidor disse".
+- **Para provedores:** O primeiro provedor a oferecer e-mail forense de forma crível se diferencia pela confiança — o único ativo que um provedor de comunicações não pode recomprar depois de perdê-lo. E, como o padrão é aberto, o provedor não prende os clientes; ele impede a *falsificação*.
+- **Para o público:** O cidadão ganha uma defesa que não depende de confiar no Estado ou no provedor: se o Estado apresenta um e-mail como prova contra ele, ele pode exigir o pacote de verificação — e, se ele não se verificar, o e-mail não é prova.
+
+---
+
+## 6. Custos, escala e viabilidade
+
+| Item | Custo / escala |
+|------|----------------|
+| Hash + sal por mensagem | Microssegundos de CPU; 32 bytes + 32 bytes armazenados |
+| Assinatura por mensagem | Uma operação de chave de hardware (já feita por usuários de S/MIME) |
+| Recibo por mensagem | Uma resposta assinada; guardada com a mensagem |
+| Árvore de Merkle por período | Hashing `O(n)`; trivial para qualquer servidor de e-mail |
+| Âncora por período | Uma raiz de 32 bytes por período; uma transação on-chain por período por ancorador (ordem de dólares por dia) |
+| Prova de inclusão por mensagem | Hashes `O(log n)` (por exemplo, ~20 × 32 bytes para um lote de um milhão de mensagens) |
+| Verificação | Offline, código aberto, segundos |
+
+Não há custo on-chain por mensagem, nenhum conteúdo publicado, nenhum terceiro confiável novo que precise ser pago ou em quem confiar, e nenhuma mudança no caminho de entrega SMTP. O ancorador não precisa ser o provedor: um serviço independente sem fins lucrativos pode ancorar raízes em nome de muitos provedores, e um provedor pode ancorar suas próprias raízes também (ancoragem dupla).
+
+A parte difícil não é a criptografia nem o custo. É o acordo sobre formatos, canonização e a semântica da verificação — isto é, um padrão. É por isso que esta proposta é publicada como rascunho para debate público, e não como um produto acabado.
+
+---
+
+## 7. Limitações — declaradas com honestidade
+
+1. **Não prova a verdade.** Uma pessoa pode assinar uma declaração falsa. O sistema prova autoria, integridade, entrega e tempo — não veracidade.
+2. **Não protege um dispositivo de autor comprometido.** Se a chave de hardware do autor for roubada e usada, a falsificação se verificará. Mitigações (PIN, biometria, revogação e o fato de que comprometer dispositivos um a um não escala) elevam o custo, mas não eliminam o risco.
+3. **Não garante disponibilidade.** Um provedor ainda pode apagar uma mensagem. O que ele não pode fazer é apagá-la *e* produzir um histórico alternativo verificável: a âncora permanece, e a ausência da mensagem no arquivo torna-se, ela própria, suspeita — especialmente se o destinatário tiver uma cópia e um recibo.
+4. **Não resolve a assinatura compelida.** Uma pessoa coagida a assinar uma mensagem produz uma assinatura válida. Nenhum sistema criptográfico resolve a coação; os sistemas jurídicos a tratam por meio das doutrinas de coação e corroboração.
+5. **Depende da sobrevivência de longo prazo da timechain.** A ancoragem em várias cadeias e a camada de log de transparência mitigam isso, mas a âncora final é tão durável quanto a ledger pública que ela usa. A ledger do Bitcoin é a ledger pública mais durável que existe hoje; essa é uma afirmação factual sobre sua história, não uma garantia sobre seu futuro.
+6. **Cria um novo risco de metadados se implementada sem cuidado.** O *conjunto* de hashes ancorados num período poderia, em princípio, revelar o *volume* de e-mail forense enviado por uma organização naquele período. A mitigação é a agregação: ancorar raízes que misturem hashes de muitas organizações, ou ancorar com granularidade grossa, para que o volume de nenhuma organização isolada seja observável. O padrão deve tratar disso explicitamente.
+
+---
+
+## 8. Chamado à ação
+
+1. **Ao Google:** Implementar o Modo Forense no Workspace Enterprise / Government como recurso opt-in, publicar os formatos como Internet-Draft e convidar Microsoft, Apple, Proton e a IETF a coautorar o padrão.
+2. **À IETF:** Criar um grupo de trabalho sobre e-mail auditável. As primitivas existem; o que falta é uma canonização, um formato de cabeçalho, um formato de recibo e um formato de pacote de verificação.
+3. **Aos governos:** Exigir e-mail forense para comunicações oficiais acima de um limiar definido de sensibilidade — e, simetricamente, exigir que o Estado apresente um pacote de verificação sempre que se apoiar num e-mail como prova num caso criminal.
+4. **Aos tribunais e às ordens dos advogados:** Desenvolver orientação sobre prova para o pacote de verificação, para que um juiz não precise ser criptógrafo para admiti-lo ou rejeitá-lo.
+5. **Aos criptógrafos, juristas e engenheiros que leem isto:** Ataquem-no. Encontrem a falha. Proponham o desenho melhor. Abram uma issue neste repositório.
+
+O e-mail continuará a ser usado como prova, quer seja construído para ser prova, quer não. A única questão é se continuaremos pedindo a juízes, jurados e cidadãos que confiem no servidor — ou se lhes daremos matemática em vez disso.
+
+---
+
+## Referências
+
+- OpenTimestamps — https://opentimestamps.org/ — carimbo de tempo escalável e sem necessidade de confiança, com Bitcoin.
+- RFC 3161 — Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP).
+- RFC 3464 — An Extensible Message Format for Delivery Status Notifications.
+- RFC 8098 — Message Disposition Notification (MDN).
+- RFC 4998 — Evidence Record Syntax (ERS) para arquivamento de longo prazo.
+- ETSI EN 319 122 / 319 142 — Assinaturas digitais CAdES / PAdES, validação de longo prazo.
+- Regulamento (UE) 910/2014 (eIDAS) — identificação eletrônica e serviços de confiança.
+- Brasil, Lei 13.964/2019 — cadeia de custódia (CPP art. 158-A e seguintes); Lei 14.063/2020 — assinaturas eletrônicas; ICP-Brasil.
+- US Federal Rules of Evidence, Rule 901 (autenticação de prova); *Wong Sun v. United States*, 371 U.S. 471 (1963).
+- Certificate Transparency (RFC 6962) — o modelo para a camada de log de transparência proposta aqui.
+- Haber & Stornetta (1991) — o trabalho original de carimbo de tempo que está na base das timechains.
+- NIST FIPS 204 (ML-DSA) — assinaturas digitais pós-quânticas.
+
+---
+
+*Este whitepaper é uma proposta para debate público. Não alega que qualquer provedor tenha forjado qualquer e-mail. Argumenta que a arquitetura deveria tornar a falsificação matematicamente inviável — para que ninguém precise confiar numa negativa ou numa acusação apenas por fé.*

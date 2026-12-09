@@ -1,0 +1,266 @@
+# Forensic Email: An Auditable, Time-Anchored Standard for Email as Legal Evidence
+
+**Version:** 0.1 — Proposal for public debate
+**Status:** Draft. Not a standard. Not an implementation. An invitation to build one.
+**Languages:** English (this file) · Português: [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md)
+
+---
+
+## Abstract
+
+Email is treated by courts, governments, companies, journalists, and historians as a document — with an author, a date, recipients, and a content that can decide a trial, end a career, or move a market. Email was never designed to be a document. It was designed to deliver text between servers that trusted each other.
+
+This whitepaper argues that the gap between *how email is used* and *how email is built* is now a systemic legal risk, and proposes a concrete, optional, open, and cheap remedy: a **Forensic / Auditable Email** mode built on four integrated layers — (1) local author signature, (2) salted cryptographic hash, (3) signed delivery receipt, and (4) public timechain anchoring of Merkle-tree roots — that together remove blind trust in any central server, preserve the privacy of content at 100%, and produce evidence that can be verified independently, years later, by anyone, without asking the provider to vouch for itself.
+
+The proposal is addressed first to Google (Gmail / Google Workspace), the largest provider of institutional email in the world, and then to the IETF and every other provider as an open standard. It is deliberately incremental, backward-compatible, and opt-in. Ordinary email is untouched.
+
+---
+
+## 1. Context and legal relevance
+
+### 1.1 Email is already a legal document in practice
+
+In virtually every jurisdiction:
+
+- An email from a public official ordering, authorizing, or approving an act is treated as an official act, or at least as evidence of one.
+- An email between executives approving a transaction is treated as a corporate record.
+- An email produced in discovery (*e-discovery*, *produção de provas*) is treated as a document whose authenticity can decide a case.
+- An email leaked to the press is treated by the public as proof of what was said, by whom, and when.
+
+Courts have adapted to this reality with rules about authentication (e.g., US Federal Rule of Evidence 901), chain of custody (e.g., Brazil, Code of Criminal Procedure, art. 158-A et seq., introduced by Law 13,964/2019), and electronic signatures (e.g., EU eIDAS Regulation 910/2014). But all of those rules assume, explicitly or implicitly, that the underlying record is *capable* of being authenticated. This paper argues that, in the dominant architecture, it often is not — at least not against the most dangerous adversary: the operator of the infrastructure itself.
+
+### 1.2 The "fruit of the poisonous tree"
+
+In criminal procedure, evidence obtained illegally — or a proof whose origin is compromised — can contaminate everything derived from it. In the United States this is the *fruit of the poisonous tree* doctrine (*Wong Sun v. United States*, 371 U.S. 471 (1963)). In Brazil, art. 5, LVI of the Constitution renders inadmissible evidence obtained by illicit means, and art. 157 of the Code of Criminal Procedure extends that inadmissibility to evidence derived from it. Similar principles exist in most civil-law and common-law systems.
+
+The consequence is systemic, not individual: **a vulnerable original proof does not merely weaken one case; it creates nullities, retrials, and systemic legal insecurity.** If an email that grounds a search warrant, an indictment, an impeachment, or a corporate dismissal can plausibly have been fabricated by the party that controls the server, then every downstream act inherits that doubt. The defense does not need to *prove* forgery; it needs only to make forgery *plausible* — and under the current architecture, it is.
+
+### 1.3 Why now
+
+Three trends converge:
+
+1. **Concentration.** A handful of providers carry most institutional email. Gmail-to-Gmail and Workspace-to-Workspace traffic is, for practical purposes, intra-provider: one operator controls both ends.
+2. **Centralization of trust.** DKIM, SPF, and DMARC — valuable anti-spam and anti-phishing tools — have quietly become the *de facto* authenticity mechanism for email in court, even though they were never designed for forensic rigor.
+3. **Capability.** The cryptographic primitives needed to fix this — hardware-backed signing, Merkle trees, public timechains, OpenTimestamps — are mature, cheap, and already deployed at scale in other domains (software supply chain, certificate transparency, document timestamping). The missing piece is not technology. It is a standard and a decision to deploy it.
+
+---
+
+## 2. The structural problem
+
+### 2.1 What DKIM, SPF, and DMARC actually prove — and what they do not
+
+| Mechanism | What it proves | What it does not prove |
+|-----------|----------------|------------------------|
+| **SPF** | The sending server was authorized by the domain owner (at the time of the check) | Who wrote the message; that the content was not altered after sending; anything years later |
+| **DKIM** | A server holding the domain's private key signed the message (or selected headers + body hash) at some point | That a *human author* wrote it; that the server did not fabricate it; that the signature is still verifiable after key rotation |
+| **DMARC** | The domain's policy for alignment of SPF/DKIM, and a reporting channel | Authorship, delivery, or long-term authenticity |
+
+DKIM is the closest to a forensic tool, and its limits are instructive:
+
+- **It is a server signature, not an author signature.** The private key lives on the provider's infrastructure, under the provider's administrative control. Whoever controls the server — a rogue administrator, an attacker who compromised it, or the provider itself under coercion — can sign *any* message as if it came from *any* user of that domain.
+- **It is bound to a session, not to a person.** Authentication to the webmail session (password, cookie, OAuth token) is not cryptographic proof that the titular human composed the content. Session hijacking, admin impersonation ("send as"), and lawful-access tooling all break the link between "the account sent it" and "the person wrote it."
+- **It expires by design.** DKIM keys rotate. Old public keys are removed from DNS. A message from five years ago may be cryptographically unverifiable today — not because it was forged, but because the infrastructure that could have verified it has moved on. For a legal system that must judge events years after they happened, that is a structural defect.
+- **It proves nothing about delivery.** DKIM says nothing about whether the message reached its recipient, when, or in what form.
+
+None of this is a criticism of DKIM's designers. DKIM was designed to fight spam and phishing at internet scale, and it does that well. The error is *ours*: treating an anti-spam mechanism as a forensic standard.
+
+### 2.2 The four critical fragilities
+
+**Fragility 1 — Dependence on the server (the single-operator problem).**
+When the same provider controls origin and destination, or retains old private keys after rotation, there is no mathematically independent proof that a message was not altered or fabricated retroactively. The provider is simultaneously the witness, the custodian, and a potential interested party. No legal system would accept that arrangement for a paper archive: the archivist cannot also be the sole witness to the archive's integrity. Yet we accept it for email.
+
+**Fragility 2 — Authorship tied to a session, not to the author.**
+The server signs the sending; it does not cryptographically prove that the human holder drafted the content outside the cloud's control. Delegated sending, shared mailboxes, admin "send as," API sending, and compromised sessions all create plausible deniability — in both directions. A genuine author can deny a real message ("someone used my account"), and a forger can attribute a fake message to a real author ("it came from their account").
+
+**Fragility 3 — "Drawer proof" (existence without transmission).**
+A timestamp — even a trusted timestamp (RFC 3161) — proves that a *file* existed at a time. It does not prove that the file was *transmitted* to anyone, *received* by anyone, or received *in that form*. A party can timestamp a message it never sent, or send a different message from the one it timestamped. Forensic proof of an email must prove the *communication*, not merely the existence of a document in a drawer.
+
+**Fragility 4 — Expiration of validation.**
+Key rotation and DNS removal make independent audit difficult or impossible years after sending. Long-term validation (LTV) — embedding revocation status and timestamps so a signature remains verifiable after certificate expiry — exists for PDF and S/MIME signatures (ETSI EN 319 142, RFC 4998 Evidence Record Syntax) but is not the default for email. The result: the older and more important a message becomes, the harder it is to verify.
+
+### 2.3 The adversary, stated plainly
+
+See [THREAT_MODEL.md](THREAT_MODEL.md) for the full model. In brief, the design must withstand:
+
+- **A malicious insider** at the provider (administrator, engineer, contractor) with access to mail stores, logs, and signing keys;
+- **An external attacker** who has compromised provider infrastructure;
+- **A coerced provider** — compelled by a state, by a court order, or by extortion to fabricate, alter, or delete a message, and to produce a plausible log trail;
+- **A malicious sender or recipient** who later denies, alters, or fabricates a message for litigation advantage;
+- **A compromised endpoint** — the author's device — which is *out of scope* for server-side defenses, but which local hardware signing raises the cost of significantly.
+
+The design does **not** need to withstand a state that can rewrite a major public timechain, or an author who willingly signs a false statement. No system can prove that a signed statement is *true*; it can only prove that a *specific person signed a specific content at a specific time and that it was delivered*. That is already far more than email proves today.
+
+---
+
+## 3. The proposal: four pillars
+
+The proposal is that Google develop and offer an optional **"Forensic / Auditable Email"** mode — initially for Google Workspace Enterprise and Government, then as an open standard — eliminating blind trust in the server through four integrated layers. Each pillar is necessary; none is sufficient alone.
+
+### 3.1 Pillar A — Local cryptographic signature (authorship)
+
+**Rule:** The message must be signed digitally *on the sender's device*, with a private key under the sender's exclusive control, before the message reaches the server.
+
+**Mechanisms (any of them, interoperably):**
+
+- **S/MIME** with a certificate issued to the natural person (not to the domain), with long-term validation (LTV) — embedded OCSP/CRL status and a trusted timestamp so the signature remains verifiable after expiry;
+- **OpenPGP** with a key held on a hardware token or in the device's secure enclave;
+- **Native integration with hardware keys / FIDO2 / passkeys** — the mail client requests a signature from the hardware key for the message hash; the key never leaves the device;
+- **Official certificates** — e.g., ICP-Brasil (Brazil), eIDAS qualified certificates (EU), or government-issued certificates elsewhere — so the signature carries the same legal weight as a qualified electronic signature.
+
+**What it changes:** Forging a message now requires the author's device or hardware key, not merely admin access to a cloud account. A server administrator can still *delete* a message (availability is a separate problem), but cannot *create* a message that verifies as the author's.
+
+**What it does not do:** It does not prove the *content is true*. It proves *who signed it*. It also does not help if the author's device is compromised — but compromising one device at a time is a fundamentally different (and far more expensive) attack from compromising one server that serves millions.
+
+**Improvement over the original draft:** The signature must cover the *salted hash* defined in Pillar B, not the raw body alone — so that a single signature simultaneously attests to content, attachments, critical headers, and the salt. And the signature must be LTV: a signature that cannot be verified in ten years is not a forensic signature.
+
+### 3.2 Pillar B — Cryptographic hash with high entropy (integrity and privacy)
+
+**Rule:** For every forensic message, compute:
+
+```
+H = SHA-256( canonical_body || attachments || critical_headers || salt )
+```
+
+where `salt` is a fresh 256-bit random value generated per message, and `canonical_body` is the message body in a canonical form defined by the standard (see ARCHITECTURE.md §2).
+
+**Why a salt matters:** A hash of a short, predictable message ("Approved.", "Yes.", "Proceed.") is vulnerable to dictionary attack: an attacker who sees the public hash can guess the content by hashing candidate messages. A 256-bit salt makes precomputation infeasible and brute force meaningless. The salt is *not* secret — it is stored with the message and transmitted with the verification bundle — but it must be fresh and unpredictable per message.
+
+**Why the hash covers headers and attachments:** A message is not only its body. The `To`, `Cc`, `Date`, `Subject`, `Message-ID`, and `In-Reply-To` headers are part of what a court must establish. Attachments are part of the document. A hash that covers only the body lets an attacker change the recipient list or swap an attachment without detection.
+
+**Privacy:** The hash reveals nothing about the content (assuming a proper salt and a collision-resistant hash). Publishing the hash — or the Merkle root that contains it — discloses no text, no metadata, and no identities. This is what makes public anchoring (Pillar D) compatible with confidentiality, including attorney-client privilege, state secrecy, and trade secrets.
+
+### 3.3 Pillar C — Cryptographic delivery receipt (proof of transmission)
+
+**Rule:** The recipient's server — and, in the strongest mode, the recipient's client — signs the hash it received and returns a verifiable receipt.
+
+**Design:**
+
+- The receipt signs `H` (the message hash), the recipient's identity, and a timestamp from the recipient's clock (or, better, from a trusted time source).
+- The receipt is returned to the sender and stored alongside the message in both mailboxes.
+- The receipt is itself hashed and included in the Merkle batch for anchoring (Pillar D), so the *fact of delivery* is also time-anchored.
+- A **signed non-delivery receipt** is equally required: if a message is rejected, bounced, quarantined, or suppressed, the recipient's server must sign a statement to that effect. A provider cannot silently suppress a message and later claim it was never sent, nor claim a message was delivered when it was not.
+
+**Why this matters:** This closes the "drawer proof" gap. A timestamp proves existence; a receipt proves *communication*. The full chain is:
+
+```
+author signs H  →  sender's server transmits H  →  recipient signs receipt(H)  →  receipt is anchored
+```
+
+Each step is signed by a *different* party. To fabricate the whole chain, an attacker would need to compromise the author, the recipient, *and* the public timechain — not just one provider.
+
+**Relationship to existing standards:** This builds on, rather than replaces, Message Disposition Notifications (MDN, RFC 8098) and Delivery Status Notifications (DSN, RFC 3464). Those standards define *that* a receipt exists; this proposal defines *that the receipt is cryptographically signed over the hash* and *that it is anchored*.
+
+### 3.4 Pillar D — Anchoring in a public timechain via Merkle trees (temporal immutability)
+
+**Rule:** Periodically, the hashes of messages and receipts are grouped into a Merkle tree. Only the tree's root is anchored in a public, distributed timechain.
+
+**How it works (see ARCHITECTURE.md §5 and the proof of concept):**
+
+1. Over a period (e.g., 10 minutes), collect the hashes `H_1 … H_n` of all forensic messages and receipts in that period.
+2. Build a Merkle tree; compute its root `R` (32 bytes).
+3. Anchor `R` in a public timechain — for example, by embedding it in a Bitcoin transaction (OP_RETURN) via OpenTimestamps, or by publishing it to a transparency log that is itself anchored.
+4. Publish, alongside each message, a **Merkle inclusion proof**: the logarithmic-size list of sibling hashes that lets anyone recompute `R` from `H_i`.
+5. Anyone, years later, can verify offline: `H_i` → (proof) → `R` → (block) → timestamp. Therefore `H_i` existed **no later than** the block containing `R`.
+
+**Why Merkle trees:** Anchoring every message individually would be expensive and wasteful. A Merkle tree aggregates an arbitrary number of messages into a single 32-byte root. One anchor can cover one message, one organization, or the entire world for that period. The cost per message tends to zero as the batch grows. The inclusion proof is `O(log n)` — for a million messages, about 20 hashes.
+
+**Why a public timechain:** A timestamp issued by the same provider accused of forgery is not independent evidence. A timestamp in a public, distributed, append-only ledger — maintained by thousands of independent parties with no interest in any particular email — is. To backdate a message, an attacker would need to rewrite the public chain: to fork Bitcoin's history, for example, would require an infeasible amount of work and would be publicly visible. That is the difference between "trust the provider's log" and "verify the world's clock."
+
+**Why not put the hash of every message directly on-chain:** Cost and scale. A Merkle root is one anchor per period per anchorer. The reference design anchors one root per 10-minute period per participating provider (or per independent anchor service). At current Bitcoin fee levels, that is on the order of a few dollars per day per anchorer — trivial against the value of the evidence.
+
+**Multi-chain anchoring (improvement):** The standard should permit — and high-value deployments should use — anchoring the same root in *two or more* independent timechains (e.g., Bitcoin and a second chain, or Bitcoin and a transparency log anchored in Bitcoin). Redundancy protects against the failure or compromise of any single chain.
+
+**What anchoring proves — stated precisely:** Anchoring proves that the hash existed **no later than** the anchor time. It does *not* prove that the message was created *at* that time (it could be older), and it does not prove the content is true. Combined with the author signature (which binds the content to a person) and the delivery receipt (which binds it to a transmission), the three together give: *this person signed this content, it was delivered to this recipient, and it existed no later than this public time*. That is the forensic core.
+
+---
+
+## 4. What the design improves on — a summary of enhancements
+
+The original draft proposed the four pillars correctly. This whitepaper strengthens it in the following ways (each is developed in the companion files):
+
+1. **LTV signatures.** Signatures must remain verifiable after certificate expiry, with embedded revocation status (ARCHITECTURE.md §3).
+2. **Canonicalization.** A precise canonical form for body, headers, and attachments is defined *before* hashing, so that two implementations produce the same hash for the same message (ARCHITECTURE.md §2).
+3. **Signed non-delivery.** Suppression must leave a signed trace, not silence ( §3.3 above).
+4. **Multi-chain anchoring.** One chain is a single point of failure; the standard permits several (ARCHITECTURE.md §5).
+5. **Transparency log as an intermediate layer.** A Certificate-Transparency-style log (e.g., Trillian) can provide fast, auditable, append-only publication of roots, with the timechain as the ultimate anchor (ARCHITECTURE.md §5.3).
+6. **Post-quantum readiness.** Classical signatures (Ed25519 / ECDSA) are the default today; the format reserves a field for a second, post-quantum signature (ML-DSA, FIPS 204) so that a future quantum computer does not retroactively invalidate the archive (ARCHITECTURE.md §6).
+7. **Key-compromise and key-loss handling.** A revocation and rotation protocol, and a rule for what a verifier should conclude when a key is later reported compromised (THREAT_MODEL.md §4).
+8. **Verification bundle.** A single, portable, self-contained exhibit — message + salt + signature + receipt + Merkle proof + anchor reference — that a court, an auditor, or a journalist can verify offline with open-source tools (ARCHITECTURE.md §7).
+9. **Graduated modes.** Not every email needs the full stack. The standard defines *Forensic-Lite* (hash + anchor only) and *Forensic-Full* (signature + hash + receipt + anchor), so adoption can start where the value is highest (ARCHITECTURE.md §8).
+10. **Abuse and coercion analysis.** The design explicitly addresses compelled fabrication, compelled deletion, and the "willing author" problem — and states what it cannot solve (THREAT_MODEL.md §5).
+
+---
+
+## 5. Strategic impact
+
+If Google leads this as an open standard and implements it natively in Gmail and Google Workspace, it does not merely protect its government and enterprise customers against fraud and chain-of-custody challenges. It establishes the new global standard of documentary authenticity in electronic communication — transforming email from a *claim* about the past into a *proof* about the past.
+
+The competitive and institutional logic is straightforward:
+
+- **For governments:** A government that adopts forensic email can prove, years later, that its orders were genuine — and can detect a forged order attributed to it. That is a sovereignty interest, not a feature request.
+- **For enterprises:** Compliance, internal investigations, and litigation hold all depend on email that cannot be plausibly denied or fabricated by a single administrator.
+- **For courts:** A standard verification bundle reduces the cost and uncertainty of authenticating email, and reduces the number of cases that turn on a "he said, the server said" dispute.
+- **For providers:** The first provider to offer forensic email credibly differentiates itself on trust — the one asset a communications provider cannot buy back after losing it. And because the standard is open, the provider does not lock customers in; it locks *forgery* out.
+- **For the public:** The citizen gains a defense that does not depend on trusting the state or the provider: if the state produces an email as evidence against them, they can demand the verification bundle — and if it does not verify, the email is not evidence.
+
+---
+
+## 6. Costs, scale, and feasibility
+
+| Item | Cost / scale |
+|------|--------------|
+| Per-message hash + salt | Microseconds of CPU; 32 bytes + 32 bytes stored |
+| Per-message signature | One hardware-key operation (already done for S/MIME users) |
+| Per-message receipt | One signed response; stored with the message |
+| Per-period Merkle tree | `O(n)` hashing; trivial for any mail server |
+| Per-period anchor | One 32-byte root per period; one on-chain transaction per period per anchorer (order of dollars per day) |
+| Inclusion proof per message | `O(log n)` hashes (e.g., ~20 × 32 bytes for a million-message batch) |
+| Verification | Offline, open-source, seconds |
+
+There is no per-message on-chain cost, no content published, no new trusted third party that must be paid or trusted, and no change to the SMTP delivery path. The anchorer does not need to be the provider: an independent non-profit anchor service can anchor roots on behalf of many providers, and a provider can anchor its own roots as well (dual anchoring).
+
+The hard part is not cryptography or cost. It is agreement on formats, canonicalization, and the semantics of verification — that is, a standard. That is why this proposal is published as a draft for public debate, not as a finished product.
+
+---
+
+## 7. Limitations — stated honestly
+
+1. **It does not prove truth.** A person can sign a false statement. The system proves authorship, integrity, delivery, and time — not veracity.
+2. **It does not protect a compromised author device.** If the author's hardware key is stolen and used, the forgery will verify. Mitigations (PIN, biometrics, revocation, and the fact that compromising devices one by one does not scale) raise the cost, but do not eliminate the risk.
+3. **It does not guarantee availability.** A provider can still delete a message. What it cannot do is delete it *and* produce a verifiable alternative history: the anchor remains, and the absence of the message from the archive becomes itself suspicious — especially if the recipient holds a copy and a receipt.
+4. **It does not solve compelled signing.** A person coerced into signing a message produces a valid signature. No cryptographic system solves coercion; legal systems address it through duress doctrines and corroboration.
+5. **It depends on the long-term survival of the timechain.** Multi-chain anchoring and the transparency-log layer mitigate this, but the ultimate anchor is only as durable as the public ledger it uses. Bitcoin's ledger is the most durable public ledger that exists today; that is a factual claim about its history, not a guarantee about its future.
+6. **It creates a new metadata risk if implemented carelessly.** The *set* of hashes anchored in a period could, in principle, reveal the *volume* of forensic mail sent by an organization in that period. The mitigation is aggregation: anchor roots that mix many organizations' hashes, or anchor at a coarse granularity, so that no single organization's volume is observable. The standard must address this explicitly.
+
+---
+
+## 8. Call to action
+
+1. **To Google:** Implement Forensic Mode in Workspace Enterprise / Government as an opt-in feature, publish the formats as an Internet-Draft, and invite Microsoft, Apple, Proton, and the IETF to co-author the standard.
+2. **To the IETF:** Charter a working group on auditable email. The primitives exist; what is needed is a canonicalization, a header format, a receipt format, and a verification-bundle format.
+3. **To governments:** Require forensic email for official communications above a defined sensitivity threshold — and, symmetrically, require the state to produce a verification bundle whenever it relies on an email as evidence in a criminal case.
+4. **To courts and bar associations:** Develop evidentiary guidance for the verification bundle, so that a judge does not need to be a cryptographer to admit or reject it.
+5. **To cryptographers, lawyers, and engineers reading this:** Attack it. Find the flaw. Propose the better design. Open an issue in this repository.
+
+Email will continue to be used as evidence whether or not it is built to be evidence. The only question is whether we will keep asking judges, juries, and citizens to trust the server — or whether we will give them mathematics instead.
+
+---
+
+## References
+
+- OpenTimestamps — https://opentimestamps.org/ — scalable, trustless timestamping with Bitcoin.
+- RFC 3161 — Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP).
+- RFC 3464 — An Extensible Message Format for Delivery Status Notifications.
+- RFC 8098 — Message Disposition Notification (MDN).
+- RFC 4998 — Evidence Record Syntax (ERS) for long-term archiving.
+- ETSI EN 319 122 / 319 142 — CAdES / PAdES digital signatures, long-term validation.
+- EU Regulation 910/2014 (eIDAS) — electronic identification and trust services.
+- Brazil, Law 13,964/2019 — chain of custody (CPP art. 158-A et seq.); Law 14,063/2020 — electronic signatures; ICP-Brasil.
+- US Federal Rules of Evidence, Rule 901 (authenticating evidence); *Wong Sun v. United States*, 371 U.S. 471 (1963).
+- Certificate Transparency (RFC 6962) — the model for the transparency-log layer proposed here.
+- Haber & Stornetta (1991) — the original timestamping work that underlies timechains.
+- NIST FIPS 204 (ML-DSA) — post-quantum digital signatures.
+
+---
+
+*This whitepaper is a proposal for public debate. It does not allege that any provider has forged any email. It argues that the architecture should make forgery mathematically infeasible — so that nobody ever needs to trust a denial or an accusation on faith alone.*
