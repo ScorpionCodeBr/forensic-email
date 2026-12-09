@@ -31,11 +31,11 @@ Pedimos quatro coisas, todas já possíveis, todas baratas:
 
 Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de poucos dólares por dia. A matemática tem cinquenta anos. A única coisa que falta é a decisão de fazê-lo.
 
-## Ao Google, e a todos os provedores
+## Aos maiores provedores, e a todos os provedores
 
 Vocês carregam a correspondência oficial do mundo. Isso não é apenas um negócio. É uma confiança pública.
 
-Liderem. Construam o Modo Forense opcional. Publiquem-no como padrão aberto. Convidem seus concorrentes a adotar o mesmo formato, para que um e-mail forense do Gmail se verifique no Outlook, e vice-versa. O provedor que tornar a falsificação matematicamente inviável não perderá a confiança — ele se tornará o lugar onde a confiança vive.
+Liderem. Construam o Modo Forense opcional. Publiquem-no como padrão aberto. Convidem seus concorrentes a adotar o mesmo formato, para que um e-mail forense do Servidor X se verifique no Servidor Y, e vice-versa. O provedor que tornar a falsificação matematicamente inviável não perderá a confiança — ele se tornará o lugar onde a confiança vive.
 
 ## Aos governos e aos tribunais
 

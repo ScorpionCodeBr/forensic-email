@@ -17,9 +17,9 @@ This document states that claim precisely, shows the mechanisms, and draws the c
 
 To judge a 2010 email fairly, we must judge it by what existed then — and by what has survived since.
 
-- **DKIM existed, in its first form.** RFC 4871, the original DKIM specification, was published in May 2007, merging Yahoo's DomainKeys and Cisco's Identified Internet Mail. It was superseded by RFC 6376 in September 2011.
-- **Gmail had supported signing since its launch.** Google states it has supported email-signing standards such as DomainKeys and DKIM to validate outbound mail since Gmail launched in 2004, and that in 2011 it made DKIM signing available to all Google Apps customers.
-- **DKIM for Google Apps administrators was launched in 2011**; 2048-bit DKIM keys for Google Apps followed in May 2016.
+- **DKIM existed, in its first form.** RFC 4871, the original DKIM specification, was published in May 2007, merging the earlier DomainKeys and Identified Internet Mail proposals. It was superseded by RFC 6376 in September 2011.
+- **A major provider's mail service had supported signing since its launch.** A major provider states it has supported email-signing standards such as DomainKeys and DKIM to validate outbound mail since that mail service launched in 2004, and that in 2011 it made DKIM signing available to all a major provider's business customers.
+- **DKIM for a major provider's business administrators was launched in 2011**; 2048-bit DKIM keys for a major provider's business offering followed in May 2016.
 - **S/MIME and PGP existed, but were rare.** End-to-end author signing was available in principle and almost never used for ordinary institutional mail. The overwhelming majority of mail in 2010 was signed, if at all, only by the *server* (DKIM), not by the *author*.
 - **No public timechain anchoring existed for mail.** OpenTimestamps was created in 2016; Bitcoin itself only began in 2009. In 2010 there was no deployed, standard way to anchor a mail hash in a public ledger.
 
@@ -116,7 +116,7 @@ These are additions to the thesis, for debate:
 1. **Provider transparency duty — historical key log.** Providers SHOULD publish a public, append-only log of DKIM selector rotations: selector, key fingerprint, date the key became live, date it was retired, and date its DNS record was removed. This does not prove any individual message, but it lets a verifier know *which* key was live in 2010 and whether the key that "verifies" a message today was even live then. A signature under a key that was not live at the claimed date is a detectable forgery.
 2. **Archive freeze protocol.** Archives, courts, and organizations holding legacy mail SHOULD freeze their archives now (hash + Merkle + public anchor, per §4), and SHOULD disclose the freeze date and the limits of what the freeze proves.
 3. **No retroactive forensic claims.** No provider, archive, or party SHOULD claim that a legacy message has been "forensically verified" on the basis of a DKIM check or a log review conducted years later. The honest statement is: "DKIM verifies against the currently published key" or "the logs are internally consistent" — neither of which is a proof of authenticity.
-4. **Research agenda.** (a) Survey reported cases in Brazil, the US, and the EU in which email authenticity was disputed, and record how courts resolved them. (b) Determine, for Google and Microsoft, the actual retention policy for retired DKIM private keys and the feasibility of obtaining a historical selector log. (c) Test, empirically, whether a sample of archived messages from 2010–2015 still verifies today, and why the failures fail.
+4. **Research agenda.** (a) Survey reported cases in Brazil, the US, and the EU in which email authenticity was disputed, and record how courts resolved them. (b) Determine, for the largest providers, the actual retention policy for retired DKIM private keys and the feasibility of obtaining a historical selector log. (c) Test, empirically, whether a sample of archived messages from 2010–2015 still verifies today, and why the failures fail.
 
 ## 8. What this round does not claim
 
@@ -129,10 +129,10 @@ These are additions to the thesis, for debate:
 ## References (Round 1)
 
 - RFC 4871 (May 2007), original DKIM specification; obsoleted by RFC 6376 (September 2011).
-- Google Cloud Blog (2011): DKIM signing available to all Google Apps customers; Gmail has supported DomainKeys/DKIM since 2004.
-- Google Workspace Updates (11 May 2016): 2048-bit DKIM keys for Google Apps; DKIM for administrators launched in 2011.
+- Provider documentation (2011): DKIM signing available to all business customers; the provider's mail service has supported DomainKeys/DKIM since 2004.
+- Provider updates (11 May 2016): 2048-bit DKIM keys for business customers; DKIM for administrators launched in 2011.
 - DKIM selector rotation and archived validation: removing an old selector's DNS record makes archived mail unverifiable even if it was valid when sent.
 - Exfiltrated DKIM private keys have no protocol expiry; rotation is the only revocation.
-- Google recommends rotating DKIM keys annually.
+- Major providers recommend rotating DKIM keys annually.
 
 *See [WHITEPAPER.md](WHITEPAPER.md) §2 and [LEGAL.md](LEGAL.md) §5 for the tier proposal in context.*

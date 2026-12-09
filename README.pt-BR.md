@@ -14,7 +14,7 @@
 
 No tribunal, no Congresso, numa investigação interna e no jornalismo, o e-mail é rotineiramente tratado como documento: quem o escreveu, quando, para quem e o que dizia. Mas a arquitetura do e-mail foi desenhada para entrega, não para prova.
 
-Se remetente e destinatário usam o mesmo provedor — Gmail para Gmail, Workspace para Workspace, Outlook para Outlook — um único operador controla as duas pontas, as duas caixas postais, os logs e (historicamente) as chaves de assinatura. Um insider, um invasor que comprometeu a infraestrutura ou um provedor coagido por um Estado pode:
+Se remetente e destinatário usam o mesmo provedor — Servidor X para Servidor X — um único operador controla as duas pontas, as duas caixas postais, os logs e (historicamente) as chaves de assinatura. Um insider, um invasor que comprometeu a infraestrutura ou um provedor coagido por um Estado pode:
 
 1. **Fabricar** uma mensagem que nunca foi escrita;
 2. **Alterar** uma mensagem real e reassiná-la;
@@ -27,7 +27,7 @@ Isso não é um caso hipotético de borda. Toca o coração do Direito Penal de 
 
 ## A proposta em um parágrafo
 
-Acrescentar ao e-mail um **modo forense opcional, aberto e interoperável** — primeiro no Google Workspace Enterprise / Government e no Gmail, depois como padrão aberto da IETF para todos os provedores — construído sobre quatro pilares que, juntos, eliminam a confiança cega em qualquer servidor:
+Acrescentar ao e-mail um **modo forense opcional, aberto e interoperável** — primeiro na oferta corporativa / governamental de um grande provedor, depois como padrão aberto da IETF para todos os provedores — construído sobre quatro pilares que, juntos, eliminam a confiança cega em qualquer servidor:
 
 | Nº | Pilar | O que prova | O que elimina |
 |----|-------|-------------|----------------|
@@ -51,7 +51,7 @@ Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCH
 ## O que este projeto é — e o que não é
 
 **É:**
-- Uma proposta pública de padrão aberto, dirigida primeiro ao Google (Gmail / Workspace) e depois à IETF, à Microsoft, à Apple, à Proton e a todos os provedores;
+- Uma proposta pública de padrão aberto, dirigida primeiro aos maiores provedores de e-mail institucional e depois à IETF e a todos os provedores;
 - Um whitepaper e um manifesto, em português e inglês, para o debate público;
 - Uma arquitetura concreta e uma prova de conceito funcional (demonstração de ancoragem com árvore de Merkle);
 - Um convite: melhore, ataque, implemente.
@@ -115,8 +115,8 @@ Ela prova o *mecanismo*, não a *implantação*. A implantação precisa do prov
 
 Veja [IMPLEMENTATION.md](IMPLEMENTATION.md) para o caminho completo. Em resumo:
 
-1. **Fase 0 — Padrão (meses 0–6):** Publicar como Internet-Draft; formar grupo de trabalho com Google, Microsoft e criptógrafos independentes; congelar os formatos de canonização, hash e Merkle.
-2. **Fase 1 — Assinatura no cliente (meses 3–9):** Workspace/Gmail adiciona assinatura local opcional com chaves de hardware e S/MIME LTV; o cliente exibe um selo "forense" e guarda sal + assinatura como cabeçalhos padrão.
+1. **Fase 0 — Padrão (meses 0–6):** Publicar como Internet-Draft; formar grupo de trabalho com os maiores provedores e criptógrafos independentes; congelar os formatos de canonização, hash e Merkle.
+2. **Fase 1 — Assinatura no cliente (meses 3–9):** o cliente de e-mail de um grande provedor adiciona assinatura local opcional com chaves de hardware e S/MIME LTV; o cliente exibe um selo "forense" e guarda sal + assinatura como cabeçalhos padrão.
 3. **Fase 2 — Recibos (meses 6–12):** Recibos de entrega assinados entre provedores que suportam o padrão; recibos guardados junto à mensagem.
 4. **Fase 3 — Ancoragem (meses 9–15):** Provedor (ou serviço independente de ancoragem) agrupa hashes em árvores de Merkle e ancora raízes numa timechain pública; um verificador público permite que qualquer pessoa cheque uma mensagem sem conta.
 5. **Fase 4 — Ecossistema (meses 12+):** Outros provedores adotam o mesmo formato; tribunais, arquivos e ferramentas de e-discovery aceitam o pacote de verificação como peça padrão; assinaturas pós-quânticas (ML-DSA) são adicionadas ao lado das clássicas.

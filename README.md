@@ -14,7 +14,7 @@
 
 In court, in Congress, in a company investigation, and in journalism, an email is routinely treated as a document: who wrote it, when, to whom, and what it said. But the architecture of email was designed for delivery, not for proof.
 
-If sender and recipient use the same provider — Gmail to Gmail, Workspace to Workspace, Outlook to Outlook — a single operator controls both ends, both mailboxes, the logs, and (historically) the signing keys. An insider, an attacker who compromised the infrastructure, or a provider coerced by a state can:
+If sender and recipient use the same provider — Server X to Server X — a single operator controls both ends, both mailboxes, the logs, and (historically) the signing keys. An insider, an attacker who compromised the infrastructure, or a provider coerced by a state can:
 
 1. **Fabricate** a message that was never written;
 2. **Alter** a real message and re-sign it;
@@ -27,7 +27,7 @@ This is not a hypothetical edge case. It goes to the heart of criminal law in ev
 
 ## The proposal in one paragraph
 
-Add an **optional, open, interoperable Forensic Mode** to email — first for Google Workspace Enterprise / Government and Gmail, then as an IETF open standard for every provider — built on four pillars that together remove blind trust in any single server:
+Add an **optional, open, interoperable Forensic Mode** to email — first for a major provider's enterprise / government offering, then as an IETF open standard for every provider — built on four pillars that together remove blind trust in any single server:
 
 | # | Pillar | What it proves | What it removes |
 |---|--------|----------------|-----------------|
@@ -51,7 +51,7 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCH
 ## What this project is — and is not
 
 **It is:**
-- A public proposal for an open standard, addressed first to Google (Gmail / Workspace) and then to the IETF, Microsoft, Apple, Proton, and every provider;
+- A public proposal for an open standard, addressed first to the largest institutional mail providers and then to the IETF and every provider;
 - A whitepaper and a manifesto, in English and Portuguese, for public debate;
 - A concrete architecture and a working proof of concept (Merkle-tree anchoring demo);
 - An invitation: improve it, attack it, implement it.
@@ -115,8 +115,8 @@ It proves the *mechanism*, not the *deployment*. Deployment needs the provider, 
 
 See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full path. In short:
 
-1. **Phase 0 — Standard (months 0–6):** Publish as an Internet-Draft; form a working group with Google, Microsoft, and independent cryptographers; freeze the canonicalization, hash, and Merkle formats.
-2. **Phase 1 — Client signing (months 3–9):** Workspace/Gmail adds opt-in local signing with hardware keys and S/MIME LTV; the client displays a "forensic" badge and stores the salt + signature as standard headers.
+1. **Phase 0 — Standard (months 0–6):** Publish as an Internet-Draft; form a working group with the largest providers and independent cryptographers; freeze the canonicalization, hash, and Merkle formats.
+2. **Phase 1 — Client signing (months 3–9):** a major provider's mail client adds opt-in local signing with hardware keys and S/MIME LTV; the client displays a "forensic" badge and stores the salt + signature as standard headers.
 3. **Phase 2 — Receipts (months 6–12):** Signed delivery receipts between providers that support the standard; receipts stored alongside the message.
 4. **Phase 3 — Anchoring (months 9–15):** Provider (or an independent anchor service) batches hashes into Merkle trees and anchors roots on a public timechain; a public verifier lets anyone check a message without an account.
 5. **Phase 4 — Ecosystem (months 12+):** Other providers adopt the same format; courts, archives, and e-discovery tools accept the verification bundle as a standard exhibit; post-quantum signatures (ML-DSA) are added alongside classical ones.

@@ -18,11 +18,11 @@ A system administrator, engineer, contractor, or support agent with privileged a
 
 ### A1b. The worst case: same company, same provider, same tenant
 
-The easiest forgery is not Gmail-to-Outlook. It is an email from an address of a company to another address of the *same* company, inside the *same* Workspace tenant or the *same* Exchange organization.
+The easiest forgery is not Server X-to-Server Y. Server X-to-Server X is worse — although both servers can be threatened by an external agent interested in the case. It is an email from an address of a company to another address of the *same* company, inside the *same* tenant of the *same* provider.
 
 In that case there is no second provider at all:
 
-- **One admin console controls both mailboxes.** A super-administrator (or anyone who compromises that account) can read, write, and delete mail in every mailbox in the tenant, impersonate any user, and use the provider's own lawful-access tooling — Google Vault, Microsoft eDiscovery — which, in the wrong hands, is a forgery toolkit with an official interface.
+- **One admin console controls both mailboxes.** A super-administrator (or anyone who compromises that account) can read, write, and delete mail in every mailbox in the tenant, impersonate any user, and use the provider's own lawful-access / e-discovery tooling, which, in the wrong hands, is a forgery toolkit with an official interface.
 - **One DKIM key signs both sides.** The same operator holds the signing key for the domain. There is no independent signature to compare against.
 - **No independent hop exists.** The message never leaves the provider. There is no second server's `Received:` header, no second `Authentication-Results`, no second log. Every artifact that could corroborate the message comes from the same source that is accused of fabricating it.
 - **The public launch is the payoff.** The fabricated mail is then "leaked" to the press or published as if it were solid proof. The public cannot verify it: a screenshot is trivially forgeable, and an exported `.eml` file carries headers that are themselves self-asserted. What the public sees is not evidence; it is a *presentation* of evidence, with the verification step removed. Reputational damage is done long before any court examines the file — and often that damage is the entire objective.

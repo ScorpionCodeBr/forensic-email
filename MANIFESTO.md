@@ -31,11 +31,11 @@ We demand four things, all of them already possible, all of them cheap:
 
 No content goes public. One 32-byte root per period anchors thousands of messages. The cost is a few dollars a day. The mathematics is fifty years old. The only thing missing is the decision to do it.
 
-## To Google, and to every provider
+## To the largest providers, and to every provider
 
 You carry the world's official correspondence. That is not only a business. It is a public trust.
 
-Lead. Build the optional Forensic Mode. Publish it as an open standard. Invite your competitors to adopt the same format, so that a forensic email from Gmail verifies in Outlook, and vice versa. The provider that makes forgery mathematically infeasible will not lose trust — it will become the place trust lives.
+Lead. Build the optional Forensic Mode. Publish it as an open standard. Invite your competitors to adopt the same format, so that a forensic email from Provider X verifies in Provider Y, and vice versa. The provider that makes forgery mathematically infeasible will not lose trust — it will become the place trust lives.
 
 ## To governments and courts
 

@@ -3,7 +3,7 @@
 ## 1. Guiding principles
 
 1. **Optional and opt-in.** No user, organization, or provider is forced to use forensic mode. Ordinary email is untouched.
-2. **Open and interoperable.** The formats are published as an open standard. A forensic email from Gmail must verify in Outlook, and vice versa. No vendor lock-in.
+2. **Open and interoperable.** The formats are published as an open standard. A forensic email from Provider X must verify in Provider Y, and vice versa. No vendor lock-in.
 3. **Incremental.** Each phase delivers value on its own. Phase 1 (signing) is useful without anchoring; anchoring is useful without receipts.
 4. **Privacy-preserving.** No content, no metadata, and no identity goes to a public chain. Only hashes and roots.
 5. **No new trusted third party.** The anchorer does not need to be trusted for authorship or time — the timechain is the trust anchor, and the author is the trust anchor for authorship. The anchorer is a convenience, not a trust root.
@@ -15,7 +15,7 @@
 ### Phase 0 — Standard (months 0–6)
 
 - Publish this proposal as an Internet-Draft at the IETF (proposed venue: a new working group, or the existing `lamps` / `uta` groups as a starting point).
-- Form a design team with Google, Microsoft, Apple, Proton, and independent cryptographers and lawyers.
+- Form a design team with the largest providers and independent cryptographers and lawyers.
 - Freeze: canonicalization (§2 of ARCHITECTURE.md), hash input format, Merkle construction, header names, verification-bundle format, and the verifier's verdict semantics.
 - Build a public test suite: a corpus of messages with known hashes, signatures, proofs, and anchors, so that independent implementations can be checked against each other.
 
@@ -23,14 +23,14 @@
 
 ### Phase 1 — Client signing (months 3–9)
 
-- Google Workspace / Gmail adds opt-in local signing:
+- a major provider's mail service adds opt-in local signing:
   - In the web client and mobile clients, a "Forensic" toggle per message or per user/organization.
   - Signing via hardware key / FIDO2 / passkey, or via S/MIME with a user certificate (including ICP-Brasil / eIDAS qualified certificates where available).
   - The client computes the salt and hash, signs the hash, and adds the `X-Forensic-*` headers.
   - The client displays a "forensic" badge on signed messages and stores the salt + signature with the message.
 - Other providers implement the same client behavior using the same formats.
 
-**Exit criteria:** A user can send a forensic-signed message from Gmail to Gmail and verify the signature in the recipient's client, without any server-side change beyond carrying the headers.
+**Exit criteria:** A user can send a forensic-signed message from Server X to Server X and verify the signature in the recipient's client, without any server-side change beyond carrying the headers.
 
 ### Phase 2 — Signed delivery receipts (months 6–12)
 
@@ -93,14 +93,14 @@ The cost per *message* tends to zero as the batch grows: one anchor covers every
 
 ---
 
-## 5. Implementation suggestions for Google (Workspace / Gmail)
+## 5. Implementation suggestions for a major provider
 
 These are suggestions, not demands, and they are written to be as low-friction as possible for the provider:
 
 1. **Reuse S/MIME.** Workspace already supports S/MIME. Extend it: make the S/MIME signature cover the salted hash, add LTV embedding, and add the forensic headers. Most of the code already exists.
 2. **Reuse FIDO2 / passkeys.** Workspace already supports security keys for sign-in. Extend the same key to sign message hashes: the client asks the key to sign `H`; the key never leaves the device. No new enrollment is needed for users who already have a key.
 3. **Add a "Forensic" toggle, not a new product.** A per-message toggle, a per-user setting, and an admin policy (Workspace Admin → Security → Forensic Email). Default: off. No user is forced to change their workflow.
-4. **Anchor via an independent service first.** Google does not need to run the anchorer. It can submit roots to an independent service (or to OpenTimestamps) and publish the anchor records. That removes the conflict of interest and lets Google say, truthfully: "We do not anchor our own history; the world does."
+4. **Anchor via an independent service first.** The provider does not need to run the anchorer. It can submit roots to an independent service (or to OpenTimestamps) and publish the anchor records. That removes the conflict of interest and which lets the provider say, truthfully: "We do not anchor our own history; the world does."
 5. **Publish the verifier.** A public, open-source verifier — web + CLI — that anyone can run. The verifier is the product that makes the whole system credible. Without it, forensic email is a claim; with it, it is a proof.
 6. **Start with Government and Enterprise.** Those customers already pay for compliance, e-discovery, and litigation hold. Forensic mode is a natural extension of those features, and those customers are the ones who will demand it in procurement.
 
@@ -108,9 +108,9 @@ These are suggestions, not demands, and they are written to be as low-friction a
 
 ## 6. Implementation suggestions for other providers and for the IETF
 
-- **Microsoft (Outlook / Exchange / M365):** The same design maps directly onto S/MIME in Outlook and onto Microsoft's existing compliance and e-discovery tooling. A joint Google–Microsoft Internet-Draft would carry far more weight than a single-vendor proposal.
-- **Apple (iCloud Mail):** Apple already ships hardware-backed keys (Secure Enclave) on every device. Signing a message hash in the Secure Enclave is a natural extension.
-- **Proton / Tuta / other privacy providers:** These providers already sign mail end-to-end in some form. Adopting the same hash, Merkle, and anchor formats would make their mail verifiable by the same public verifier — a strong differentiator.
+- **Another major provider:** The same design maps directly onto S/MIME in Provider Y and onto another major provider's existing compliance and e-discovery tooling. A joint Internet-Draft by two major providers would carry far more weight than a single-vendor proposal.
+- **Another major provider:** a major provider already ships hardware-backed keys in the device's secure enclave on every device. Signing a message hash in the secure enclave is a natural extension.
+- **Privacy-focused providers:** These providers already sign mail end-to-end in some form. Adopting the same hash, Merkle, and anchor formats would make their mail verifiable by the same public verifier — a strong differentiator.
 - **IETF:** The draft should be narrow: canonicalization, hash, headers, receipt, Merkle proof, verification bundle. It should *not* standardize the choice of timechain (Bitcoin is the reference, not a mandate) or the business model of the anchorer.
 
 ---

@@ -12,7 +12,7 @@ O e-mail é tratado por tribunais, governos, empresas, jornalistas e historiador
 
 Este whitepaper argumenta que a distância entre *como o e-mail é usado* e *como o e-mail é construído* é hoje um risco jurídico sistêmico, e propõe um remédio concreto, opcional, aberto e barato: um modo de **E-mail Forense / Auditável** construído sobre quatro camadas integradas — (1) assinatura local do autor, (2) hash criptográfico com sal, (3) recibo assinado de entrega e (4) ancoragem em timechain pública das raízes de árvores de Merkle — que, juntas, eliminam a confiança cega em qualquer servidor central, preservam a privacidade do conteúdo em 100% e produzem uma prova que pode ser verificada de forma independente, anos depois, por qualquer pessoa, sem pedir ao provedor que ateste a si mesmo.
 
-A proposta é dirigida primeiro ao Google (Gmail / Google Workspace), o maior provedor de e-mail institucional do mundo, e depois à IETF e a todos os demais provedores, como padrão aberto. É deliberadamente incremental, retrocompatível e opt-in. O e-mail comum não é tocado.
+A proposta é dirigida primeiro aos maiores provedores de e-mail institucional do mundo, e depois à IETF e a todos os demais provedores, como padrão aberto. É deliberadamente incremental, retrocompatível e opt-in. O e-mail comum não é tocado.
 
 ---
 
@@ -39,7 +39,7 @@ A consequência é sistêmica, não individual: **uma prova originária vulnerá
 
 Três tendências convergem:
 
-1. **Concentração.** Um punhado de provedores carrega a maior parte do e-mail institucional. O tráfego Gmail-para-Gmail e Workspace-para-Workspace é, para fins práticos, intra-provedor: um único operador controla as duas pontas.
+1. **Concentração.** Um punhado de provedores carrega a maior parte do e-mail institucional. O tráfego de Servidor X para Servidor X é, para fins práticos, intra-provedor: um único operador controla as duas pontas.
 2. **Centralização da confiança.** DKIM, SPF e DMARC — ferramentas valiosas contra spam e phishing — tornaram-se silenciosamente o mecanismo *de fato* de autenticidade do e-mail nos tribunais, embora nunca tenham sido desenhados para rigor forense.
 3. **Capacidade.** As primitivas criptográficas necessárias para corrigir isso — assinatura com suporte de hardware, árvores de Merkle, timechains públicas, OpenTimestamps — são maduras, baratas e já implantadas em larga escala em outros domínios (cadeia de suprimento de software, transparência de certificados, carimbo de tempo de documentos). A peça que falta não é tecnologia. É um padrão e a decisão de implantá-lo.
 
@@ -96,7 +96,7 @@ O desenho **não** precisa resistir a um Estado capaz de reescrever uma grande t
 
 ## 3. A proposta: quatro pilares
 
-Propõe-se que o Google desenvolva e ofereça um modo opcional de **"E-mail Forense / Auditável"** — inicialmente para o Google Workspace Enterprise e Government, depois como padrão aberto — eliminando a necessidade de confiança cega no servidor por meio de quatro camadas integradas. Cada pilar é necessário; nenhum é suficiente sozinho.
+Propõe-se que os maiores provedores desenvolvam e ofereçam um modo opcional de **"E-mail Forense / Auditável"** — inicialmente para suas ofertas corporativas e governamentais, depois como padrão aberto — eliminando a necessidade de confiança cega no servidor por meio de quatro camadas integradas. Cada pilar é necessário; nenhum é suficiente sozinho.
 
 ### 3.1 Pilar A — Assinatura criptográfica local (autoria)
 
@@ -195,7 +195,7 @@ O rascunho original propôs os quatro pilares corretamente. Este whitepaper os f
 
 ## 5. Impacto estratégico
 
-Se o Google liderar isso como padrão aberto e o implementar nativamente no Gmail e no Google Workspace, ele não apenas protege seus clientes governamentais e corporativos contra fraudes e contestações de cadeia de custódia. Ele estabelece o novo padrão global de autenticidade documental na comunicação eletrônica — transformando o e-mail de uma *alegação* sobre o passado numa *prova* sobre o passado.
+Se os maiores provedores liderarem isso como padrão aberto e o implementarem nativamente em seus serviços de e-mail, eles não apenas protegem seus clientes governamentais e corporativos contra fraudes e contestações de cadeia de custódia. Ele estabelece o novo padrão global de autenticidade documental na comunicação eletrônica — transformando o e-mail de uma *alegação* sobre o passado numa *prova* sobre o passado.
 
 A lógica competitiva e institucional é direta:
 
@@ -239,7 +239,7 @@ A parte difícil não é a criptografia nem o custo. É o acordo sobre formatos,
 
 ## 8. Chamado à ação
 
-1. **Ao Google:** Implementar o Modo Forense no Workspace Enterprise / Government como recurso opt-in, publicar os formatos como Internet-Draft e convidar Microsoft, Apple, Proton e a IETF a coautorar o padrão.
+1. **Aos maiores provedores:** Implementar o Modo Forense em suas ofertas corporativas / governamentais como recurso opt-in, publicar os formatos como Internet-Draft e convidar outros provedores e a IETF a coautorar o padrão.
 2. **À IETF:** Criar um grupo de trabalho sobre e-mail auditável. As primitivas existem; o que falta é uma canonização, um formato de cabeçalho, um formato de recibo e um formato de pacote de verificação.
 3. **Aos governos:** Exigir e-mail forense para comunicações oficiais acima de um limiar definido de sensibilidade — e, simetricamente, exigir que o Estado apresente um pacote de verificação sempre que se apoiar num e-mail como prova num caso criminal.
 4. **Aos tribunais e às ordens dos advogados:** Desenvolver orientação sobre prova para o pacote de verificação, para que um juiz não precise ser criptógrafo para admiti-lo ou rejeitá-lo.

@@ -12,7 +12,7 @@ Email is treated by courts, governments, companies, journalists, and historians 
 
 This whitepaper argues that the gap between *how email is used* and *how email is built* is now a systemic legal risk, and proposes a concrete, optional, open, and cheap remedy: a **Forensic / Auditable Email** mode built on four integrated layers — (1) local author signature, (2) salted cryptographic hash, (3) signed delivery receipt, and (4) public timechain anchoring of Merkle-tree roots — that together remove blind trust in any central server, preserve the privacy of content at 100%, and produce evidence that can be verified independently, years later, by anyone, without asking the provider to vouch for itself.
 
-The proposal is addressed first to Google (Gmail / Google Workspace), the largest provider of institutional email in the world, and then to the IETF and every other provider as an open standard. It is deliberately incremental, backward-compatible, and opt-in. Ordinary email is untouched.
+The proposal is addressed first to the largest providers of institutional email in the world, and then to the IETF and every other provider as an open standard. It is deliberately incremental, backward-compatible, and opt-in. Ordinary email is untouched.
 
 ---
 
@@ -39,7 +39,7 @@ The consequence is systemic, not individual: **a vulnerable original proof does 
 
 Three trends converge:
 
-1. **Concentration.** A handful of providers carry most institutional email. Gmail-to-Gmail and Workspace-to-Workspace traffic is, for practical purposes, intra-provider: one operator controls both ends.
+1. **Concentration.** A handful of providers carry most institutional email. Server X-to-Server X traffic is, for practical purposes, intra-provider: one operator controls both ends.
 2. **Centralization of trust.** DKIM, SPF, and DMARC — valuable anti-spam and anti-phishing tools — have quietly become the *de facto* authenticity mechanism for email in court, even though they were never designed for forensic rigor.
 3. **Capability.** The cryptographic primitives needed to fix this — hardware-backed signing, Merkle trees, public timechains, OpenTimestamps — are mature, cheap, and already deployed at scale in other domains (software supply chain, certificate transparency, document timestamping). The missing piece is not technology. It is a standard and a decision to deploy it.
 
@@ -96,7 +96,7 @@ The design does **not** need to withstand a state that can rewrite a major publi
 
 ## 3. The proposal: four pillars
 
-The proposal is that Google develop and offer an optional **"Forensic / Auditable Email"** mode — initially for Google Workspace Enterprise and Government, then as an open standard — eliminating blind trust in the server through four integrated layers. Each pillar is necessary; none is sufficient alone.
+The proposal is that the largest providers develop and offer an optional **"Forensic / Auditable Email"** mode — initially for a major provider's enterprise and government offering, then as an open standard — eliminating blind trust in the server through four integrated layers. Each pillar is necessary; none is sufficient alone.
 
 ### 3.1 Pillar A — Local cryptographic signature (authorship)
 
@@ -195,7 +195,7 @@ The original draft proposed the four pillars correctly. This whitepaper strength
 
 ## 5. Strategic impact
 
-If Google leads this as an open standard and implements it natively in Gmail and Google Workspace, it does not merely protect its government and enterprise customers against fraud and chain-of-custody challenges. It establishes the new global standard of documentary authenticity in electronic communication — transforming email from a *claim* about the past into a *proof* about the past.
+If the largest providers lead this as an open standard and implement it natively in their mail services, they do not merely protect its government and enterprise customers against fraud and chain-of-custody challenges. It establishes the new global standard of documentary authenticity in electronic communication — transforming email from a *claim* about the past into a *proof* about the past.
 
 The competitive and institutional logic is straightforward:
 
@@ -239,7 +239,7 @@ The hard part is not cryptography or cost. It is agreement on formats, canonical
 
 ## 8. Call to action
 
-1. **To Google:** Implement Forensic Mode in Workspace Enterprise / Government as an opt-in feature, publish the formats as an Internet-Draft, and invite Microsoft, Apple, Proton, and the IETF to co-author the standard.
+1. **To the largest providers:** Implement Forensic Mode in their enterprise / government offerings as an opt-in feature, publish the formats as an Internet-Draft, and invite other providers and the IETF to co-author the standard.
 2. **To the IETF:** Charter a working group on auditable email. The primitives exist; what is needed is a canonicalization, a header format, a receipt format, and a verification-bundle format.
 3. **To governments:** Require forensic email for official communications above a defined sensitivity threshold — and, symmetrically, require the state to produce a verification bundle whenever it relies on an email as evidence in a criminal case.
 4. **To courts and bar associations:** Develop evidentiary guidance for the verification bundle, so that a judge does not need to be a cryptographer to admit or reject it.
