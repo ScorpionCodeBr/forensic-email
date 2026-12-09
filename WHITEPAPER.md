@@ -176,9 +176,9 @@ Each step is signed by a *different* party. To fabricate the whole chain, an att
 
 **What anchoring proves — stated precisely:** Anchoring proves that the hash existed **no later than** the anchor time. It does *not* prove that the message was created *at* that time (it could be older), and it does not prove the content is true. Combined with the author signature (which binds the content to a person) and the delivery receipt (which binds it to a transmission), the three together give: *this person signed this content, it was delivered to this recipient, and it existed no later than this public time*. That is the forensic core.
 
-### 3.5 The two proofs the whole design rests on — content hash and time anchor
+### 3.5 The two proofs the whole design rests on — content hash and time anchor (the Hash-Time Binding layer)
 
-Pillars B and D are not two features among four. They are the two proofs on which everything else hangs, and they must be stated precisely, because each proves one thing and one thing only.
+Pillars B and D together form a named, reusable layer of this project: **Hash-Time Binding** — the fusion of a salted content hash with a public timechain anchor, specified on its own in [HASH_TIME_BINDING.md](HASH_TIME_BINDING.md). They are not two features among four. They are the two proofs on which everything else hangs, and they must be stated precisely, because each proves one thing and one thing only.
 
 **Proof 1 — the hash proves the content itself was not altered.** Recompute `H` from the message the verifier holds (body, attachments, critical headers, salt, in canonical form) and compare it with the `H` the author signed. If a single byte changed after the hash was computed — one word in the body, one digit in an attachment, one recipient in the headers — the recomputed hash is different, the signature no longer matches, and the Merkle proof no longer leads to the anchored root. The alteration is *detected*, not prevented: a hash cannot stop someone from editing a file, it makes the edit impossible to hide. That is the whole point of a forensic proof.
 

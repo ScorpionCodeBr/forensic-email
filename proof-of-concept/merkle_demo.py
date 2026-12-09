@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Forensic Email — proof of concept (Merkle-tree anchoring demo).
+Forensic Email — proof of concept (Hash-Time Binding layer demo).
 
 Dependency-free, standard library only.
 

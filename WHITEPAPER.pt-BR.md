@@ -178,9 +178,9 @@ Cada passo é assinado por uma parte *diferente*. Para fabricar a cadeia inteira
 
 ---
 
-### 3.5 As duas provas sobre as quais repousa todo o desenho — o hash do conteúdo e a âncora de tempo
+### 3.5 As duas provas sobre as quais repousa todo o desenho — o hash do conteúdo e a âncora de tempo (a camada Vínculo Hash-Tempo)
 
-Os Pilares B e D não são dois recursos entre quatro. São as duas provas sobre as quais todo o resto se apoia, e precisam ser enunciadas com precisão, porque cada uma prova uma coisa, e só uma coisa.
+Os Pilares B e D juntos formam uma camada com nome próprio e reutilizável deste projeto: o **Vínculo Hash-Tempo** — a fusão de um hash de conteúdo com sal e uma âncora em timechain pública, especificada por conta própria em [HASH_TIME_BINDING.pt-BR.md](HASH_TIME_BINDING.pt-BR.md). Não são dois recursos entre quatro. São as duas provas sobre as quais todo o resto se apoia, e precisam ser enunciadas com precisão, porque cada uma prova uma coisa, e só uma coisa.
 
 **Prova 1 — o hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem que o verificador tem em mãos (corpo, anexos, cabeçalhos críticos, sal, na forma canônica) e compara-se com o `H` que o autor assinou. Se um único byte mudou depois que o hash foi calculado — uma palavra no corpo, um dígito num anexo, um destinatário nos cabeçalhos — o hash recalculado é diferente, a assinatura deixa de conferir e a prova de Merkle deixa de levar à raiz ancorada. A alteração é *detectada*, não impedida: um hash não impede ninguém de editar um arquivo; ele torna a edição impossível de esconder. É exatamente isso que uma prova forense precisa fazer.
 

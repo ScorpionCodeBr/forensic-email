@@ -138,6 +138,7 @@ Veja [IMPLEMENTATION.md](IMPLEMENTATION.md) para o caminho completo. Em resumo:
 | `LEGACY_EMAIL.md` / `LEGACY_EMAIL.pt-BR.md` | O problema de 2010: por que o e-mail legado não pode ser provado genuíno retroativamente, níveis probatórios, congelamento de arquivo (EN / PT-BR) |
 | `MANIFESTO.md` / `MANIFESTO.pt-BR.md` | Manifesto público curto para debate (EN / PT-BR) |
 | `ARCHITECTURE.md` | Desenho do protocolo: canonização, assinaturas, árvores de Merkle, ancoragem, verificação |
+| `HASH_TIME_BINDING.md` / `HASH_TIME_BINDING.pt-BR.md` | A camada Vínculo Hash-Tempo: hash com sal + âncora em timechain pública como especificação reutilizável, com trabalho anterior (EN / PT-BR) |
 | `THREAT_MODEL.md` | Adversários, capacidades e o que cada pilar defende — e não defende |
 | `LEGAL.md` | Implicações no Direito Penal e processual (Brasil, EUA, UE) e padrões de prova |
 | `IMPLEMENTATION.md` | Sugestões de implementação, fases, custos, perguntas abertas |

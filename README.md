@@ -138,6 +138,7 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full path. In short:
 | `LEGACY_EMAIL.md` / `LEGACY_EMAIL.pt-BR.md` | The 2010 problem: why legacy email cannot be retroactively proven genuine, evidentiary tiers, archive freeze (EN / PT-BR) |
 | `MANIFESTO.md` / `MANIFESTO.pt-BR.md` | Short public manifesto for debate (EN / PT-BR) |
 | `ARCHITECTURE.md` | Protocol design: canonicalization, signatures, Merkle trees, anchoring, verification |
+| `HASH_TIME_BINDING.md` / `HASH_TIME_BINDING.pt-BR.md` | The Hash-Time Binding layer: salted hash + public timechain anchor as a reusable spec, with prior art (EN / PT-BR) |
 | `THREAT_MODEL.md` | Adversaries, capabilities, and what each pillar does — and does not — defend against |
 | `LEGAL.md` | Criminal-law and procedural implications (Brazil, US, EU) and evidentiary standards |
 | `IMPLEMENTATION.md` | Implementation suggestions, rollout phases, costs, open questions |
