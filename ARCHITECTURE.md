@@ -145,6 +145,8 @@ The recipient signs `H`, not the message content — so the recipient does not n
 
 Forensic-Full mode requires Level 1. Level 2 is an additional assurance for high-value mail.
 
+**Intra-tenant warning:** when sender and recipient are in the same tenant / same provider, a Level 1 server receipt is signed by the same operator that sent the message, and therefore adds almost no assurance against that operator (see THREAT_MODEL.md §A1b). For intra-tenant forensic mail, the load-bearing pillars are the author signature (§3) and the public anchor (§5); a Level 2 client receipt is strongly recommended, and a verifier MUST report when sender and recipient share a provider, so that a judge or auditor does not mistake two signatures from the same operator for two independent witnesses.
+
 ### 4.3 Signed non-delivery
 
 If a message is rejected, bounced, quarantined, or held, the recipient's server MUST return a signed non-delivery object of the same format with `"type": "forensic-non-delivery"` and a machine-readable reason code. Silence is not an acceptable outcome: a sender who receives neither a receipt nor a signed non-delivery within a defined window has evidence of a *gap*, which is itself informative in a dispute.

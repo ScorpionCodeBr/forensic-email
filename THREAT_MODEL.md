@@ -16,6 +16,19 @@ A system administrator, engineer, contractor, or support agent with privileged a
 
 **What it does not defend:** Availability. The insider can still delete a message. Mitigation is replication: the recipient's copy, the receipt, and the anchor survive deletion from one mailbox. Deletion of *both* copies plus the receipts is detectable as a gap, but not preventable by cryptography alone.
 
+### A1b. The worst case: same company, same provider, same tenant
+
+The easiest forgery is not Gmail-to-Outlook. It is an email from an address of a company to another address of the *same* company, inside the *same* Workspace tenant or the *same* Exchange organization.
+
+In that case there is no second provider at all:
+
+- **One admin console controls both mailboxes.** A super-administrator (or anyone who compromises that account) can read, write, and delete mail in every mailbox in the tenant, impersonate any user, and use the provider's own lawful-access tooling — Google Vault, Microsoft eDiscovery — which, in the wrong hands, is a forgery toolkit with an official interface.
+- **One DKIM key signs both sides.** The same operator holds the signing key for the domain. There is no independent signature to compare against.
+- **No independent hop exists.** The message never leaves the provider. There is no second server's `Received:` header, no second `Authentication-Results`, no second log. Every artifact that could corroborate the message comes from the same source that is accused of fabricating it.
+- **The public launch is the payoff.** The fabricated mail is then "leaked" to the press or published as if it were solid proof. The public cannot verify it: a screenshot is trivially forgeable, and an exported `.eml` file carries headers that are themselves self-asserted. What the public sees is not evidence; it is a *presentation* of evidence, with the verification step removed. Reputational damage is done long before any court examines the file — and often that damage is the entire objective.
+
+**Design consequence (important):** in the intra-tenant case, a *server* delivery receipt adds almost nothing — the same operator signs both the sending and the receipt. For intra-tenant forensic mail, the pillars that matter are A (the author's device signature, which the tenant admin does not hold) and D (the public anchor, which the tenant cannot rewrite), plus, where available, a Level 2 *client* receipt signed on the recipient's device rather than by the server. A design that relied on server receipts alone would fail exactly where forgery is easiest. See ARCHITECTURE.md §4.2.
+
 ### A2. External attacker who compromised the provider
 
 An attacker who has gained the same privileges as A1 through a vulnerability, phishing, or supply-chain compromise.
