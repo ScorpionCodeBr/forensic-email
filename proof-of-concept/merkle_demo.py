@@ -167,13 +167,22 @@ def delivery_receipt(recipient_key: bytes, digest: bytes, recipient: str) -> dic
 # broadcasting, so the time logic can be demonstrated and tested.
 
 def anchor_root(root: bytes, block_time: int, block_height: int = 0,
-                confirmations: int = 1) -> dict:
-    """Record a (simulated) timechain anchor for a Merkle root."""
+                confirmations: int = 1, chain: str = "bitcoin",
+                external: bool = True) -> dict:
+    """Record a (simulated) timechain anchor for a Merkle root.
+
+    The anchor MUST be on an external public blockchain (external=True):
+    a chain operated by the mail provider itself does not count, even
+    with a valid Merkle proof — it would be the server witnessing
+    itself under another name (see ARCHITECTURE.md §5.4).
+    """
     return {
         "root": root.hex(),
         "block_time": block_time,
         "block_height": block_height,
         "confirmations": confirmations,
+        "chain": chain,
+        "external": external,
     }
 
 
@@ -188,7 +197,13 @@ def verify_time_claim(claimed_send_time: int, anchor: dict) -> bool:
 
 
 def verify_anchored_message(leaf: bytes, proof: list[dict], anchor: dict) -> bool:
-    """Full chain: hash -> Merkle proof -> root, and root == anchored root."""
+    """Full chain: hash -> Merkle proof -> root, and root == anchored root.
+
+    An anchor on a non-external (provider-operated) chain fails
+    verification even if the Merkle proof is valid.
+    """
+    if not anchor.get("external", False):
+        return False
     root = bytes.fromhex(anchor["root"])
     return verify_proof(leaf, proof, root)
 
@@ -259,7 +274,7 @@ def main() -> None:
     from datetime import datetime, timezone
     claimed_send = int(datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc).timestamp())
     anchor = anchor_root(root, block_time=claimed_send + 600, block_height=900000)
-    print(f"\nTime anchor (simulated block time, 10 min after claimed send):")
+    print(f"\nTime anchor (external public blockchain: {anchor['chain']}, simulated block time, 10 min after claimed send):")
     print(f"  claimed send time:  {datetime.fromtimestamp(claimed_send, timezone.utc).isoformat()}")
     print(f"  anchor block time:  {datetime.fromtimestamp(anchor['block_time'], timezone.utc).isoformat()}")
     print(f"  claim S <= A:       {'✓ consistent' if verify_time_claim(claimed_send, anchor) else '✗ refuted'}")
@@ -267,6 +282,8 @@ def main() -> None:
     late_claim = claimed_send + 3600  # claimed 1 hour after the anchor
     print(f"  late claim (S > A): {'✓ VERIFIED (BUG)' if verify_time_claim(late_claim, anchor) else '✗ correctly refuted — the hash already existed publicly'}")
     print(f"  tampered + anchored:{'✓ VERIFIED (BUG)' if verify_anchored_message(bytes(tampered), proof, anchor) else '✗ correctly rejected'}")
+    internal_anchor = anchor_root(root, block_time=claimed_send + 600, chain="provider-chain", external=False)
+    print(f"  provider-chain anchor: {'✓ VERIFIED (BUG)' if verify_anchored_message(target_hash, proof, internal_anchor) else '✗ correctly rejected — a provider-run chain is the server witnessing itself'}")
 
     print("\nConclusion: a 32-byte root anchors the whole batch.")
     print("Anyone with the message + salt + proof can verify it, years later,")

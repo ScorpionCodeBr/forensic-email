@@ -180,9 +180,17 @@ Before (or alongside) timechain anchoring, the anchorer SHOULD publish `R` and t
 
 The log is *not* the ultimate trust anchor — a log operator could, in principle, fork the log — but the timechain anchor of the log's signed tree head makes a fork detectable and, for practical purposes, infeasible to hide.
 
-### 5.4 Timechain anchoring
+### 5.4 Timechain anchoring — on an external public blockchain (mandatory)
 
-The root `R` is anchored by embedding it in a public timechain transaction. Reference implementation: Bitcoin, via OpenTimestamps (an `OP_RETURN` output containing `R`, or an OTS proof). The anchor record is:
+The root `R` MUST be anchored by embedding it in a transaction on an **external public blockchain** — a blockchain that is public, permissionless, append-only, independent of the sender, the recipient, and every mail provider involved, and durable enough that rewriting its history is infeasible and publicly visible. Reference implementation: Bitcoin, via OpenTimestamps (an `OP_RETURN` output containing `R`, or an OTS proof).
+
+This is a mandatory requirement, not a deployment option, and it is the point of the whole design: the hash and the time must be stored *outside* the parties that could forge the email. A chain or log operated by the mail provider itself — a private or permissioned chain, a provider-run ledger, a provider database with a "blockchain" label — does **not** satisfy this section. Neither does the transparency log of §5.3 on its own: the log is an intermediate layer, and only its anchor in an external public blockchain makes it trustworthy. If the only witness to the time is infrastructure the accused operator controls, the design has failed and the anchor proves nothing.
+
+**What "storing the hash" means here.** The hash of every message is stored on the blockchain in committed form: the Merkle root `R` is a cryptographic commitment to the full set of hashes in the batch, so no hash in the batch can be changed, added, or removed without changing `R`. A deployment MAY anchor each hash directly on-chain instead, but it is not required: direct storage costs roughly once per message instead of once per batch and adds no security — the Merkle proof already binds a given hash to the anchored root with the same collision resistance. What is mandatory is that the commitment to the hash lives on the external public blockchain, and that anyone can verify `H → proof → R → block` without an account, a subscription, or any cooperation from a provider.
+
+**Acceptable-chain criteria.** A chain qualifies as an anchor chain only if it meets all of these: (1) public — anyone can read the chain and verify the anchor without permission; (2) permissionless — no gatekeeper decides who may write or read; (3) append-only in practice — history is secured by work or stake at a scale where rewriting it is economically infeasible and would be publicly visible; (4) independent — no mail provider, sender, or recipient controls it; (5) durable — it has a long public history and a realistic expectation of surviving for the decades an archive must last. "Public" alone is not enough: a small public chain that one party could cheaply rewrite does not qualify. Bitcoin is the reference because it is the chain that most clearly meets all five today; the standard names criteria, not a single chain, so that a second qualifying chain can serve as the redundant anchor of §5.5.
+
+The anchor record is:
 
 ```
 {
@@ -199,7 +207,7 @@ The anchorer SHOULD publish the anchor record publicly and return it to the send
 
 ### 5.5 Multi-chain anchoring
 
-The standard MUST permit the same root to be anchored in more than one chain. High-value deployments SHOULD anchor in at least two independent chains. The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
+The standard MUST permit the same root to be anchored in more than one chain. At least one anchor MUST be on an external public blockchain meeting §5.4; an anchor on a provider-operated chain never counts toward that requirement. High-value deployments SHOULD anchor in at least two independent external public chains. The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
 
 ### 5.6 Inclusion proof
 
@@ -211,6 +219,7 @@ for each (sibling, is_left) in proof:
     h = hash_node(sibling, h) or hash_node(h, sibling)
 assert h == R
 assert R is anchored in the stated block
+assert the stated block is on an external public blockchain meeting §5.4 (a provider-operated chain fails verification, even if the Merkle proof is valid)
 ```
 
 Proof size is `O(log n)`. For `n = 1,000,000`, about 20 hashes (~640 bytes).

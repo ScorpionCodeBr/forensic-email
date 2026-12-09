@@ -122,3 +122,13 @@ def test_earliest_anchor_gives_tightest_bound():
     claim = 1_700_000_300
     assert not verify_time_claim(claim, early)  # refuted by the earliest anchor
     assert verify_time_claim(claim, late)
+
+
+def test_anchor_on_provider_chain_is_rejected():
+    from merkle_demo import anchor_root, verify_anchored_message
+    leaves = [secrets.token_bytes(32) for _ in range(8)]
+    root = merkle_root(leaves)
+    internal = anchor_root(root, block_time=1_700_000_000, chain="provider-chain", external=False)
+    assert not verify_anchored_message(leaves[3], merkle_proof(leaves, 3), internal)
+    external = anchor_root(root, block_time=1_700_000_000, chain="bitcoin", external=True)
+    assert verify_anchored_message(leaves[3], merkle_proof(leaves, 3), external)

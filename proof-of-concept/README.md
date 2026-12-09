@@ -11,7 +11,7 @@ The *mechanism* of Pillars B and D of the proposal:
 3. A Merkle tree aggregates many message hashes (and receipt hashes) into a single 32-byte root.
 4. A logarithmic-size inclusion proof lets anyone verify that a given hash was in the batch that produced the root.
 5. In production, that root — and only that root — is anchored in a public timechain (Bitcoin via OpenTimestamps). This demo prints the root instead of broadcasting a transaction.
-6. A simulated timechain anchor records the root with a block time. A claimed send time `S` is consistent iff `S <= anchor time A` and is refuted iff `S > A`: the anchor proves the hash existed **no later than** `A`, within the anchor period (10 minutes in the reference design) — not to the exact second. A tampered message fails the anchored verification, and a late claim is refuted.
+6. A simulated timechain anchor records the root with a block time on an *external public blockchain* (Bitcoin in the demo). An anchor on a provider-operated chain is rejected even with a valid Merkle proof: the chain must be external to every party that could forge the email. A claimed send time `S` is consistent iff `S <= anchor time A` and is refuted iff `S > A`: the anchor proves the hash existed **no later than** `A`, within the anchor period (10 minutes in the reference design) — not to the exact second. A tampered message fails the anchored verification, and a late claim is refuted.
 
 ## What it does NOT prove
 
