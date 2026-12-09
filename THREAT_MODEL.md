@@ -34,7 +34,21 @@ A provider compelled — by a state, by a court order (lawful or abusive), by ex
 
 **What it does not defend:** A provider coerced into *refusing* to anchor, or into delaying anchoring, can degrade the service. Mitigation: independent anchor services (not the provider) and multi-provider anchoring, so that no single coerced party can block anchoring entirely.
 
-### A4. Malicious sender or recipient (litigation adversary)
+### A3b. The Leviathan scenario — a state that wants to incriminate someone
+
+This is A3 in its most consequential form, stated as a scenario because it is the case the whole proposal is ultimately about. Suppose a state — Hobbes's Leviathan, holding the monopoly on legitimate coercion — wants to incriminate a person. Under the current architecture, fabricating emails to subsidize the evidentiary framework is sufficient, cheap, and deniable:
+
+1. **Choose the narrative first, the evidence second.** The target "ordered" an act, "received" an instruction, "accepted" a bribe, "conspired" with a co-defendant. The story is written before any email exists.
+2. **Fabricate to fit.** With provider access, the emails are written to fit the narrative exactly: the right dates, the right thread, the right tone — today, generative models can imitate a person's writing style from their real mail, so even stylistic objections fail.
+3. **Insert and align.** The messages are placed in both mailboxes, with consistent `Received:` headers, DKIM signatures, and logs. Every artifact agrees, because every artifact comes from the same source.
+4. **"Discover" them lawfully.** The fabricated mail is then "found" in a search, produced in discovery, or leaked to the press. The discovery looks lawful; the evidence looks ordinary.
+5. **Let the process do the rest.** The email grounds a search warrant, which grounds further evidence, which grounds an indictment. Even if the target is eventually acquitted, the process itself — detention, exposure, cost — is the punishment. And the standard of proof at the early stages (probable cause, *fumus boni iuris*) is far lower than at trial, so a plausible forgery is enough to start the machine.
+
+**Why the defense cannot stop it today:** the defense cannot prove a negative. It cannot show that a message was *not* written, when the only witness to the message's history is the infrastructure of the accuser. It can hire an expert, request the logs, and point to inconsistencies — but the logs are the forger's own product, and the absence of an inconsistency is not proof of genuineness. The burden, in practice, shifts to the accused to disprove the state's exhibit, which is the opposite of the presumption of innocence.
+
+**What forensic email changes:** it breaks step 2 and step 3. To fabricate a Tier 3 message, the Leviathan would need the author's hardware key (not just the server), the recipient's signed receipt, *and* a public anchor that predates the accusation — i.e., it would need to have fabricated the message *before* it decided to incriminate the person, and to have done so in a public ledger where the fabrication leaves a permanent trace. That does not make incrimination impossible: a state with physical power can seize a device, coerce a signature, or simply rely on other kinds of evidence. But it changes the cost from "one phone call to a provider" to "a physical operation against a person, plus a public forgery, plus a conspiracy that must hold across independent systems." And it gives the defense a question that has a verifiable answer — *"show the bundle"* — instead of a debate about whom to believe.
+
+**What it does not change:** a Leviathan that refuses to adopt forensic mode can still rely on Tier 0 legacy mail, which is why the legal rule matters as much as the cryptography: Tier 0 mail alone should not ground a decisive finding without corroboration (see LEGACY_EMAIL.md §6). Technology without that rule leaves the door open; the rule without the technology leaves the judge with nothing to verify. Both are needed.
 
 A party to a dispute who later denies a real message, alters a message they hold, or fabricates a message to support their case.
 
