@@ -126,6 +126,7 @@ Veja [IMPLEMENTATION.md](IMPLEMENTATION.md) para o caminho completo. Em resumo:
 | Arquivo | Conteúdo |
 |---------|----------|
 | `WHITEPAPER.md` / `WHITEPAPER.pt-BR.md` | Argumento técnico e jurídico completo (EN / PT-BR) |
+| `LEGACY_EMAIL.md` / `LEGACY_EMAIL.pt-BR.md` | O problema de 2010: por que o e-mail legado não pode ser provado genuíno retroativamente, níveis probatórios, congelamento de arquivo (EN / PT-BR) |
 | `MANIFESTO.md` / `MANIFESTO.pt-BR.md` | Manifesto público curto para debate (EN / PT-BR) |
 | `ARCHITECTURE.md` | Desenho do protocolo: canonização, assinaturas, árvores de Merkle, ancoragem, verificação |
 | `THREAT_MODEL.md` | Adversários, capacidades e o que cada pilar defende — e não defende |

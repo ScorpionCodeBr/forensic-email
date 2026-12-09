@@ -126,6 +126,7 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full path. In short:
 | File | Contents |
 |------|----------|
 | `WHITEPAPER.md` / `WHITEPAPER.pt-BR.md` | Full technical and legal argument (EN / PT-BR) |
+| `LEGACY_EMAIL.md` / `LEGACY_EMAIL.pt-BR.md` | The 2010 problem: why legacy email cannot be retroactively proven genuine, evidentiary tiers, archive freeze (EN / PT-BR) |
 | `MANIFESTO.md` / `MANIFESTO.pt-BR.md` | Short public manifesto for debate (EN / PT-BR) |
 | `ARCHITECTURE.md` | Protocol design: canonicalization, signatures, Merkle trees, anchoring, verification |
 | `THREAT_MODEL.md` | Adversaries, capabilities, and what each pillar does — and does not — defend against |
