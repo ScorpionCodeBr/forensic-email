@@ -22,7 +22,7 @@ Ela responde a uma pergunta, e só a uma pergunta: **este conteúdo exato existi
 
 **Não prova:**
 
-- **Quem criou o conteúdo.** Um hash não traz autor. Qualquer pessoa pode calcular o hash de qualquer coisa. A autoria é outra camada (no E-mail Forense: a assinatura local do autor, Pilar A).
+- **Quem criou o conteúdo.** Um hash não traz autor. Qualquer pessoa pode calcular o hash de qualquer coisa. A autoria é outra camada (no E-mail Forense: a assinatura local do autor, Pilar A). Quando a folha ancorada vincula a assinatura (§3, passo 3), a âncora prova adicionalmente que a *assinatura* existia até o tempo `A` — o tempo da assinatura fica delimitado, ainda que a autoria em si continue vindo da assinatura, não do hash.
 - **Que o conteúdo foi entregue.** Existência não é comunicação. A entrega é outra camada (no E-mail Forense: o recibo de entrega assinado, Pilar C).
 - **Que o conteúdo é verdadeiro.** Uma afirmação falsa gera um hash tão válido quanto uma verdadeira.
 - **Que o conteúdo não foi alterado antes do hash.** O hash vincula o conteúdo como ele estava no momento do cálculo; nada diz sobre rascunhos anteriores, coação ou um dispositivo comprometido.
@@ -40,7 +40,7 @@ pacote = { conteúdo, sal, H, prova de Merkle, registro da âncora }
 
 1. **Canonizar** o conteúdo numa forma de bytes determinística (ARCHITECTURE.md §2 para e-mail; qualquer outra aplicação define sua própria forma canônica antes do hash).
 2. **Calcular o hash** com um sal aleatório novo de 256 bits: `H = SHA-256(canônico || sal)`. O sal impede ataques de dicionário sobre conteúdos curtos e previsíveis. O sal não é secreto — ele viaja com o pacote.
-3. **Agrupar** os hashes do período `T` (referência: 10 minutos) numa árvore de Merkle; calcular a raiz `R` (32 bytes). A raiz é um compromisso criptográfico com todos os hashes do lote: nenhum hash pode ser alterado, adicionado ou removido sem mudar `R`.
+3. **Agrupar** os hashes do período `T` (referência: 10 minutos) numa árvore de Merkle; calcular a raiz `R` (32 bytes). A raiz é um compromisso criptográfico com todos os hashes do lote: nenhum hash pode ser alterado, adicionado ou removido sem mudar `R`. Para conteúdo assinado, a folha é a **folha vinculada à assinatura** `SHA-256(H || sig)`, não o hash puro: a âncora precisa vincular o tempo da assinatura tanto quanto o do conteúdo, ou uma chave obtida depois poderia assinar um hash antigo ancorado e retrodatá-lo (ver ARCHITECTURE.md §5.1 e `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 4. **Ancorar** `R` numa **blockchain pública externa** (obrigatório — ver §4). Só a raiz vai para a cadeia; nenhum conteúdo vai.
 5. **Verificar**, offline, sem nenhum provedor: recalcular `H` a partir do conteúdo, checar `H → prova → R`, checar que `R` está no bloco declarado, checar que a cadeia é externa e pública, e checar a alegação de tempo `S ≤ A`.
 
@@ -71,4 +71,4 @@ O E-mail Forense é a primeira aplicação da camada neste projeto. Outras da me
 
 ## 7. Implementação de referência
 
-`proof-of-concept/merkle_demo.py` implementa esta camada: hash com sal, assinatura do autor sobre o hash, árvore de Merkle e prova de inclusão, âncora simulada em timechain com horário de bloco e cadeia, e verificação da cadeia completa, incluindo a checagem de cadeia externa e a alegação de tempo `S ≤ A`. Rode `python3 merkle_demo.py`; os 15 testes em `test_merkle_demo.py` cobrem a camada, incluindo rejeição de adulteração, refutação de alegação tardia e rejeição de âncora em cadeia de provedor.
+`proof-of-concept/merkle_demo.py` implementa esta camada: hash com sal, assinatura do autor sobre o hash, folhas de Merkle vinculadas à assinatura, árvore de Merkle e prova de inclusão, âncora simulada em timechain com horário de bloco e cadeia, e verificação da cadeia completa, incluindo a checagem de cadeia externa e a alegação de tempo `S ≤ A`. Rode `python3 merkle_demo.py`; os 18 testes em `test_merkle_demo.py` cobrem a camada, incluindo rejeição de adulteração, refutação de alegação tardia, rejeição de âncora em cadeia de provedor e rejeição de assinatura feita após a ancoragem.

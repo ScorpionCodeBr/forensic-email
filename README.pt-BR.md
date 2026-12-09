@@ -75,7 +75,9 @@ Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCH
 
 ### 1. Assinatura local do autor — autoria, não sessão
 
-A mensagem é assinada no dispositivo do remetente com uma chave privada sob controle exclusivo do autor: S/MIME, PGP ou integração nativa com chaves de hardware / FIDO2 / certificados oficiais (ex.: ICP-Brasil, certificados qualificados eIDAS). O servidor nunca possui a chave e não pode assinar em nome do autor. Um servidor que queira forjar uma mensagem precisaria do dispositivo ou da chave de hardware do autor — não apenas de acesso de administrador.
+A mensagem é assinada no dispositivo do remetente com uma chave privada sob controle exclusivo do autor: S/MIME, PGP ou certificados oficiais (ex.: ICP-Brasil, certificados qualificados eIDAS). O servidor nunca possui a chave e não pode assinar em nome do autor. Um servidor que queira forjar uma mensagem precisaria do dispositivo ou da chave de hardware do autor — não apenas de acesso de administrador.
+
+FIDO2 / passkeys **não** são um mecanismo de assinatura aqui: o WebAuthn assina somente `authenticatorData || SHA-256(clientDataJSON)` e não tem operação padrão que assine bytes de documento. Uma passkey pode autenticar o usuário no cliente de e-mail e autorizar a liberação da chave S/MIME, mas a assinatura do documento vem da chave S/MIME / PGP (ver `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 
 *Aprimoramento em relação ao rascunho original:* a assinatura deve cobrir o hash com sal (Pilar 2), não apenas o corpo, e deve ser uma assinatura de validação de longo prazo (LTV), com status de revogação embutido, para permanecer verificável décadas depois, mesmo após a expiração do certificado (ver ARCHITECTURE.md §3).
 

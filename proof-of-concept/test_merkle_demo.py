@@ -6,6 +6,7 @@ import secrets
 from merkle_demo import (
     author_sign,
     author_verify,
+    bind_signature,
     delivery_receipt,
     merkle_proof,
     merkle_root,
@@ -132,3 +133,61 @@ def test_anchor_on_provider_chain_is_rejected():
     assert not verify_anchored_message(leaves[3], merkle_proof(leaves, 3), internal)
     external = anchor_root(root, block_time=1_700_000_000, chain="bitcoin", external=True)
     assert verify_anchored_message(leaves[3], merkle_proof(leaves, 3), external)
+
+
+# --- Research round 3: the signature-bound leaf (adversarial review C1) ---
+
+def test_bound_leaf_changes_with_signature_not_with_hash_alone():
+    # Same H, two different signatures -> two different bound leaves.
+    # Same H + same signature -> the same bound leaf.
+    key1 = secrets.token_bytes(32)
+    key2 = secrets.token_bytes(32)
+    h, _, _ = _msg()
+    sig1 = author_sign(key1, h)
+    sig2 = author_sign(key2, h)
+    assert sig1 != sig2
+    assert bind_signature(h, sig1) != bind_signature(h, sig2)
+    assert bind_signature(h, sig1) == bind_signature(h, sig1)
+
+
+def test_later_signing_attack_fails_against_anchored_batch():
+    # Honest flow: sign first, anchor the signature-bound leaf.
+    from merkle_demo import anchor_root, verify_anchored_message
+    key = secrets.token_bytes(32)
+    h, _, _ = _msg()
+    sig = author_sign(key, h)
+    honest_leaf = bind_signature(h, sig)
+    leaves = [honest_leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    root = merkle_root(leaves)
+    anchor = anchor_root(root, block_time=1_700_000_000)
+    assert verify_anchored_message(honest_leaf, merkle_proof(leaves, 0), anchor)
+
+    # Attack (C1): the adversary anchors a fabricated hash, obtains a
+    # key later, and signs the same hash. The later signature binds to
+    # a different leaf, which is not in the anchored tree.
+    attacker_key = secrets.token_bytes(32)
+    late_sig = author_sign(attacker_key, h)
+    late_leaf = bind_signature(h, late_sig)
+    assert late_leaf != honest_leaf
+    assert not verify_anchored_message(late_leaf, merkle_proof(leaves, 0), anchor)
+
+    # Same failure if the attacker anchors the raw hash instead of a
+    # bound leaf: the raw hash is not the leaf the verifier checks.
+    assert not verify_anchored_message(h, merkle_proof(leaves, 0), anchor)
+
+
+def test_bound_leaf_tamper_fails():
+    from merkle_demo import anchor_root, verify_anchored_message
+    key = secrets.token_bytes(32)
+    h, _, _ = _msg()
+    sig = author_sign(key, h)
+    leaf = bind_signature(h, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    root = merkle_root(leaves)
+    anchor = anchor_root(root, block_time=1_700_000_000)
+    assert verify_anchored_message(leaf, merkle_proof(leaves, 0), anchor)
+    # One flipped byte in the signature -> different leaf -> rejected.
+    tampered_sig = bytes([sig[0] ^ 1]) + sig[1:]
+    assert not verify_anchored_message(
+        bind_signature(h, tampered_sig), merkle_proof(leaves, 0), anchor
+    )

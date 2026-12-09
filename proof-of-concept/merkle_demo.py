@@ -8,13 +8,18 @@ What it demonstrates (the mechanism, not a deployment):
   1. A salted hash for a message:  H = SHA-256(body || headers || salt)
      The salt stops dictionary attacks on short messages.
   2. A local author signature over H (Ed25519, standing in for a
-     hardware key / FIDO2 / S/MIME key that never leaves the device).
+     hardware key / S/MIME key that never leaves the device).
      NOTE: Python's stdlib has no Ed25519. This demo therefore uses
      HMAC with a device key as a *stand-in* for a real signature, and
      says so explicitly. Do not use HMAC as a signature in production.
      The point being demonstrated is the *binding* (signature over H),
      not the signature algorithm.
-  3. A Merkle tree over a batch of message hashes + receipt hashes.
+  3. A Merkle tree over a batch of signature-bound message leaves
+     plus receipt hashes. A message leaf is SHA-256(H || sig): the
+     anchor then proves the *signature* existed no later than the
+     anchor time, not just the hash — a key obtained later cannot
+     produce a verifying bundle for a hash anchored before the
+     signature existed (adversarial review C1, research round 3).
   4. A Merkle inclusion proof for one message.
   5. Offline verification of the whole chain: hash -> proof -> root.
   6. A simulated timechain anchor: the root is recorded with a block
@@ -81,6 +86,19 @@ def author_sign(device_key: bytes, digest: bytes) -> bytes:
 def author_verify(device_key: bytes, digest: bytes, signature: bytes) -> bool:
     expected = hmac.new(device_key, digest, hashlib.sha256).digest()
     return hmac.compare_digest(expected, signature)
+
+
+def bind_signature(digest: bytes, signature: bytes) -> bytes:
+    """Signature-bound leaf: SHA-256(H || sig).
+
+    The anchored leaf commits to the signature bytes, so the anchor
+    proves the signature existed no later than the anchor time. An
+    adversary who anchors a fabricated hash now and obtains the
+    author's key later can sign the hash — but the new signature
+    yields a different leaf, and that leaf is not in the anchored
+    tree. (Research round 3; adversarial review C1.)
+    """
+    return hashlib.sha256(digest + signature).digest()
 
 
 # ---------------------------------------------------------------------------
@@ -240,34 +258,48 @@ def main() -> None:
         assert author_verify(device_key, h, sig)
         receipt = delivery_receipt(recipient_key, h, headers["to"])
         receipt_hash = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).digest()
-        leaves.append(h)
+        # The message leaf is the SIGNATURE-BOUND leaf, not the raw
+        # hash: the anchor must bind the signature's time as well as
+        # the content's (research round 3; adversarial review C1).
+        bound_leaf = bind_signature(h, sig)
+        leaves.append(bound_leaf)
         leaves.append(receipt_hash)
-        bundles.append((body, h, sig, receipt))
+        bundles.append((body, h, sig, receipt, bound_leaf))
         print(f"  message {h.hex()[:16]}…  signed ✓  receipt ✓")
 
     # Anchor: one Merkle root for the whole batch (the "timechain" step is
     # simulated here by printing the root; in production the root goes
     # into a Bitcoin transaction via OpenTimestamps).
     root = merkle_root(leaves)
-    print(f"\nBatch: {len(leaves)} leaves ({len(messages)} messages + receipts)")
+    print(f"\nBatch: {len(leaves)} leaves ({len(messages)} signature-bound message leaves + receipts)")
     print(f"Merkle root (to be anchored): {root.hex()}")
     print("In production: root -> OP_RETURN in a Bitcoin tx (OpenTimestamps).\n")
 
     # Verify one message end-to-end, offline.
     target = 0
-    target_hash = bundles[target][1]
+    target_leaf = bundles[target][4]
     leaf_index = target * 2  # message leaf (receipt is the next leaf)
     proof = merkle_proof(leaves, leaf_index)
-    ok = verify_proof(target_hash, proof, root)
+    ok = verify_proof(target_leaf, proof, root)
     print(f"Verification of message 0 ('{messages[0][0]}'):")
-    print(f"  hash recomputed:      {target_hash.hex()[:32]}…")
+    print(f"  hash recomputed:      {bundles[target][1].hex()[:32]}…")
+    print(f"  signature-bound leaf: {target_leaf.hex()[:32]}…")
     print(f"  Merkle proof length:  {len(proof)} hashes (log2({len(leaves)}) ≈ {len(proof)})")
     print(f"  proof -> root:        {'✓ VERIFIED' if ok else '✗ FAILED'}")
 
-    # Tamper test: flip one byte of the hash (as if the message changed).
-    tampered = bytearray(target_hash)
+    # Tamper test: flip one byte of the leaf (as if the message or its
+    # signature changed).
+    tampered = bytearray(target_leaf)
     tampered[0] ^= 0x01
     print(f"  tampered message proof: {'✓ VERIFIED (BUG)' if verify_proof(bytes(tampered), proof, root) else '✗ correctly rejected'}")
+
+    # Later-signing test (adversarial review C1): an attacker who
+    # obtains a key later signs the same hash — the new signature
+    # yields a different bound leaf, which is not in the anchored tree.
+    attacker_key = secrets.token_bytes(32)
+    late_sig = author_sign(attacker_key, bundles[target][1])
+    late_leaf = bind_signature(bundles[target][1], late_sig)
+    print(f"  later signature proof: {'✓ VERIFIED (BUG)' if verify_proof(late_leaf, proof, root) else '✗ correctly rejected — a signature made after anchoring binds to no anchored leaf'}")
 
     # Anchor the root with a block time 10 minutes after the claimed
     # send time (the reference anchor period T = 10 minutes).
@@ -278,19 +310,21 @@ def main() -> None:
     print(f"  claimed send time:  {datetime.fromtimestamp(claimed_send, timezone.utc).isoformat()}")
     print(f"  anchor block time:  {datetime.fromtimestamp(anchor['block_time'], timezone.utc).isoformat()}")
     print(f"  claim S <= A:       {'✓ consistent' if verify_time_claim(claimed_send, anchor) else '✗ refuted'}")
-    print(f"  anchored message:   {'✓ VERIFIED' if verify_anchored_message(target_hash, proof, anchor) else '✗ FAILED'}")
+    print(f"  anchored message:   {'✓ VERIFIED' if verify_anchored_message(target_leaf, proof, anchor) else '✗ FAILED'}")
     late_claim = claimed_send + 3600  # claimed 1 hour after the anchor
     print(f"  late claim (S > A): {'✓ VERIFIED (BUG)' if verify_time_claim(late_claim, anchor) else '✗ correctly refuted — the hash already existed publicly'}")
     print(f"  tampered + anchored:{'✓ VERIFIED (BUG)' if verify_anchored_message(bytes(tampered), proof, anchor) else '✗ correctly rejected'}")
     internal_anchor = anchor_root(root, block_time=claimed_send + 600, chain="provider-chain", external=False)
-    print(f"  provider-chain anchor: {'✓ VERIFIED (BUG)' if verify_anchored_message(target_hash, proof, internal_anchor) else '✗ correctly rejected — a provider-run chain is the server witnessing itself'}")
+    print(f"  provider-chain anchor: {'✓ VERIFIED (BUG)' if verify_anchored_message(target_leaf, proof, internal_anchor) else '✗ correctly rejected — a provider-run chain is the server witnessing itself'}")
 
     print("\nConclusion: a 32-byte root anchors the whole batch.")
-    print("Anyone with the message + salt + proof can verify it, years later,")
+    print("Anyone with the message + salt + signature + proof can verify it, years later,")
     print("without asking the provider to vouch for itself.")
     print("The hash proves the content was not altered; the anchor proves")
     print("it existed no later than the block time — within a stated window,")
-    print("not to the exact second.")
+    print("not to the exact second. And because the anchored leaf binds the")
+    print("signature, the anchor proves the signature existed by then too:")
+    print("a key obtained later cannot backdate a signature into this batch.")
 
 
 if __name__ == "__main__":

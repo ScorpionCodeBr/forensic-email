@@ -89,7 +89,9 @@ The author signs `H` — not the body directly. Signing `H` binds the signature 
 - **Also supported:** ECDSA P-256 (for compatibility with existing S/MIME / hardware keys), RSA-PSS 3072+ (legacy compatibility only).
 - **Reserved:** ML-DSA (FIPS 204) — see §6.
 
-The signature format is CMS (Cryptographic Message Syntax, RFC 5652) for S/MIME compatibility, with a compact detached JWS-style encoding permitted for the native mode.
+The signature format is CMS (Cryptographic Message Syntax, RFC 5652) for S/MIME compatibility, with a compact detached JWS-style encoding permitted for the native mode. In production the default mechanism is **S/MIME** (CMS `SignedData`, RFC 8551) with a user certificate — it is the only widely deployed mechanism that signs arbitrary document bytes with a portable, verifiable identity.
+
+**WebAuthn / FIDO2 is NOT a signing mechanism for `H`.** A WebAuthn assertion signs only `authenticatorData || SHA-256(clientDataJSON)`; the only relying-party-controlled input is the `challenge`, and there is no standard operation that signs caller-supplied document bytes (W3C WebAuthn issue #1608, open since 2021, proposes general hardware-backed signatures; none has shipped). A passkey may authenticate the user to the mail client and authorise the release of the S/MIME key, and it may supply the user-verification gesture (biometric / PIN) as the activation factor for signing — but the document signature itself comes from the S/MIME / PGP key, never from the passkey. See `docs/research/2026-12-09-round-03-signing-mechanism.md`.
 
 ### 3.3 Long-term validation (LTV)
 
@@ -99,7 +101,7 @@ A forensic signature MUST be verifiable long after the signing certificate expir
 - An OCSP response or CRL covering the signing certificate at signing time (embedded, not fetched later);
 - A trusted timestamp (RFC 3161) over the signature, OR the timechain anchor itself as the timestamp (the anchor is the stronger proof, and is always present in Forensic-Full mode).
 
-A verifier MUST accept a signature whose certificate has expired, provided the embedded revocation status shows it was valid at signing time and the anchor proves the signature existed before expiry.
+A verifier MUST accept a signature whose certificate has expired, provided the embedded revocation status shows it was valid at signing time and the anchor proves the signature existed before expiry. That last clause is true only because the anchored leaf binds the signature (§5.1): the Merkle leaf for a message is `SHA-256(H || sig)`, so the anchor proves the *signature bytes* existed no later than the anchor time. Under raw-`H` leaves it would be false — a key obtained later could sign any old anchored hash — which is why raw-`H` leaves are not permitted.
 
 ### 3.4 Key identifiers and headers
 
@@ -159,8 +161,8 @@ If a message is rejected, bounced, quarantined, or held, the recipient's server 
 
 Over a fixed period `T` (recommended: 10 minutes; configurable per anchorer, but MUST be published), the anchorer collects:
 
-- All message hashes `H` submitted for anchoring in that period;
-- All receipt hashes `SHA-256(receipt)` in that period.
+- All message hashes `H` submitted for anchoring in that period, each paired with its author signature `sig`. The message leaf is the **signature-bound leaf** `SHA-256(H || sig)` — never the raw hash. The anchor must bind the signature's time as well as the content's: a leaf that commits only to `H` lets a key obtained later sign the old hash and backdate the bundle (see §3.3 and `docs/research/2026-12-09-round-03-signing-mechanism.md`).
+- All receipt hashes `SHA-256(receipt)` in that period. A receipt hash already commits to the receipt's signature, because the signed receipt JSON — signature included — is what gets hashed, so no separate binding step is needed for receipts.
 
 The list is sorted (by hash value) to make the tree deterministic and to prevent the anchorer from leaking ordering information. The sorted list is the leaf set.
 
@@ -232,6 +234,7 @@ The anchor proves existence **no later than** its block time `A`, not creation *
 
 - The claim is consistent iff `S ≤ A`; it is refuted iff `S > A`.
 - The provable bound is: the message existed no later than `A`, and delivery (via the anchored receipt) had occurred no later than the receipt anchor time `A_r`.
+- Because the message leaf is signature-bound (§5.1), the same bound covers the signature: the signature bytes existed no later than `A`. A key obtained after `A` cannot produce a verifying bundle for this batch, because its signature binds to a leaf that is not in the anchored tree.
 - The window is `T` plus block-confirmation delay (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6). Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
 - With multiple anchors (§5.5), the earliest anchor gives the tightest bound: use `min(A_1, A_2, …)`.
 - A verifier MUST report the window (`S`, `A`, `T`, confirmations) rather than a single "sent at" time, so that a judge does not mistake a bounded proof for an exact timestamp.
@@ -258,7 +261,7 @@ A verifier (open-source, offline-capable) takes a verification bundle and:
 1. Recomputes `H` from the message + salt + covered headers + attachment hashes, and checks it matches the bundle's hash.
 2. Verifies the author signature over `H` against the author's public key / certificate chain, including LTV status.
 3. Verifies the delivery receipt signature over `H`.
-4. Recomputes the Merkle root from `H` and the inclusion proof, and checks it matches the bundle's root.
+4. Recomputes the signature-bound leaf `SHA-256(H || sig)` from the bundle's hash and author signature, then the Merkle root from that leaf and the inclusion proof, and checks it matches the bundle's root.
 5. Checks that the root is anchored in the stated block (by consulting a local copy of the chain, a trusted block explorer, or an OTS proof).
 6. Outputs a human-readable verdict: **VERIFIED** (all checks pass), **PARTIAL** (e.g., anchor verifies but receipt is missing), or **FAILED** (with the specific check that failed).
 

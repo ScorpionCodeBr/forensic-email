@@ -135,6 +135,8 @@ Stated explicitly, so that no one over-claims:
 
 These rules need legal review: they encode a judgment about how courts should weigh a later revocation against a contemporaneous anchor. That judgment belongs in the standard and in evidentiary guidance, not in code alone.
 
+Rules 2–3 rest on the signature-bound leaf (ARCHITECTURE.md §5.1): the anchored leaf is `SHA-256(H || sig)`, so the anchor proves the signature bytes existed no later than the anchor time. Under raw-`H` leaves these rules would be unsound — a key obtained later could sign any old anchored hash — which is why raw-`H` leaves are not permitted. See `docs/research/2026-12-09-round-03-signing-mechanism.md`.
+
 ---
 
 ## 5. Coercion and the "willing author" problem

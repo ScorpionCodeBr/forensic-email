@@ -25,7 +25,7 @@
 
 - a major provider's mail service adds opt-in local signing:
   - In the web client and mobile clients, a "Forensic" toggle per message or per user/organization.
-  - Signing via hardware key / FIDO2 / passkey, or via S/MIME with a user certificate (including ICP-Brasil / eIDAS qualified certificates where available).
+  - Signing via S/MIME with a user certificate (including ICP-Brasil / eIDAS qualified certificates where available), or via a hardware key / PGP key held on the device. FIDO2 / passkeys are NOT a signing mechanism — WebAuthn has no standard operation that signs document bytes; a passkey may authenticate the user and authorise the release of the S/MIME key, but the document signature comes from the S/MIME key (see `docs/research/2026-12-09-round-03-signing-mechanism.md`).
   - The client computes the salt and hash, signs the hash, and adds the `X-Forensic-*` headers.
   - The client displays a "forensic" badge on signed messages and stores the salt + signature with the message.
 - Other providers implement the same client behavior using the same formats.
@@ -98,7 +98,7 @@ The cost per *message* tends to zero as the batch grows: one anchor covers every
 These are suggestions, not demands, and they are written to be as low-friction as possible for the provider:
 
 1. **Reuse S/MIME.** Workspace already supports S/MIME. Extend it: make the S/MIME signature cover the salted hash, add LTV embedding, and add the forensic headers. Most of the code already exists.
-2. **Reuse FIDO2 / passkeys.** Workspace already supports security keys for sign-in. Extend the same key to sign message hashes: the client asks the key to sign `H`; the key never leaves the device. No new enrollment is needed for users who already have a key.
+2. **Use FIDO2 / passkeys for sign-in and key release — not for signing.** Workspace already supports security keys for sign-in. Keep them there: a passkey authenticates the user to the client and authorises the release of the S/MIME key held in the device's secure enclave or hardware token. It cannot sign a message hash — WebAuthn signs only `authenticatorData || SHA-256(clientDataJSON)` and has no standard document-signing operation (see `docs/research/2026-12-09-round-03-signing-mechanism.md`). No new enrollment is needed for users who already have a key; what changes is what the key is asked to do.
 3. **Add a "Forensic" toggle, not a new product.** A per-message toggle, a per-user setting, and an admin policy (Workspace Admin → Security → Forensic Email). Default: off. No user is forced to change their workflow.
 4. **Anchor via an independent service first.** The provider does not need to run the anchorer. It can submit roots to an independent service (or to OpenTimestamps) and publish the anchor records. That removes the conflict of interest and which lets the provider say, truthfully: "We do not anchor our own history; the world does."
 5. **Publish the verifier.** A public, open-source verifier — web + CLI — that anyone can run. The verifier is the product that makes the whole system credible. Without it, forensic email is a claim; with it, it is a proof.

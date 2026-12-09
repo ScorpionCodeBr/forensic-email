@@ -22,7 +22,7 @@ It is the core of Forensic Email (Pillars B and D of the whitepaper), extracted 
 
 **It does not prove:**
 
-- **Who created the content.** A hash has no author in it. Anyone can hash anything. Authorship is a separate layer (in Forensic Email: the local author signature, Pillar A).
+- **Who created the content.** A hash has no author in it. Anyone can hash anything. Authorship is a separate layer (in Forensic Email: the local author signature, Pillar A). When the anchored leaf binds the signature (§3, step 3), the anchor additionally proves the *signature* existed no later than `A` — the signature's time is bounded, even though authorship itself still comes from the signature, not from the hash.
 - **That the content was delivered.** Existence is not communication. Delivery is a separate layer (in Forensic Email: the signed delivery receipt, Pillar C).
 - **That the content is true.** A false statement hashes just as cleanly as a true one.
 - **That the content was not altered before hashing.** The hash binds the content as it was at hashing time; it says nothing about earlier drafts, coercion, or a compromised device.
@@ -40,7 +40,7 @@ bundle = { content, salt, H, Merkle proof, anchor record }
 
 1. **Canonicalize** the content into a deterministic byte form (ARCHITECTURE.md §2 for email; any other application defines its own canonical form before hashing).
 2. **Hash** it with a fresh 256-bit random salt: `H = SHA-256(canonical || salt)`. The salt stops dictionary attacks on short, predictable contents. The salt is not secret — it travels with the bundle.
-3. **Batch** the hashes of period `T` (reference: 10 minutes) into a Merkle tree; compute the root `R` (32 bytes). The root is a cryptographic commitment to every hash in the batch: no hash can be changed, added, or removed without changing `R`.
+3. **Batch** the hashes of period `T` (reference: 10 minutes) into a Merkle tree; compute the root `R` (32 bytes). The root is a cryptographic commitment to every hash in the batch: no hash can be changed, added, or removed without changing `R`. For signed content, the leaf is the **signature-bound leaf** `SHA-256(H || sig)`, not the raw hash: the anchor must bind the signature's time as well as the content's, or a key obtained later could sign an old anchored hash and backdate the bundle (see ARCHITECTURE.md §5.1 and `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 4. **Anchor** `R` on an **external public blockchain** (mandatory — see §4). Only the root goes on-chain; no content ever does.
 5. **Verify**, offline, without any provider: recompute `H` from the content, check `H → proof → R`, check `R` is in the stated block, check the chain is external and public, and check the claimed time `S ≤ A`.
 
@@ -71,4 +71,4 @@ Forensic Email is the first application of the layer in this project. Others in 
 
 ## 7. Reference implementation
 
-`proof-of-concept/merkle_demo.py` implements this layer: salted hash, author signature over the hash, Merkle tree and inclusion proof, simulated timechain anchor with block time and chain, and verification of the full chain including the external-chain check and the `S ≤ A` time claim. Run `python3 merkle_demo.py`; 15 tests in `test_merkle_demo.py` cover the layer, including tamper rejection, late-claim refutation, and provider-chain rejection.
+`proof-of-concept/merkle_demo.py` implements this layer: salted hash, author signature over the hash, signature-bound Merkle leaves, Merkle tree and inclusion proof, simulated timechain anchor with block time and chain, and verification of the full chain including the external-chain check and the `S ≤ A` time claim. Run `python3 merkle_demo.py`; 18 tests in `test_merkle_demo.py` cover the layer, including tamper rejection, late-claim refutation, provider-chain rejection, and rejection of a signature made after anchoring.

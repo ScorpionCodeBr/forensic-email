@@ -75,7 +75,9 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCH
 
 ### 1. Local author signature — authorship, not session
 
-The message is signed on the sender's device with a private key under the author's exclusive control: S/MIME, PGP, or natively integrated hardware keys / FIDO2 / official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). The server never holds the key and cannot sign on the author's behalf. A server that wants to forge a message would need the author's device or hardware key — not just admin access.
+The message is signed on the sender's device with a private key under the author's exclusive control: S/MIME, PGP, or official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). The server never holds the key and cannot sign on the author's behalf. A server that wants to forge a message would need the author's device or hardware key — not just admin access.
+
+FIDO2 / passkeys are **not** a signing mechanism here: WebAuthn signs only `authenticatorData || SHA-256(clientDataJSON)` and has no standard operation that signs document bytes. A passkey may authenticate the user to the mail client and authorise the release of the S/MIME key, but the document signature comes from the S/MIME / PGP key (see `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 
 *Improvement over the original draft:* the signature must cover the salted hash (Pillar 2), not just the body, and must be a long-term validation (LTV) signature with embedded revocation status, so it remains verifiable decades later even after the certificate expires (see ARCHITECTURE.md §3).
 
