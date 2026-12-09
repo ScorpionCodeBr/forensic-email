@@ -38,6 +38,15 @@ Add an **optional, open, interoperable Forensic Mode** to email — first for a 
 
 No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Privacy is preserved at 100%. The cost is negligible: one anchor can cover an entire organization, or the entire world, for a period.
 
+## The two proofs, stated precisely
+
+Everything in this project rests on two proofs, and both ideas are technically sound — with one precision each:
+
+- **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte anywhere (body, attachment, covered header) makes the hash, the signature, and the Merkle proof all fail. The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
+- **The timechain proves the real date and time, within a stated window.** The anchor proves the hash existed **no later than** the anchor time `A`. A claimed send time `S` is consistent iff `S ≤ A` and false iff `S > A`. With the reference 10-minute anchor period, the provable window is tens of minutes — not the exact second, and not nothing. See WHITEPAPER.md §3.5 and ARCHITECTURE.md §5.7.
+
+Together: *this person signed this exact content, and this exact content existed no later than this public time*. Break any link in the chain — signature → hash → Merkle proof → anchor — and verification fails.
+
 See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCHITECTURE.md) for the protocol design, [THREAT_MODEL.md](THREAT_MODEL.md) for the adversary model, and [LEGAL.md](LEGAL.md) for the criminal-law implications in Brazil, the United States, and the EU.
 
 ## Why this matters beyond technology

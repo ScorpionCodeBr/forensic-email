@@ -176,6 +176,25 @@ Cada passo é assinado por uma parte *diferente*. Para fabricar a cadeia inteira
 
 ---
 
+### 3.5 As duas provas sobre as quais repousa todo o desenho — o hash do conteúdo e a âncora de tempo
+
+Os Pilares B e D não são dois recursos entre quatro. São as duas provas sobre as quais todo o resto se apoia, e precisam ser enunciadas com precisão, porque cada uma prova uma coisa, e só uma coisa.
+
+**Prova 1 — o hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem que o verificador tem em mãos (corpo, anexos, cabeçalhos críticos, sal, na forma canônica) e compara-se com o `H` que o autor assinou. Se um único byte mudou depois que o hash foi calculado — uma palavra no corpo, um dígito num anexo, um destinatário nos cabeçalhos — o hash recalculado é diferente, a assinatura deixa de conferir e a prova de Merkle deixa de levar à raiz ancorada. A alteração é *detectada*, não impedida: um hash não impede ninguém de editar um arquivo; ele torna a edição impossível de esconder. É exatamente isso que uma prova forense precisa fazer.
+
+Três limites devem ser ditos com honestidade. Primeiro, o hash prova que o conteúdo não foi alterado *depois* de calculado e assinado; nada diz sobre conteúdo já alterado *antes* do hash — uma mensagem escrita sob coação, ou um rascunho que o autor nunca viu, gera um hash tão válido quanto qualquer outro. Segundo, um hash sozinho nada prova sobre *quem* criou o conteúdo: isso é o que a assinatura do autor (Pilar A) acrescenta, vinculando `H` a uma chave que o servidor nunca detém. Terceiro, um hash sozinho nada prova sobre *quando*: um hash não tem relógio. Isso é o que a âncora acrescenta.
+
+**Prova 2 — a timechain prova a data e a hora reais, dentro de uma janela declarada.** A âncora prova que o hash existia **no máximo até** o momento da âncora `A` — o horário do bloco da transação que carrega a raiz de Merkle. Não prova que a mensagem foi criada *em* `A`, nem prova a hora ao segundo. O que ela prova sobre a data/hora de envio alegada `S` é um teste de consistência com uma janela:
+
+- Seja `S` a data/hora de envio que o autor alega (o cabeçalho `Date:`, coberto pelo hash).
+- Seja `A` o momento da âncora, e `T` o período de ancoragem (10 minutos no desenho de referência).
+- A alegação é **consistente** se `S ≤ A` e **falsa** se `S > A`: uma mensagem não pode ter sido enviada depois que o registro público já contém o seu hash.
+- A afirmação demonstrável é, portanto: *este conteúdo exato existia no máximo até `A`, e sua data/hora de envio alegada `S` não é posterior a `A`*. Com um período de ancoragem de 10 minutos e algumas confirmações de bloco, a janela entre o momento mais cedo em que a mensagem pode ter sido ancorada e `A` é da ordem de dezenas de minutos — não segundos, e não nada. Encurtar `T` aperta a janela; não pode eliminá-la, porque a ancoragem é periódica por desenho.
+- O recibo de entrega, ele próprio ancorado (Pilar C), acrescenta um segundo limite: a mensagem já havia chegado ao destinatário no máximo até o momento da âncora do recibo.
+
+**Por que as duas provas precisam uma da outra.** Um hash sem âncora não tem data: uma chave retida pode reassinar um hash antigo com um `Date:` retrodatado e o hash continua verificando. Uma âncora sem hash é vazia: uma raiz prova que *alguma coisa* existia naquele momento, mas sem o hash nada a vincula a *esta* mensagem. Juntas, e só juntas, elas tornam verdadeira a frase para a qual toda a proposta existe: *esta pessoa assinou este conteúdo exato, e este conteúdo exato existia no máximo até este momento público*. A assinatura vincula o hash ao autor; a prova de Merkle vincula o hash à raiz; a âncora vincula a raiz ao tempo público. Quebre qualquer elo e a verificação falha — que é exatamente o que um padrão forense precisa fazer.
+
+
 ## 4. O que o desenho aprimora — resumo das melhorias
 
 O rascunho original propôs os quatro pilares corretamente. Este whitepaper os fortalece das seguintes formas (cada uma desenvolvida nos arquivos complementares):

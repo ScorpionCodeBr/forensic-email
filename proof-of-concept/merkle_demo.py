@@ -17,6 +17,11 @@ What it demonstrates (the mechanism, not a deployment):
   3. A Merkle tree over a batch of message hashes + receipt hashes.
   4. A Merkle inclusion proof for one message.
   5. Offline verification of the whole chain: hash -> proof -> root.
+  6. A simulated timechain anchor: the root is recorded with a block
+     time, and a claimed send time is checked against it. The anchor
+     proves the hash existed NO LATER THAN the block time; a claimed
+     send time after the anchor is refuted, a claim before it is
+     consistent. It does not prove the exact minute of sending.
 
 Run:
     python3 merkle_demo.py
@@ -154,6 +159,42 @@ def delivery_receipt(recipient_key: bytes, digest: bytes, recipient: str) -> dic
 
 
 # ---------------------------------------------------------------------------
+# 5. Timechain anchor (simulated)
+# ---------------------------------------------------------------------------
+# In production the Merkle root is embedded in a Bitcoin transaction
+# (OP_RETURN, via OpenTimestamps) and the anchor time is the block time
+# of that transaction. Here we record the same fields without
+# broadcasting, so the time logic can be demonstrated and tested.
+
+def anchor_root(root: bytes, block_time: int, block_height: int = 0,
+                confirmations: int = 1) -> dict:
+    """Record a (simulated) timechain anchor for a Merkle root."""
+    return {
+        "root": root.hex(),
+        "block_time": block_time,
+        "block_height": block_height,
+        "confirmations": confirmations,
+    }
+
+
+def verify_time_claim(claimed_send_time: int, anchor: dict) -> bool:
+    """True iff the claimed send time is not later than the anchor time.
+
+    A message cannot have been sent after the public record already
+    contains its hash: a claim S > A is refuted. A claim S <= A is
+    consistent with the anchor (the message existed no later than A).
+    """
+    return claimed_send_time <= anchor["block_time"]
+
+
+def verify_anchored_message(leaf: bytes, proof: list[dict], anchor: dict) -> bool:
+    """Full chain: hash -> Merkle proof -> root, and root == anchored root."""
+    root = bytes.fromhex(anchor["root"])
+    return verify_proof(leaf, proof, root)
+
+
+
+# ---------------------------------------------------------------------------
 # Demo
 # ---------------------------------------------------------------------------
 
@@ -213,9 +254,26 @@ def main() -> None:
     tampered[0] ^= 0x01
     print(f"  tampered message proof: {'✓ VERIFIED (BUG)' if verify_proof(bytes(tampered), proof, root) else '✗ correctly rejected'}")
 
+    # Anchor the root with a block time 10 minutes after the claimed
+    # send time (the reference anchor period T = 10 minutes).
+    from datetime import datetime, timezone
+    claimed_send = int(datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc).timestamp())
+    anchor = anchor_root(root, block_time=claimed_send + 600, block_height=900000)
+    print(f"\nTime anchor (simulated block time, 10 min after claimed send):")
+    print(f"  claimed send time:  {datetime.fromtimestamp(claimed_send, timezone.utc).isoformat()}")
+    print(f"  anchor block time:  {datetime.fromtimestamp(anchor['block_time'], timezone.utc).isoformat()}")
+    print(f"  claim S <= A:       {'✓ consistent' if verify_time_claim(claimed_send, anchor) else '✗ refuted'}")
+    print(f"  anchored message:   {'✓ VERIFIED' if verify_anchored_message(target_hash, proof, anchor) else '✗ FAILED'}")
+    late_claim = claimed_send + 3600  # claimed 1 hour after the anchor
+    print(f"  late claim (S > A): {'✓ VERIFIED (BUG)' if verify_time_claim(late_claim, anchor) else '✗ correctly refuted — the hash already existed publicly'}")
+    print(f"  tampered + anchored:{'✓ VERIFIED (BUG)' if verify_anchored_message(bytes(tampered), proof, anchor) else '✗ correctly rejected'}")
+
     print("\nConclusion: a 32-byte root anchors the whole batch.")
     print("Anyone with the message + salt + proof can verify it, years later,")
     print("without asking the provider to vouch for itself.")
+    print("The hash proves the content was not altered; the anchor proves")
+    print("it existed no later than the block time — within a stated window,")
+    print("not to the exact second.")
 
 
 if __name__ == "__main__":

@@ -90,3 +90,35 @@ def test_empty_batch_rejected():
     except ValueError:
         return
     raise AssertionError("empty batch should raise ValueError")
+
+
+def test_anchor_accepts_claim_not_later_than_anchor():
+    from merkle_demo import anchor_root, verify_time_claim
+    anchor = anchor_root(secrets.token_bytes(32), block_time=1_700_000_000)
+    assert verify_time_claim(1_700_000_000, anchor)  # equal: consistent
+    assert verify_time_claim(1_699_999_999, anchor)  # earlier: consistent
+
+
+def test_anchor_rejects_claim_after_anchor():
+    from merkle_demo import anchor_root, verify_time_claim
+    anchor = anchor_root(secrets.token_bytes(32), block_time=1_700_000_000)
+    assert not verify_time_claim(1_700_000_001, anchor)
+
+
+def test_anchored_message_verifies_and_tampered_fails():
+    from merkle_demo import anchor_root, verify_anchored_message
+    leaves = [secrets.token_bytes(32) for _ in range(8)]
+    root = merkle_root(leaves)
+    anchor = anchor_root(root, block_time=1_700_000_000)
+    assert verify_anchored_message(leaves[3], merkle_proof(leaves, 3), anchor)
+    tampered = bytes([leaves[3][0] ^ 1]) + leaves[3][1:]
+    assert not verify_anchored_message(tampered, merkle_proof(leaves, 3), anchor)
+
+
+def test_earliest_anchor_gives_tightest_bound():
+    from merkle_demo import anchor_root, verify_time_claim
+    early = anchor_root(secrets.token_bytes(32), block_time=1_700_000_000)
+    late = anchor_root(secrets.token_bytes(32), block_time=1_700_000_600)
+    claim = 1_700_000_300
+    assert not verify_time_claim(claim, early)  # refuted by the earliest anchor
+    assert verify_time_claim(claim, late)

@@ -217,6 +217,17 @@ Proof size is `O(log n)`. For `n = 1,000,000`, about 20 hashes (~640 bytes).
 
 ---
 
+### 5.7 Send-time window: what the anchor proves about when the message was sent
+
+The anchor proves existence **no later than** its block time `A`, not creation *at* `A`. Formally, for a message with claimed send time `S` (the covered `Date:` header) and anchor period `T`:
+
+- The claim is consistent iff `S ≤ A`; it is refuted iff `S > A`.
+- The provable bound is: the message existed no later than `A`, and delivery (via the anchored receipt) had occurred no later than the receipt anchor time `A_r`.
+- The window is `T` plus block-confirmation delay (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6). Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
+- With multiple anchors (§5.5), the earliest anchor gives the tightest bound: use `min(A_1, A_2, …)`.
+- A verifier MUST report the window (`S`, `A`, `T`, confirmations) rather than a single "sent at" time, so that a judge does not mistake a bounded proof for an exact timestamp.
+
+
 ## 6. Post-quantum readiness
 
 Classical signatures (Ed25519, ECDSA) are secure today against classical adversaries, but a cryptographically relevant quantum computer would break them retroactively: an attacker who records a signature today could forge one tomorrow, and — more importantly for an archive — could claim that a *genuine* signature from the past was forged by a quantum computer, casting doubt on the whole archive.

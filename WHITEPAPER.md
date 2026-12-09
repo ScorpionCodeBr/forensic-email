@@ -174,6 +174,24 @@ Each step is signed by a *different* party. To fabricate the whole chain, an att
 
 **What anchoring proves — stated precisely:** Anchoring proves that the hash existed **no later than** the anchor time. It does *not* prove that the message was created *at* that time (it could be older), and it does not prove the content is true. Combined with the author signature (which binds the content to a person) and the delivery receipt (which binds it to a transmission), the three together give: *this person signed this content, it was delivered to this recipient, and it existed no later than this public time*. That is the forensic core.
 
+### 3.5 The two proofs the whole design rests on — content hash and time anchor
+
+Pillars B and D are not two features among four. They are the two proofs on which everything else hangs, and they must be stated precisely, because each proves one thing and one thing only.
+
+**Proof 1 — the hash proves the content itself was not altered.** Recompute `H` from the message the verifier holds (body, attachments, critical headers, salt, in canonical form) and compare it with the `H` the author signed. If a single byte changed after the hash was computed — one word in the body, one digit in an attachment, one recipient in the headers — the recomputed hash is different, the signature no longer matches, and the Merkle proof no longer leads to the anchored root. The alteration is *detected*, not prevented: a hash cannot stop someone from editing a file, it makes the edit impossible to hide. That is the whole point of a forensic proof.
+
+Three limits must be stated honestly. First, the hash proves the content was not altered *after* it was hashed and signed; it says nothing about content that was already altered *before* hashing — a message written under coercion, or a draft the author never saw, hashes just as cleanly. Second, a hash alone proves nothing about *who* created the content: that is what the author signature (Pillar A) adds, by binding `H` to a key the server never holds. Third, a hash alone proves nothing about *when*: a hash has no clock in it. That is what the anchor adds.
+
+**Proof 2 — the timechain proves the real date and time, within a stated window.** The anchor proves that the hash existed **no later than** the anchor time `A` — the block time of the transaction that carries the Merkle root. It does not prove the message was created *at* `A`, and it does not prove it to the second. What it proves about the claimed send time `S` is a consistency test with a window:
+
+- Let `S` be the send time the author claims (the `Date:` header covered by the hash).
+- Let `A` be the anchor time, and `T` the anchor period (10 minutes in the reference design).
+- The claim is **consistent** if `S ≤ A` and **false** if `S > A`: a message cannot have been sent after the public record already contains its hash.
+- The provable statement is therefore: *this exact content existed no later than `A`, and its claimed send time `S` is not later than `A`*. With a 10-minute anchor period and a few block confirmations, the window between the earliest the message could have been anchored and `A` is on the order of tens of minutes — not seconds, and not nothing. Shortening `T` tightens the window; it cannot eliminate it, because anchoring is periodic by design.
+- The delivery receipt, itself anchored (Pillar C), adds a second bound: the message had reached the recipient no later than the receipt's anchor time.
+
+**Why the two proofs need each other.** A hash without an anchor is undated: a retained key can re-sign an old hash with a backdated `Date:` header and the hash still verifies. An anchor without a hash is empty: a root proves *something* existed at that time, but without the hash there is nothing to tie it to *this* message. Together, and only together, they give the sentence the whole proposal exists to make true: *this person signed this exact content, and this exact content existed no later than this public time*. The signature binds the hash to the author; the Merkle proof binds the hash to the root; the anchor binds the root to public time. Break any link and verification fails — which is exactly what a forensic standard must do.
+
 ---
 
 ## 4. What the design improves on — a summary of enhancements
