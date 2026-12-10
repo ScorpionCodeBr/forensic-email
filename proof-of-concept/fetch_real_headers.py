@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """Fetch real Bitcoin mainnet block headers for CronoHash §8 test vectors.
 
-Reads public, no-auth data from the mempool.space REST API and writes a
-static vector file (proof-of-concept/test-vectors/real-headers-YYYY-MM-DD.json)
+Reads public, no-auth data from the blockstream.info Esplora API and
+writes a static vector file (proof-of-concept/test-vectors/real-headers-YYYY-MM-DD.json)
 that the offline tests load. No node, no wallet, no money, no broadcast:
 this only reads headers that are already public.
 
-Endpoints used (mempool.space REST API docs, https://mempool.space/docs/api/rest):
+Endpoints used (blockstream.info Esplora API, public, no auth):
   GET /api/blocks/tip/height        -> current tip height (plain text)
-  GET /api/block-height/:height     -> hash of the block at :height
-  GET /api/v1/block/:hash           -> block JSON including `mediantime`
-                                       (Bitcoin Core's own MTP) and
-                                       `extras.header` (raw 80-byte header hex)
+  GET /api/blocks/:startHeight      -> 10 blocks counting down from
+                                       :startHeight, each with id, height,
+                                       version, timestamp, merkle_root,
+                                       previousblockhash, mediantime, bits,
+                                       nonce — i.e. every field of the
+                                       80-byte header, plus Bitcoin Core's
+                                       own median-time-past (`mediantime`).
 
-Each fetched header is verified before it is saved:
-  - the 80-byte header decodes to version / prev hash / merkle root /
-    time / bits / nonce, and the time field equals the JSON `timestamp`;
-  - double-SHA-256 of the header, byte-reversed, equals the block id;
-  - the header's prev-hash field equals the JSON `previousblockhash`,
-    and the merkle-root field equals the JSON `merkle_root`.
+Each fetched block is verified before it is saved: the 80-byte header
+is *reconstructed* from the JSON fields (version, prev hash, merkle
+root, time, bits, nonce — hashes stored little-endian, as in the
+wire format) and double-SHA-256 of the reconstruction, byte-reversed,
+must equal the block id. So the vector file is self-authenticating:
+any reader can re-derive every block hash from the stored header
+fields without trusting the API's JSON.
 
 Why this file exists: research rounds 6-7 implemented the CronoHash
 issuance form (§8) against a *simulated* chain. The simulated chain
@@ -42,61 +46,76 @@ import json
 import sys
 import time
 import urllib.request
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
-BASE = "https://mempool.space/api"
+BASE = "https://blockstream.info/api"
 USER_AGENT = "forensic-email-research/1.0 (read-only header fetch)"
 
 
 def get(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        if resp.status != 200:
-            raise RuntimeError(f"{url} -> HTTP {resp.status}")
-        return resp.read()
+    """GET with a few retries on 429/5xx (public API rate limits)."""
+    last_error = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"{url} -> HTTP {resp.status}")
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code in (429, 500, 502, 503) and attempt < 3:
+                time.sleep(30 * (attempt + 1))
+                continue
+            raise
+        except (TimeoutError, urllib.error.URLError) as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(10 * (attempt + 1))
+                continue
+            raise
+    raise last_error  # pragma: no cover - unreachable
 
 
-def decode_header(header_hex: str) -> dict:
-    """Decode an 80-byte block header (little-endian fields)."""
-    raw = bytes.fromhex(header_hex)
-    if len(raw) != 80:
-        raise ValueError(f"header is {len(raw)} bytes, expected 80")
-    version = int.from_bytes(raw[0:4], "little")
-    prev_hash = raw[4:36][::-1].hex()       # stored LE, displayed BE
-    merkle_root = raw[36:68][::-1].hex()    # stored LE, displayed BE
-    block_time = int.from_bytes(raw[68:72], "little")
-    bits = int.from_bytes(raw[72:76], "little")
-    nonce = int.from_bytes(raw[76:80], "little")
-    block_hash = hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
+def reconstruct_header(block: dict) -> bytes:
+    """Rebuild the 80-byte header from the API's JSON fields.
+
+    Wire format (all integers little-endian; hashes stored
+    little-endian, i.e. the reverse of their display hex):
+      version (4) | prev hash (32) | merkle root (32) | time (4)
+      | bits (4) | nonce (4)
+    """
+    return (
+        block["version"].to_bytes(4, "little")
+        + bytes.fromhex(block["previousblockhash"])[::-1]
+        + bytes.fromhex(block["merkle_root"])[::-1]
+        + block["timestamp"].to_bytes(4, "little")
+        + block["bits"].to_bytes(4, "little")
+        + block["nonce"].to_bytes(4, "little")
+    )
+
+
+def verify_block(block: dict) -> dict:
+    """Check the block hash against the reconstructed header; return the vector entry."""
+    header = reconstruct_header(block)
+    assert len(header) == 80
+    block_hash = hashlib.sha256(hashlib.sha256(header).digest()).digest()[::-1].hex()
+    assert block_hash == block["id"], (
+        f"hash mismatch at height {block['height']}: "
+        f"reconstructed {block_hash}, API says {block['id']}")
     return {
-        "version": version,
-        "prev_hash": prev_hash,
-        "merkle_root": merkle_root,
-        "time": block_time,
-        "bits": bits,
-        "nonce": nonce,
-        "hash": block_hash,
-    }
-
-
-def fetch_block(height: int) -> dict:
-    block_hash = get(f"{BASE}/block-height/{height}").decode().strip()
-    info = json.loads(get(f"{BASE}/v1/block/{block_hash}"))
-    header = decode_header(info["extras"]["header"])
-    # Verify the API's own fields against the raw header bytes.
-    assert header["hash"] == info["id"], f"hash mismatch at {height}"
-    assert header["time"] == info["timestamp"], f"time mismatch at {height}"
-    assert header["prev_hash"] == info["previousblockhash"], f"prev mismatch at {height}"
-    assert header["merkle_root"] == info["merkle_root"], f"merkle mismatch at {height}"
-    return {
-        "height": height,
-        "hash": info["id"],
-        "time": info["timestamp"],
-        "prev_hash": info["previousblockhash"],
-        "merkle_root": info["merkle_root"],
-        "mediantime": info["mediantime"],
-        "header_hex": info["extras"]["header"],
+        "height": block["height"],
+        "hash": block["id"],
+        "time": block["timestamp"],
+        "prev_hash": block["previousblockhash"],
+        "merkle_root": block["merkle_root"],
+        "mediantime": block["mediantime"],
+        "version": block["version"],
+        "bits": block["bits"],
+        "nonce": block["nonce"],
+        "header_hex": header.hex(),
     }
 
 
@@ -112,31 +131,43 @@ def main() -> int:
     start = end - args.count + 1
     print(f"tip height {tip}; fetching blocks {start}..{end} ({args.count} blocks)")
 
-    blocks = []
-    for height in range(start, end + 1):
-        blocks.append(fetch_block(height))
-        time.sleep(0.2)  # be polite to the public API (rate limits apply)
-        print(f"  {height} {blocks[-1]['hash'][:16]}… time={blocks[-1]['time']} "
-              f"mediantime={blocks[-1]['mediantime']}")
+    # /api/blocks/:startHeight returns 10 blocks counting down.
+    raw_blocks = []
+    cursor = end
+    while cursor >= start:
+        page = json.loads(get(f"{BASE}/blocks/{cursor}"))
+        raw_blocks.extend(page)
+        cursor = page[-1]["height"] - 1
+        time.sleep(1)  # be polite to the public API (rate limits apply)
+    raw_blocks = [b for b in raw_blocks if start <= b["height"] <= end]
+    raw_blocks.sort(key=lambda b: b["height"])
+    assert len(raw_blocks) == args.count, (
+        f"expected {args.count} blocks, got {len(raw_blocks)}")
+
+    blocks = [verify_block(b) for b in raw_blocks]
+    print(f"all {len(blocks)} block hashes verified against reconstructed headers")
 
     # Sanity: the window must chain (each prev_hash == previous hash).
     for prev, cur in zip(blocks, blocks[1:]):
         assert cur["prev_hash"] == prev["hash"], f"chain break at {cur['height']}"
+    print("chain linkage verified (each prev_hash == previous block hash)")
 
     fetched_at = datetime.now(timezone.utc).isoformat()
     out_dir = Path(__file__).resolve().parent / "test-vectors"
     out_dir.mkdir(exist_ok=True)
     out_path = out_dir / f"real-headers-{fetched_at[:10]}.json"
     payload = {
-        "source": "mempool.space REST API (public, no auth)",
+        "source": "blockstream.info Esplora API (public, no auth)",
         "chain": "bitcoin",
         "fetched_at": fetched_at,
         "tip_height_at_fetch": tip,
         "note": ("Real mainnet headers. Tests load this file offline; no "
-                 "network is needed to run them. mediantime is Bitcoin "
-                 "Core's own median-time-past for each block, reported by "
-                 "the API — the tests cross-check the PoC's MTP "
-                 "computation against it."),
+                 "network is needed to run them. header_hex is the "
+                 "80-byte header reconstructed from the API fields and "
+                 "verified: double-SHA-256 of it equals the block hash. "
+                 "mediantime is Bitcoin Core's own median-time-past for "
+                 "each block, reported by the API — the tests cross-check "
+                 "the PoC's MTP computation against it."),
         "blocks": blocks,
     }
     out_path.write_text(json.dumps(payload, indent=2) + "\n")

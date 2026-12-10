@@ -41,7 +41,9 @@ What it demonstrates (the mechanism, not a deployment):
 Run:
     python3 merkle_demo.py
 Test:
-    python3 -m pytest test_merkle_demo.py -q
+    python3 run_tests.py
+    (pytest is not installed in this environment; run_tests.py is the
+    standard-library runner — see its docstring.)
 """
 
 import hashlib
@@ -325,11 +327,11 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
 # only exceed the MTP of the previous 11 blocks), so an honest bundle
 # whose anchor block was stamped low would fail `S <= A` under the
 # raw-timestamp rule — a false rejection caused by one miner's stamp.
-# MTP at h_A + 6 is the median of the 11 block times around h_A, so
-# one low stamp moves it by at most one block interval, and with
-# regular spacing it is exactly the anchor block's own time: the
-# reference window does not widen. This is a deliberate departure
-# from OpenTimestamps, which reports the raw header time of the
+# MTP at h_A + 6 is the median of the 11 block times around h_A
+# (blocks h_A - 4 .. h_A + 6), so one low stamp moves it by at most
+# one block interval, and with regular spacing it is the timestamp
+# of the block one after the anchor: the reference window does not
+# widen. This is a deliberate departure from OpenTimestamps, which reports the raw header time of the
 # anchor block (python-opentimestamps) — the raw time is the right
 # convention for a one-sided "existed by" proof, and the wrong one
 # for a two-sided issuance window, where a low stamp can only hurt
@@ -375,15 +377,18 @@ def anchor_time(chain: list[dict], height: int,
     whose anchor block was stamped low would fail `S <= A` under the
     raw-timestamp rule — a false rejection caused by one miner's
     stamp. MTP at h_A + K_A is the median of the 11 block times
-    around h_A: one low stamp can move it by at most one block
-    interval, and it is readable straight from headers (Bitcoin Core
-    reports it as `mediantime` in `getblockheader`). The cost is
-    that the verifier needs headers through h_A + K_A — it must wait
-    for K_A confirmations past the anchor before verifying the
-    issuance form (verification normally happens later anyway). With
-    K_A = 6 and regular 10-minute blocks, MTP(h_A + 6) is exactly
-    the anchor block's own time, so the reference window does not
-    widen: the delay compensates the MTP lag.
+    around h_A (blocks h_A - 4 .. h_A + 6): one low stamp can move
+    it by at most one block interval, and it is readable straight
+    from headers (Bitcoin Core reports it as `mediantime` in
+    `getblockheader`; see median_time_past for the exact definition
+    — median of the 11 blocks ending at the height, inclusive).
+    The cost is that the verifier needs headers through h_A + K_A —
+    it must wait for K_A confirmations past the anchor before
+    verifying the issuance form (verification normally happens later
+    anyway). With K_A = 6 and regular 10-minute blocks, MTP(h_A + 6)
+    is the timestamp of the block one after the anchor, so the
+    reference window does not widen: the delay compensates the MTP
+    lag.
     """
     return median_time_past(chain, height + confirmations)
 
@@ -416,20 +421,31 @@ def header_at(chain: list[dict], height: int) -> dict | None:
 
 
 def median_time_past(chain: list[dict], height: int) -> int:
-    """MTP at `height`: median of the timestamps of the 11 blocks before it.
+    """MTP at `height`: median of the timestamps of the 11 blocks ending at it.
 
-    Bitcoin consensus: a block's timestamp must be greater than the
-    MTP of the previous 11 blocks and less than network time + 2 h
-    (MAX_FUTURE_BLOCK_TIME = 7,200 s). MTP is monotonic and resists
-    single-miner manipulation; that is why §8 uses it for F instead
-    of the raw, miner-chosen timestamp of block h_F.
+    This is exactly the `mediantime` field Bitcoin Core reports for the
+    block at `height` in `getblockheader` — the median of the block
+    itself and the 10 blocks before it — so a header-only verifier
+    reads F and A straight from headers, without computing anything.
+
+    Do not confuse it with the BIP 113 validity rule: a block's
+    timestamp must be greater than the median of the *previous* 11
+    blocks, i.e. the `mediantime` of the block *before* it. The PoC
+    originally computed that previous-11 median and called it "MTP
+    at h"; the first real-chain vectors (research round 8, 2026-12-10)
+    caught the off-by-one, because Core's `mediantime` for a block
+    disagreed with the PoC's value by exactly one block. The two
+    definitions differ by one block interval in the window endpoints
+    and the window width is unchanged, but a verifier that reads
+    `mediantime` from headers must use this definition, or its A
+    would not be the A the spec's math assumes.
     """
     idx = next((i for i, h in enumerate(chain) if h["height"] == height), None)
     if idx is None:
         raise ValueError(f"height {height} not in chain")
-    if idx < 11:
-        raise ValueError(f"need 11 prior blocks for MTP at height {height}, have {idx}")
-    times = sorted(h["time"] for h in chain[idx - 11:idx])
+    if idx < 10:
+        raise ValueError(f"need 10 prior blocks for MTP at height {height}, have {idx}")
+    times = sorted(h["time"] for h in chain[idx - 10:idx + 1])
     return times[5]  # 6th of 11, sorted
 
 

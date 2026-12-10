@@ -1,4 +1,5 @@
-"""Tests for the forensic-email Merkle demo. Run: python3 -m pytest test_merkle_demo.py -q"""
+"""Tests for the forensic-email Merkle demo. Run: python3 run_tests.py
+(pytest is not installed in this environment; see run_tests.py)."""
 
 import hashlib
 import secrets
@@ -304,19 +305,40 @@ def test_simulated_chain_hashes_are_chained_and_deterministic():
         ).digest()
 
 
-def test_median_time_past_is_median_of_previous_11():
+def test_median_time_past_is_median_of_11_blocks_ending_at_height():
+    # Pinned by research round 8 (2026-12-10): MTP(h) is the median of
+    # the timestamps of the 11 blocks ENDING at h (h itself and the 10
+    # before it) — exactly Bitcoin Core's `mediantime` field for h.
+    # It is NOT the median of the 11 blocks BEFORE h (that is the
+    # BIP 113 validity bound, i.e. the mediantime of block h - 1);
+    # the first real-chain vectors caught that off-by-one.
     from merkle_demo import median_time_past, simulated_chain
     chain = simulated_chain(900_000, 1_700_000_000, 40)
-    # Regular 600 s spacing: MTP(h) is the timestamp 6 blocks back.
-    assert median_time_past(chain, 900_020) == 1_700_000_000 + 14 * 600
-    assert median_time_past(chain, 900_039) == 1_700_000_000 + 33 * 600
-    # Fewer than 11 prior blocks: no MTP can be computed.
+    # Regular 600 s spacing: MTP(h) is the timestamp 5 blocks back.
+    assert median_time_past(chain, 900_020) == 1_700_000_000 + 15 * 600
+    assert median_time_past(chain, 900_039) == 1_700_000_000 + 34 * 600
+    assert median_time_past(chain, 900_010) == 1_700_000_000 + 5 * 600
+    # Fewer than 10 prior blocks: no MTP can be computed.
     try:
         median_time_past(chain, 900_005)
     except ValueError:
         pass
     else:
-        raise AssertionError("MTP with <11 prior blocks should raise ValueError")
+        raise AssertionError("MTP with <10 prior blocks should raise ValueError")
+
+
+def test_median_time_past_differs_from_previous_11_median():
+    # Regression for the round-8 off-by-one: on an irregular chain the
+    # inclusive median (this definition) and the previous-11 median
+    # (the old, wrong one) must differ, so a test that only checks one
+    # of them cannot silently pass with the other.
+    from merkle_demo import median_time_past, restamp_block, simulated_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    restamp_block(chain, 900_015, 1_700_000_000 + 15 * 600 + 3600)
+    inclusive = median_time_past(chain, 900_020)
+    prev_11 = sorted(h["time"] for h in chain[9:20])[5]
+    assert inclusive != prev_11
+    assert inclusive == sorted(h["time"] for h in chain[10:21])[5]
 
 
 def test_issuance_window_verifies_honest_bundle():
@@ -328,8 +350,9 @@ def test_issuance_window_verifies_honest_bundle():
     assert res["freshness_checked_against_chain"] is True
     assert res["anchor_time_delayed"] is True
     f, a = res["window"]
-    # F is MTP at h_F (~1 h before the freshness block's own time);
-    # A is the anchor block time. Reference window: ~2 h, not minutes.
+    # F is MTP at h_F; A is MTP at h_A + 6, the timestamp of the block
+    # one after the anchor with regular spacing. Reference window:
+    # ~2 h, not minutes.
     assert a - f == 7200
     assert f <= s <= a
 
@@ -356,9 +379,14 @@ def test_issuance_window_rejects_anchor_before_freshness():
 
 
 def test_issuance_window_rejects_claim_outside_window():
-    from merkle_demo import verify_issuance_window
+    from merkle_demo import verify_issuance_window, verify_issued_message
     leaf, proof, anchor, freshness, s, chain = _honest_issuance()
-    f, a = freshness["time"], anchor["block_time"]
+    # The window is the delayed [F, A], not the raw anchor time: with
+    # the pinned MTP definition A is one block past the anchor's own
+    # time, so the raw anchor time is inside the window, not its edge.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert res["ok"]
+    f, a = res["window"]
     assert not verify_issuance_window(f - 1, freshness, anchor, chain)["ok"]
     assert not verify_issuance_window(a + 1, freshness, anchor, chain)["ok"]
     assert verify_issuance_window(f, freshness, anchor, chain)["ok"]
@@ -468,8 +496,10 @@ def test_issuance_rejects_provider_chain_anchor():
 def test_anchor_time_is_mtp_at_anchor_plus_confirmations():
     from merkle_demo import anchor_time, median_time_past, simulated_chain
     chain = simulated_chain(900_000, 1_700_000_000, 40)
-    # Regular 600 s spacing: MTP(h_A + 6) is the timestamp of block h_A.
-    assert anchor_time(chain, 900_026) == 1_700_000_000 + 26 * 600
+    # Regular 600 s spacing: MTP(h_A + 6) is the timestamp of the
+    # block one after the anchor (the inclusive median of the 11
+    # blocks ending at h_A + 6).
+    assert anchor_time(chain, 900_026) == 1_700_000_000 + 27 * 600
     assert anchor_time(chain, 900_026) == median_time_past(chain, 900_032)
     # No headers far enough past the anchor: no delayed A exists.
     try:
