@@ -29,7 +29,7 @@ Pedimos quatro coisas, todas já possíveis, todas baratas:
 3. **Que a entrega seja provada por um recibo assinado** — para que existência não seja confundida com transmissão.
 4. **Que o hash seja ancorado numa timechain pública, por meio de uma árvore de Merkle** — para que o próprio tempo seja testemunhado pelo mundo, e não pelo suspeito.
 
-Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de poucos dólares por dia. A matemática tem cinquenta anos. A única coisa que falta é a decisão de fazê-lo.
+Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de dezenas de dólares por dia com as taxas atuais — e pode multiplicar por cem quando a rede congestiona, e é por isso que a política de taxas faz parte do padrão, não é um detalhe operacional (IMPLEMENTATION.md §4.1). A matemática tem cinquenta anos. A única coisa que falta é a decisão de fazê-lo.
 
 ## Aos maiores provedores, e a todos os provedores
 

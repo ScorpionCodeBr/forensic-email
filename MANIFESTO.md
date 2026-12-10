@@ -29,7 +29,7 @@ We demand four things, all of them already possible, all of them cheap:
 3. **That delivery be proven by a signed receipt** — so existence is not confused with transmission.
 4. **That the hash be anchored in a public timechain, through a Merkle tree** — so time itself is witnessed by the world, not by the suspect.
 
-No content goes public. One 32-byte root per period anchors thousands of messages. The cost is a few dollars a day. The mathematics is fifty years old. The only thing missing is the decision to do it.
+No content goes public. One 32-byte root per period anchors thousands of messages. The cost is tens of dollars a day at today's fees — and it can spike a hundredfold when the network congests, which is why the fee policy is part of the standard, not an afterthought (IMPLEMENTATION.md §4.1). The mathematics is fifty years old. The only thing missing is the decision to do it.
 
 ## To the largest providers, and to every provider
 

@@ -226,6 +226,52 @@ def verify_anchored_message(leaf: bytes, proof: list[dict], anchor: dict) -> boo
     return verify_proof(leaf, proof, root)
 
 
+# ---------------------------------------------------------------------------
+# 6. Anchor cost and send-time window (research round 5)
+# ---------------------------------------------------------------------------
+# The anchor is cheap at typical fees and ruinously expensive in a fee
+# spike, and the send-time window is hours in fair weather and unbounded
+# under congestion if the anchorer defers rather than pays. These two
+# helpers make both facts computable instead of asserted
+# (IMPLEMENTATION.md §4.1; ARCHITECTURE.md §5.7).
+
+def anchor_cost_usd(fee_rate_sat_vb: float, tx_size_vb: int = 140,
+                    btc_price_usd: float = 50_000.0) -> float:
+    """Cost in USD of one anchor transaction at a given fee rate.
+
+    A reference anchor is a ~140 vB native-SegWit transaction (one
+    input, two outputs, one OP_RETURN carrying the 32-byte root).
+    At 2 sat/vB and BTC ≈ US$ 50,000 that is ≈ US$ 0.14; at the
+    20 April 2024 peak (1,805 sat/vB median) it is ≈ US$ 126.
+    """
+    sats = fee_rate_sat_vb * tx_size_vb
+    return sats * 1e-8 * btc_price_usd
+
+
+def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
+                             block_time_slop_seconds: int = 7200,
+                             congestion_delay_seconds: int = 0) -> int:
+    """Width in seconds of the provable send-time window.
+
+    The window is the anchor period T, plus the confirmation delay
+    (about 10 minutes per confirmation), plus block-time slop (a
+    Bitcoin block timestamp is miner-chosen: valid if greater than
+    the median of the previous 11 blocks and less than network time
+    + 2 hours, so up to 7,200 s of slop), plus any congestion delay
+    while the anchorer waits for fees to fall. With T = 600 s and
+    6 confirmations the fair-weather window is 600 + 3,600 + 7,200
+    = 11,400 s (3 h 10 min) — hours, not "tens of minutes".
+    Congestion delay is unbounded unless the anchorer's fee policy
+    caps it (IMPLEMENTATION.md §4.1); a 12-day deferral — as
+    happened to one public OpenTimestamps user in August 2026, whose
+    batch was anchored 12 days late after a broken stamp step —
+    makes the window 12 days wide.
+    """
+    confirmation_delay = confirmations * 600
+    return (period_seconds + confirmation_delay
+            + block_time_slop_seconds + congestion_delay_seconds)
+
+
 
 # ---------------------------------------------------------------------------
 # Demo
@@ -325,6 +371,21 @@ def main() -> None:
     print("not to the exact second. And because the anchored leaf binds the")
     print("signature, the anchor proves the signature existed by then too:")
     print("a key obtained later cannot backdate a signature into this batch.")
+
+    # Anchor cost and send-time window (research round 5): the anchor is
+    # cheap at typical fees, ruinous in a spike — and the window is hours
+    # in fair weather, unbounded under congestion if the anchorer defers.
+    print("\nAnchor economics and window (research round 5):")
+    typical = anchor_cost_usd(2)
+    spike = anchor_cost_usd(1805)
+    print(f"  one anchor at 2 sat/vB (Dec 2026 typical):  ${typical:.2f}")
+    print(f"  one anchor at 1,805 sat/vB (20 Apr 2024 peak): ${spike:.2f}")
+    print(f"  144 anchors/day at typical fees:            ${144 * typical:.2f}/day")
+    print(f"  144 anchors/day at the peak rate:           ${144 * spike:,.2f}/day")
+    window = send_time_window_seconds()
+    print(f"  fair-weather window (T=10 min, 6 conf):     {window // 3600} h {(window % 3600) // 60} min")
+    late_window = send_time_window_seconds(congestion_delay_seconds=12 * 86400)
+    print(f"  window after a 12-day congestion deferral:  {late_window // 86400} days")
 
 
 if __name__ == "__main__":

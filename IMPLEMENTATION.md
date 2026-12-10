@@ -77,19 +77,41 @@ A suitable home for the independent service is an existing non-profit with times
 
 ## 4. Costs (order of magnitude)
 
-Assumptions: a provider anchors one root per 10 minutes (144 roots/day).
+*Measured 2026-12-09; see `docs/research/2026-12-09-round-05-anchoring-costs.md`. Fee figures move with the Bitcoin fee market — this section states a dated measurement and a fee policy, not a permanent price.*
+
+Assumptions: a provider anchors one root per 10 minutes (144 roots/day). An anchor transaction is a small native-SegWit transaction of about 140 vB (one input, two outputs, one `OP_RETURN` carrying the 32-byte root).
 
 | Item | Estimate |
 |------|----------|
-| Bitcoin transaction per root (at typical fees) | ~US$ 0.50–2.00 per anchor, i.e., ~US$ 70–300/day per anchorer |
+| Bitcoin transaction per root (typical fees, Dec 2026: ~1–4 sat/vB, BTC ≈ US$ 50,000) | ~US$ 0.07–0.30 per anchor, i.e., ~US$ 10–45/day per anchorer |
+| Bitcoin transaction per root (congestion spike — see below) | US$ 30–130 per anchor; at the April 2024 peak (1,805 sat/vB median) one anchor cost ≈ US$ 126, i.e., ≈ US$ 18,000/day at 144 anchors/day |
 | Merkle-tree computation | Negligible (hashing is microseconds per message) |
 | Storage per message (hash + salt + signature + proof) | ~2–5 KB per message |
 | Verification | Seconds, offline, free |
 | Client signing (hardware key) | No marginal cost beyond the key the user already has (or ~US$ 25–50 for a hardware key) |
 
-For scale: even at US$ 300/day, anchoring costs ~US$ 100,000/year per anchorer — trivial against the value of the evidence for a government or a large enterprise, and shareable across many organizations if they use the same independent anchor service. If roots are anchored once per hour instead of every 10 minutes, the cost falls by 6× and the time granularity coarsens to one hour (still far better than "trust the log").
+For scale: at typical late-2026 fees, anchoring costs roughly US$ 4,000–16,000/year per anchorer — trivial against the value of the evidence for a government or a large enterprise, and shareable across many organizations if they use the same independent anchor service. If roots are anchored once per hour instead of every 10 minutes, the cost falls by 6× and the time granularity coarsens to one hour (still far better than "trust the log").
 
 The cost per *message* tends to zero as the batch grows: one anchor covers every forensic message in the period, whether that is ten messages or ten million.
+
+**The fee market is the honest caveat.** Bitcoin fees are an auction for limited block space, and the auction has spiked before: average fees reached ~US$ 31 in May 2023 (BRC-20 mania, 654 sat/vB), ~US$ 38 in December 2023, a record ~US$ 128 on 20 April 2024 (Runes launch, 1,805 sat/vB median), and ~US$ 83 in March 2025. Spikes last days to weeks and then collapse — but while one lasts, an anchorer paying the market rate faces a 100–400× cost increase, and an anchorer that refuses to pay faces a delay of hours or days. Either way the send-time window widens (ARCHITECTURE.md §5.7): the "tens of minutes" window is a fair-weather figure. A design with no fee policy has no answer to congestion, so the fee policy in §4.1 is part of the standard, not an operational detail.
+
+### 4.1 Fee policy and anchorer accountability (normative)
+
+The anchorer is trusted for **inclusion and liveness** — that a submitted root is anchored, and promptly. It is not trusted for authorship or time: the chain, not the anchorer, witnesses the time. That trust must be bounded and checkable, or the design reintroduces the single trusted party it was built to remove (adversarial review M2). An anchorer MUST publish, before operating:
+
+1. **The anchor period `T` and its upper bound.** `T` MUST NOT exceed 60 minutes for Tier 3 mail. A longer period MUST be disclosed in the anchor record and in the verification verdict — it coarsens the time bound, and a verifier MUST report it.
+2. **A fee policy.** The maximum fee rate the anchorer will pay per anchor (in sat/vB), whether it uses replace-by-fee (RBF) to raise a stuck transaction, and what happens when the market exceeds the cap: defer anchoring (and by how long, at most) or pay. The policy MUST state the maximum deferral: an anchorer that defers without a stated bound has an unbounded send-time window.
+3. **A submission receipt.** When a sender submits a root, the anchorer MUST return a signed receipt stating the root, the submission time, and the intended anchor period — the OpenTimestamps "pending attestation" is this receipt in the reference implementation. A pending attestation is a *promise*, not a proof: it proves the anchorer received the root, not that the chain contains it. But it is what lets a sender *detect* omission: a root with a submission receipt and no anchor after the stated period is a provable failure, not a silent one.
+4. **Public anchor records.** Every anchor record MUST be published (ARCHITECTURE.md §5.4) and MUST carry the fee actually paid and the submission time, so that anyone can audit whether the anchorer followed its own policy.
+5. **Calendar-server honesty.** In the OpenTimestamps reference implementation, calendar servers aggregate hashes and submit the batch transaction. They are trusted for liveness (they must actually submit) and for returning a correct pending attestation. A deployment MUST submit to at least two independent calendars, so that one calendar's failure or coercion does not silently drop a batch — and the sender keeps the submission receipts as evidence of which calendars received the root.
+
+**What the anchorer cannot do, even if coerced:** it cannot forge a backdated anchor (the chain will not contain it), and it cannot alter a root it has already anchored (the Merkle proof would break). What it *can* do is omit or delay. The controls above — a published `T` with an upper bound, a published fee policy with a maximum deferral, submission receipts, and public anchor records — turn omission and delay from undetectable events into auditable ones. That is the most the protocol can do about the anchorer; the rest is the choice of anchorer, which is why Model A (independent non-profit) is the default and Model C (dual anchoring) is recommended for high-value deployments.
+
+**Alternatives considered (not replacements).** OpenTimestamps is the reference because it is free to the user (calendars aggregate thousands of hashes into one transaction), open, and maintained — client 0.8.0 was released 27 October 2026, and the public calendars (alice, bob, btc.calendar, eternitywall) remain in service. It is not the only way to timestamp, and the standard MUST NOT mandate it:
+- **RFC 3161 timestamp authorities** (e.g. FreeTSA, free; DigiCert, Sectigo, GlobalSign — whose free endpoints have largely disappeared or become unstable) issue a signed token in seconds, cheaply, with mature tooling (`openssl ts`). But the token's authority is the TSA's key: a compromised or coerced TSA can backdate. An RFC 3161 token is a *second* time witness, not a substitute for the public chain — and where a qualified timestamp is needed for a legal presumption (eIDAS art. 43(2)), it is the only witness that carries one: commercial services already pair a blockchain anchor with a qualified TSA token for exactly that reason. A deployment MAY attach an RFC 3161 token to the verification bundle as a supplementary witness; it MUST NOT present it as the anchor.
+- **Transparency logs** (e.g. Sigstore's Rekor) give an append-only, publicly auditable record with fast inclusion, but the log is operated by a known set of parties and its trust model is weaker than a proof-of-work chain's. Rekor-style logging is a useful *intermediate* layer (ARCHITECTURE.md §5.3) and a good place to publish anchor records — not the time witness itself.
+- **Other chains.** Litecoin is the named candidate second chain (ARCHITECTURE.md §5.4): same UTXO/proof-of-work model, long public history (since 2011), lower fees — but the OpenTimestamps reference client does not yet support Litecoin *verification*, so it is a candidate pending a verifier, not a deployed second anchor. Ethereum timestamping is possible in the OTS format with the same verification gap, and a per-root Ethereum transaction costs more than a batched Bitcoin anchor at typical gas prices. A second chain MUST be measured against the five criteria of ARCHITECTURE.md §5.4 before it is named as a supported anchor, not after.
 
 ---
 
@@ -120,7 +142,7 @@ These are suggestions, not demands, and they are written to be as low-friction a
 - **Do not put content on-chain.** Ever. Not encrypted, not hashed with a weak salt, not "just the metadata." Only salted hashes and Merkle roots.
 - **Do not make forensic mode mandatory.** A mandatory mode would be resisted, circumvented, and — worse — would create a two-tier system in which non-forensic mail is treated as suspicious. The mode must earn adoption by being useful.
 - **Do not invent a new coin or token.** The timechain is a clock, not an investment. Using an existing, durable public chain is the point.
-- **Do not trust the anchorer.** The design must remain secure even if the anchorer is malicious, coerced, or compromised. If a design requires trusting the anchorer, it has reintroduced the problem it was meant to solve.
+- **Do not trust the anchorer.** The design must remain secure even if the anchorer is malicious, coerced, or compromised. If a design requires trusting the anchorer, it has reintroduced the problem it was meant to solve. That said, be precise about *what* the anchorer is trusted for: not authorship and not time — those are witnessed by the author key and the chain — but inclusion and liveness: that a submitted root is actually anchored, and promptly. That residual trust is bounded by the published fee policy, the submission receipt, and the public anchor records of §4.1, which turn omission and delay into auditable failures instead of silent ones.
 - **Do not over-claim.** A verified forensic email proves authorship, integrity, delivery, and time. It does not prove truth, willingness, or intent. Say so, in every document, every time.
 
 ---
@@ -128,7 +150,7 @@ These are suggestions, not demands, and they are written to be as low-friction a
 ## 8. Open questions
 
 1. Should the anchorer mix batches across organizations by default? (Recommended: yes, for privacy.)
-2. What is the right batching period — 10 minutes, 1 hour, or configurable? (Recommended: 10 minutes as the default, with the period published in the anchor record.)
+2. What is the right batching period — 10 minutes, 1 hour, or configurable? (Recommended: 10 minutes as the default, with the period published in the anchor record. The period MUST NOT exceed 60 minutes for Tier 3 mail — see §4.1 — and the fee policy MUST state what happens to the period when the fee market spikes.)
 3. Should Level 2 (client) receipts be part of Forensic-Full, or a separate, higher mode? (Recommended: separate, opt-in, because of the read-receipt privacy implication.)
 4. How should the standard handle messages that are *forwarded* or *quoted*? (Proposed: a forwarded message is a *new* message with its own hash; the original's proof is attached, not inherited.)
 5. Who funds the independent anchor service, and under what governance? (Proposed: a non-profit foundation, funded by providers and governments, with a public, auditable mandate.)

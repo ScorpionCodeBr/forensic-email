@@ -192,6 +192,8 @@ This is a mandatory requirement, not a deployment option, and it is the point of
 
 **Acceptable-chain criteria.** A chain qualifies as an anchor chain only if it meets all of these: (1) public — anyone can read the chain and verify the anchor without permission; (2) permissionless — no gatekeeper decides who may write or read; (3) append-only in practice — history is secured by work or stake at a scale where rewriting it is economically infeasible and would be publicly visible; (4) independent — no mail provider, sender, or recipient controls it; (5) durable — it has a long public history and a realistic expectation of surviving for the decades an archive must last. "Public" alone is not enough: a small public chain that one party could cheaply rewrite does not qualify. Bitcoin is the reference because it is the chain that most clearly meets all five today; the standard names criteria, not a single chain, so that a second qualifying chain can serve as the redundant anchor of §5.5.
 
+**Named second-chain candidate: Litecoin.** Litecoin is the candidate second chain for §5.5: same UTXO and proof-of-work model as Bitcoin, public since 2011, permissionless, with materially lower fees per anchor transaction. It is a *candidate*, not yet a supported anchor: the OpenTimestamps reference client supports Litecoin timestamping but not Litecoin *verification* (as of the 0.8.0 client, October 2026), so no verifier can check a Litecoin anchor end-to-end today. A second chain becomes supported only when a verifier exists for it and it has been measured against the five criteria above — named first, measured second, deployed third. Ethereum is in the same position (timestamping supported in the OTS format, verification not), and a per-root Ethereum transaction costs more than a batched Bitcoin anchor at typical gas prices.
+
 The anchor record is:
 
 ```
@@ -201,15 +203,18 @@ The anchor record is:
   "block_hash": "...",
   "block_time": "<timestamp>",
   "txid": "...",
-  "root": R
+  "root": R,
+  "submitted_at": "<time the root was submitted to the anchorer>",
+  "fee_paid_sats": <fee actually paid for the anchor transaction>,
+  "anchor_period_T": <seconds, the batching period this root belongs to>
 }
 ```
 
-The anchorer SHOULD publish the anchor record publicly and return it to the sender and recipient with the Merkle proof.
+The anchorer SHOULD publish the anchor record publicly and return it to the sender and recipient with the Merkle proof. The `submitted_at`, `fee_paid_sats`, and `anchor_period_T` fields are the audit trail for the fee policy of IMPLEMENTATION.md §4.1: they let anyone check whether the anchorer anchored promptly, paid what its policy said it would pay, and kept the period it published.
 
 ### 5.5 Multi-chain anchoring
 
-The standard MUST permit the same root to be anchored in more than one chain. At least one anchor MUST be on an external public blockchain meeting §5.4; an anchor on a provider-operated chain never counts toward that requirement. High-value deployments SHOULD anchor in at least two independent external public chains. The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
+The standard MUST permit the same root to be anchored in more than one chain. At least one anchor MUST be on an external public blockchain meeting §5.4; an anchor on a provider-operated chain never counts toward that requirement. High-value deployments SHOULD anchor in at least two independent external public chains — Bitcoin as the reference and Litecoin as the named candidate second chain once a verifier supports it (§5.4). The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
 
 ### 5.6 Inclusion proof
 
@@ -235,9 +240,10 @@ The anchor proves existence **no later than** its block time `A`, not creation *
 - The claim is consistent iff `S ≤ A`; it is refuted iff `S > A`.
 - The provable bound is: the message existed no later than `A`, and delivery (via the anchored receipt) had occurred no later than the receipt anchor time `A_r`.
 - Because the message leaf is signature-bound (§5.1), the same bound covers the signature: the signature bytes existed no later than `A`. A key obtained after `A` cannot produce a verifying bundle for this batch, because its signature binds to a leaf that is not in the anchored tree.
-- The window is `T` plus block-confirmation delay (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6). Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
+- The window is `T` plus block-confirmation delay plus block-time slop, and it is **unbounded under congestion unless the anchorer's fee policy pays** (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6, which adds about an hour). Block timestamps are miner-chosen — a Bitcoin block is valid if its timestamp is greater than the median of the previous 11 blocks and less than network time + 2 hours — so the anchor time `A` is accurate only to hours, not minutes: verifiers SHOULD use the block's median-time-past (which lags real time by roughly an hour) as the conservative bound rather than the raw block timestamp. In fair weather the window is therefore on the order of **one to three hours**, not "tens of minutes". Under congestion, if the anchorer's fee policy defers rather than pays, the window grows by the deferral — days, in the worst case — and the verifier MUST report the widened window, not the reference one. Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
+- `T` is bounded: for Tier 3 mail, `T` MUST NOT exceed 60 minutes. A longer period MUST be disclosed in the anchor record and in the verification verdict.
 - With multiple anchors (§5.5), the earliest anchor gives the tightest bound: use `min(A_1, A_2, …)`.
-- A verifier MUST report the window (`S`, `A`, `T`, confirmations) rather than a single "sent at" time, so that a judge does not mistake a bounded proof for an exact timestamp.
+- A verifier MUST report the window (`S`, `A`, `T`, confirmations, congestion delay if any) rather than a single "sent at" time, so that a judge does not mistake a bounded proof for an exact timestamp.
 
 
 ## 6. Post-quantum readiness

@@ -191,3 +191,48 @@ def test_bound_leaf_tamper_fails():
     assert not verify_anchored_message(
         bind_signature(h, tampered_sig), merkle_proof(leaves, 0), anchor
     )
+
+
+# ---------------------------------------------------------------------------
+# Round 5 — anchor cost and send-time window (IMPLEMENTATION.md §4.1,
+# ARCHITECTURE.md §5.7). Fees measured Dec 2026; spike rate from the
+# 20 April 2024 Runes-launch peak (1,805 sat/vB median).
+# ---------------------------------------------------------------------------
+
+def test_anchor_cost_typical_fee_is_cents():
+    from merkle_demo import anchor_cost_usd
+    # ~2 sat/vB, 140 vB tx, BTC ≈ US$ 50,000 -> ~US$ 0.14 per anchor.
+    cost = anchor_cost_usd(2)
+    assert 0.10 < cost < 0.20
+    # A day of 10-minute anchoring (144 anchors) stays under US$ 45.
+    assert 144 * cost < 45
+
+
+def test_anchor_cost_spike_fee_is_hundreds_of_dollars():
+    from merkle_demo import anchor_cost_usd
+    # 1,805 sat/vB median on 20 April 2024 -> ~US$ 126 per anchor.
+    cost = anchor_cost_usd(1805)
+    assert 100 < cost < 150
+    # A day of anchoring at that rate is ~US$ 18,000: no fee policy
+    # means either paying that or deferring (and widening the window).
+    assert 144 * cost > 10_000
+
+
+def test_send_time_window_is_hours_not_tens_of_minutes():
+    from merkle_demo import send_time_window_seconds
+    # T = 10 min + 6 confirmations (~1 h) + 2 h block-time slop.
+    window = send_time_window_seconds()
+    assert window == 600 + 3600 + 7200  # 11,400 s = 3 h 10 min
+    assert window > 3 * 3600
+    # Even with 1 confirmation the window exceeds one hour.
+    assert send_time_window_seconds(confirmations=1) > 3600
+
+
+def test_congestion_delay_widens_window_without_bound():
+    from merkle_demo import send_time_window_seconds
+    # A 12-day deferral (the August 2026 OpenTimestamps late-anchor
+    # incident) makes the window ~12 days wide: the verifier must
+    # report the widened window, not the reference one.
+    window = send_time_window_seconds(congestion_delay_seconds=12 * 86400)
+    assert window > 12 * 86400
+    assert window // 86400 == 12
