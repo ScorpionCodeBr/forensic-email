@@ -236,3 +236,332 @@ def test_congestion_delay_widens_window_without_bound():
     window = send_time_window_seconds(congestion_delay_seconds=12 * 86400)
     assert window > 12 * 86400
     assert window // 86400 == 12
+
+
+# ---------------------------------------------------------------------------
+# Round 6 — CronoHash issuance form (HASH_TIME_BINDING.md §8).
+# Freshness commitment, MTP-based F, G_max gap check, [F, A] window.
+# ---------------------------------------------------------------------------
+
+def _chain(start_height=900_000, start_time=1_700_000_000, count=40):
+    from merkle_demo import simulated_chain
+    return simulated_chain(start_height, start_time, count)
+
+
+def _honest_issuance(chain=None, h_f=900_020, gap=6, claimed=None):
+    """Build an honest §8 bundle; returns (leaf, proof, anchor, freshness, S)."""
+    from merkle_demo import (
+        anchor_root, author_sign, bind_signature, freshness_record,
+        merkle_proof, merkle_root, message_hash,
+    )
+    chain = chain or _chain()
+    freshness = freshness_record(chain, h_f)
+    b_f = bytes.fromhex(freshness["block_hash"])
+    salt = secrets.token_bytes(32)
+    h, _, headers = _msg()
+    h = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_f)
+    key = secrets.token_bytes(32)
+    sig = author_sign(key, h)
+    leaf = bind_signature(h, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    root = merkle_root(leaves)
+    anchor = anchor_root(root, block_time=freshness["block_time"] + gap * 600,
+                         block_height=h_f + gap)
+    s = claimed if claimed is not None else freshness["block_time"]
+    return leaf, merkle_proof(leaves, 0), anchor, freshness, s, chain
+
+
+def test_freshness_changes_hash_and_reproduces():
+    from merkle_demo import message_hash
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com", "subject": "Test"}
+    h_plain = message_hash("Approved.", headers, [], salt)
+    b_f1 = secrets.token_bytes(32)
+    b_f2 = secrets.token_bytes(32)
+    h1 = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_f1)
+    h1_again = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_f1)
+    h2 = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_f2)
+    assert h1 == h1_again          # same freshness reproduces
+    assert h1 != h2                # different freshness -> different hash
+    assert h1 != h_plain           # freshness commits: hash differs from basic form
+    # Without freshness the formula is exactly the original one.
+    assert message_hash("Approved.", headers, [], salt, freshness_block_hash=None) == h_plain
+
+
+def test_simulated_chain_hashes_are_chained_and_deterministic():
+    from merkle_demo import simulated_chain
+    import hashlib
+    c1 = simulated_chain(900_000, 1_700_000_000, 20)
+    c2 = simulated_chain(900_000, 1_700_000_000, 20)
+    assert [h["hash"] for h in c1] == [h["hash"] for h in c2]
+    c3 = simulated_chain(900_000, 1_700_000_000, 20, seed=b"other")
+    assert c1[0]["hash"] != c3[0]["hash"]
+    for i, header in enumerate(c1):
+        prev = c1[i - 1]["hash"] if i else hashlib.sha256(b"genesis" + b"crono").digest()
+        assert header["prev_hash"] == prev
+        assert header["hash"] == hashlib.sha256(
+            prev + header["height"].to_bytes(8, "big") + header["time"].to_bytes(8, "big")
+        ).digest()
+
+
+def test_median_time_past_is_median_of_previous_11():
+    from merkle_demo import median_time_past, simulated_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    # Regular 600 s spacing: MTP(h) is the timestamp 6 blocks back.
+    assert median_time_past(chain, 900_020) == 1_700_000_000 + 14 * 600
+    assert median_time_past(chain, 900_039) == 1_700_000_000 + 33 * 600
+    # Fewer than 11 prior blocks: no MTP can be computed.
+    try:
+        median_time_past(chain, 900_005)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("MTP with <11 prior blocks should raise ValueError")
+
+
+def test_issuance_window_verifies_honest_bundle():
+    from merkle_demo import verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert res["ok"], res["reason"]
+    assert res["gap_blocks"] == 6
+    assert res["freshness_checked_against_chain"] is True
+    assert res["anchor_time_delayed"] is True
+    f, a = res["window"]
+    # F is MTP at h_F (~1 h before the freshness block's own time);
+    # A is the anchor block time. Reference window: ~2 h, not minutes.
+    assert a - f == 7200
+    assert f <= s <= a
+
+
+def test_issuance_window_rejects_gap_above_g_max():
+    from merkle_demo import verify_issued_message, verify_time_claim
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance(gap=7)
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert not res["ok"]
+    assert "G_max" in res["reason"]
+    # But the basic timestamp still holds: S <= A. The gap rule is
+    # what §8 adds on top of the basic form.
+    assert verify_time_claim(s, anchor)
+
+
+def test_issuance_window_rejects_anchor_before_freshness():
+    from merkle_demo import verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance(gap=6)
+    early = dict(anchor)
+    early["block_height"] = freshness["height"] - 1
+    res = verify_issuance_window(s, freshness, early, chain)
+    assert not res["ok"]
+    assert "precedes" in res["reason"]
+
+
+def test_issuance_window_rejects_claim_outside_window():
+    from merkle_demo import verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    f, a = freshness["time"], anchor["block_time"]
+    assert not verify_issuance_window(f - 1, freshness, anchor, chain)["ok"]
+    assert not verify_issuance_window(a + 1, freshness, anchor, chain)["ok"]
+    assert verify_issuance_window(f, freshness, anchor, chain)["ok"]
+    assert verify_issuance_window(a, freshness, anchor, chain)["ok"]
+
+
+def test_issuance_window_rejects_forged_freshness():
+    from merkle_demo import verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    # Invented block hash: not on the chain at h_F.
+    forged = dict(freshness)
+    forged["block_hash"] = secrets.token_bytes(32).hex()
+    res = verify_issuance_window(s, forged, anchor, chain)
+    assert not res["ok"]
+    assert "not a real block hash" in res["reason"]
+    # Right hash, wrong height: the hash of h_F claimed at h_F + 1.
+    wrong_height = dict(freshness)
+    wrong_height["height"] = freshness["height"] + 1
+    res2 = verify_issuance_window(s, wrong_height, anchor, chain)
+    assert not res2["ok"]
+    # Without headers the verifier must say it did not check freshness.
+    res3 = verify_issuance_window(s, forged, anchor, chain=None)
+    assert res3["ok"]  # the window math itself holds...
+    assert res3["freshness_checked_against_chain"] is False
+
+
+def test_2010_claim_fails_issuance_but_passes_basic_timestamp():
+    # The core attack §8 exists to kill: a fabrication "from 2010",
+    # hashed and anchored in 2026. The basic form calls it consistent
+    # (S <= A); the issuance form rejects it (S precedes F by years).
+    from merkle_demo import verify_issuance_window, verify_time_claim
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    old_claim = 1_276_000_000  # ~June 2010
+    assert verify_time_claim(old_claim, anchor)  # basic form: consistent
+    res = verify_issuance_window(old_claim, freshness, anchor, chain)
+    assert not res["ok"]
+    assert "precedes the freshness time" in res["reason"]
+
+
+def test_signature_commits_to_freshness():
+    # The signature is over H, and H commits to B_F. Change the
+    # claimed freshness after signing and the recomputed hash — hence
+    # the bound leaf — no longer matches the anchored batch.
+    from merkle_demo import (
+        anchor_root, author_sign, bind_signature, freshness_record,
+        merkle_proof, merkle_root, message_hash, verify_issued_message,
+    )
+    chain = _chain()
+    freshness = freshness_record(chain, 900_020)
+    b_f = bytes.fromhex(freshness["block_hash"])
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com", "subject": "Test"}
+    h = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_f)
+    key = secrets.token_bytes(32)
+    sig = author_sign(key, h)
+    leaf = bind_signature(h, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    root = merkle_root(leaves)
+    anchor = anchor_root(root, block_time=freshness["block_time"] + 3600,
+                         block_height=900_026)
+    s = freshness["block_time"]
+    assert verify_issued_message(leaf, merkle_proof(leaves, 0), anchor,
+                                 freshness, s, chain)["ok"]
+    # Attacker replays the bundle claiming a different freshness block.
+    other = freshness_record(chain, 900_021)
+    b_other = bytes.fromhex(other["block_hash"])
+    h_other = message_hash("Approved.", headers, [], salt, freshness_block_hash=b_other)
+    leaf_other = bind_signature(h_other, sig)  # same signature, other hash
+    assert leaf_other != leaf
+    assert not verify_issued_message(leaf_other, merkle_proof(leaves, 0),
+                                     anchor, other, s, chain)["ok"]
+
+
+def test_full_issued_message_rejects_tampered_leaf():
+    from merkle_demo import verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    assert verify_issued_message(leaf, proof, anchor, freshness, s, chain)["ok"]
+    tampered = bytes([leaf[0] ^ 1]) + leaf[1:]
+    res = verify_issued_message(tampered, proof, anchor, freshness, s, chain)
+    assert not res["ok"]
+    assert "not in the anchored batch" in res["reason"]
+
+
+def test_issuance_rejects_provider_chain_anchor():
+    from merkle_demo import anchor_root, verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    # Same chain name, but provider-operated (external=False): the
+    # server witnessing itself must fail even with a valid window.
+    internal = anchor_root(bytes.fromhex(anchor["root"]),
+                           block_time=anchor["block_time"],
+                           block_height=anchor["block_height"],
+                           chain="bitcoin", external=False)
+    res = verify_issuance_window(s, freshness, internal, chain)
+    assert not res["ok"]
+    assert "external" in res["reason"]
+
+
+# ---------------------------------------------------------------------------
+# Round 7 — confirmation-delayed anchor time A (HASH_TIME_BINDING.md §8.3).
+# A is MTP at h_A + K_A (reference K_A = 6), not the anchor block's raw
+# timestamp: one miner stamping low must not false-reject an honest
+# bundle. Tests cover the definition, the low-stamp case, the
+# headers-past-anchor requirement, the no-chain fallback, and the
+# honest residual (a sustained network-wide low skew still rejects).
+# ---------------------------------------------------------------------------
+
+def test_anchor_time_is_mtp_at_anchor_plus_confirmations():
+    from merkle_demo import anchor_time, median_time_past, simulated_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    # Regular 600 s spacing: MTP(h_A + 6) is the timestamp of block h_A.
+    assert anchor_time(chain, 900_026) == 1_700_000_000 + 26 * 600
+    assert anchor_time(chain, 900_026) == median_time_past(chain, 900_032)
+    # No headers far enough past the anchor: no delayed A exists.
+    try:
+        anchor_time(chain, 900_039)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("anchor_time past the end of the chain should raise ValueError")
+
+
+def test_delayed_anchor_time_resists_single_low_stamp():
+    from merkle_demo import anchor_time, header_at, restamp_block, simulated_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    honest = anchor_time(chain, 900_026)
+    # The miner of the anchor block stamps it a full hour behind real time.
+    restamp_block(chain, 900_026, honest - 3600)
+    delayed = anchor_time(chain, 900_026)
+    # One low stamp moves the 11-block median by at most one interval.
+    assert abs(delayed - honest) <= 600
+    # The raw anchor time drops by the full hour.
+    assert header_at(chain, 900_026)["time"] == honest - 3600
+
+
+def test_restamp_keeps_header_chain_consistent():
+    import hashlib
+    from merkle_demo import header_at, restamp_block, simulated_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    restamp_block(chain, 900_026, 1_700_000_000 + 26 * 600 - 3600)
+    for i, header in enumerate(chain):
+        prev = chain[i - 1]["hash"] if i else hashlib.sha256(b"genesis" + b"crono").digest()
+        assert header["prev_hash"] == prev
+        assert header["hash"] == hashlib.sha256(
+            prev + header["height"].to_bytes(8, "big") + header["time"].to_bytes(8, "big")
+        ).digest()
+
+
+def test_issuance_verifies_when_anchor_block_stamped_low():
+    from merkle_demo import (anchor_root, header_at, restamp_block,
+                             verify_issued_message, verify_time_claim)
+    # Honest claim: issued 30 min after the freshness block, anchored
+    # 60 min after it — but the anchor block is stamped 60 min low,
+    # i.e. at the freshness block's own time.
+    t_f = 1_700_000_000 + 20 * 600
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance(claimed=t_f + 1800)
+    h_a = anchor["block_height"]
+    restamp_block(chain, h_a, t_f)
+    anchor = anchor_root(bytes.fromhex(anchor["root"]),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    # The old raw-timestamp rule false-rejects this honest bundle.
+    assert not verify_time_claim(s, anchor)
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert res["ok"], res["reason"]
+    assert res["anchor_time_delayed"] is True
+
+
+def test_issuance_requires_headers_past_anchor():
+    from merkle_demo import verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    # Chain ends at h_A + 5: MTP at h_A + 6 cannot be computed.
+    short = chain[:32]  # heights 900_000..900_031; h_A = 900_026
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, short)
+    assert not res["ok"]
+    assert "confirmations" in res["reason"]
+    assert res["anchor_time_delayed"] is False
+
+
+def test_issuance_without_chain_uses_raw_anchor_time():
+    from merkle_demo import verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, None)
+    assert res["ok"], res["reason"]
+    assert res["anchor_time_delayed"] is False
+    assert res["freshness_checked_against_chain"] is False
+    assert res["window"][1] == anchor["block_time"]
+
+
+def test_sustained_low_stamp_skew_still_rejects():
+    # Honest residual: if the median of the 11 block times around the
+    # anchor runs behind S, the delayed A falls below S and issuance
+    # fails. That needs a network-wide skew sustained over 11 blocks,
+    # not one miner's stamp — and the bundle still verifies as a basic
+    # timestamp only if S <= A_raw.
+    from merkle_demo import (header_at, restamp_block,
+                             verify_issued_message, verify_time_claim)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    h_a = anchor["block_height"]
+    for h in range(h_a - 5, h_a + 6):
+        restamp_block(chain, h, header_at(chain, h)["time"] - 7200)
+    anchor = dict(anchor)
+    anchor["block_time"] = header_at(chain, h_a)["time"]
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert not res["ok"]
+    assert "after the anchor time A" in res["reason"]
+    assert not verify_time_claim(s, anchor)

@@ -27,6 +27,16 @@ What it demonstrates (the mechanism, not a deployment):
      proves the hash existed NO LATER THAN the block time; a claimed
      send time after the anchor is refuted, a claim before it is
      consistent. It does not prove the exact minute of sending.
+  7. The CronoHash issuance form (HASH_TIME_BINDING.md §8): the
+     freshness block hash B_F is committed into the hash at issuance,
+     so the signed form cannot predate block h_F; the anchor must
+     follow within the published maximum gap G_max (reference: 6
+     blocks); verification reports the issuance window [F, A], where
+     F is the median-time-past at h_F. A backdated claim (e.g. "from
+     2010", anchored in 2026) fails issuance verification even though
+     it passes the basic S <= A test. The chain here is simulated
+     (a list of headers with chained hashes); a production verifier
+     reads real headers from its own node or an SPV header chain.
 
 Run:
     python3 merkle_demo.py
@@ -61,16 +71,26 @@ def covered_headers(headers: dict) -> bytes:
     return "\n".join(parts).encode("utf-8")
 
 
-def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes) -> bytes:
-    """H = SHA-256("FE1" || 0x00 || body || 0x00 || headers || 0x00 || att_hashes || 0x00 || salt)"""
+def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes,
+                 freshness_block_hash: bytes | None = None) -> bytes:
+    """H = SHA-256("FE1" || 0x00 || body || 0x00 || headers || 0x00 || att_hashes || 0x00 || [B_F || 0x00] || salt)
+
+    In the CronoHash issuance form (HASH_TIME_BINDING.md §8) the
+    freshness block hash B_F is hashed in as well: the hash then
+    commits to the freshness block, so the signed form cannot have
+    been created before block h_F existed. Without freshness the
+    formula is exactly the original one (backward compatible).
+    """
     att_hashes = b"".join(hashlib.sha256(a).digest() for a in attachments)
     data = (
         b"FE1" + b"\x00"
         + canonical_body(body) + b"\x00"
         + covered_headers(headers) + b"\x00"
         + att_hashes + b"\x00"
-        + salt
     )
+    if freshness_block_hash is not None:
+        data += freshness_block_hash + b"\x00"
+    data += salt
     return hashlib.sha256(data).digest()
 
 
@@ -274,6 +294,272 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
 
 
 # ---------------------------------------------------------------------------
+# 7. CronoHash issuance form (HASH_TIME_BINDING.md §8)
+# ---------------------------------------------------------------------------
+# The basic form proves only an upper bound: the content existed no
+# later than A, so any claimed date S <= A passes — including a
+# fabrication "from 2010" hashed and anchored in 2026. The issuance
+# form adds a lower bound: at issuance the issuer reads the latest
+# block hash B_F and commits to it in H, and the anchor must follow
+# within G_max blocks. Verification then reports the window [F, A].
+#
+# Two grounding facts (research round 6, 2026-12-10):
+#  - F is the MEDIAN-TIME-PAST at h_F, not the raw block timestamp.
+#    MTP is the median of the previous 11 blocks' timestamps (BIP 113,
+#    active since July 2016); a miner would need 6 of the last 11
+#    blocks to move it, while a single block timestamp is miner-chosen
+#    within a +2h / MTP window. MTP lags real time by roughly an hour
+#    (half the 11-block window), so the honest §8 window is about one
+#    to two hours in the reference configuration — not "minutes to
+#    about an hour", as an earlier draft of the spec said.
+#  - A verifier needs only block HEADERS to check B_F (SPV, Bitcoin
+#    whitepaper §8): the header chain plus the Merkle branch, no full
+#    node. The simulated chain below stands in for those headers.
+#    Real unpredictability of B_F comes from proof-of-work mining; the
+#    simulation models only the structure (chained hashes), not the
+#    work. Do not mistake the simulation for a real chain.
+#
+# A third fact (research round 7, 2026-12-10): A is the MTP at
+# h_A + K_A (reference K_A = 6), NOT the anchor block's raw timestamp.
+# A miner may stamp a block up to ~1 hour behind real time (it must
+# only exceed the MTP of the previous 11 blocks), so an honest bundle
+# whose anchor block was stamped low would fail `S <= A` under the
+# raw-timestamp rule — a false rejection caused by one miner's stamp.
+# MTP at h_A + 6 is the median of the 11 block times around h_A, so
+# one low stamp moves it by at most one block interval, and with
+# regular spacing it is exactly the anchor block's own time: the
+# reference window does not widen. This is a deliberate departure
+# from OpenTimestamps, which reports the raw header time of the
+# anchor block (python-opentimestamps) — the raw time is the right
+# convention for a one-sided "existed by" proof, and the wrong one
+# for a two-sided issuance window, where a low stamp can only hurt
+# the honest issuer. Bitcoin Core exposes MTP directly as
+# `mediantime` in `getblockheader`, so a production verifier reads
+# A from headers without computing it.
+
+G_MAX_REFERENCE = 6  # blocks; about 1 hour on Bitcoin (reference G_max)
+K_A_REFERENCE = 6    # confirmations past the anchor block before A is read
+
+
+def restamp_block(chain: list[dict], height: int, new_time: int) -> None:
+    """Change one block's timestamp and re-chain the hashes after it.
+
+    Simulation aid only — a real chain cannot be restamped. It models
+    a miner stamping a block low (a block time need only exceed the
+    median-time-past of the previous 11 blocks, so a stamp up to
+    ~1 hour behind real time is consensus-valid). Re-chaining keeps
+    the simulated headers consistent: every hash from `height` on is
+    recomputed from its (possibly new) predecessor.
+    """
+    idx = next((i for i, h in enumerate(chain) if h["height"] == height), None)
+    if idx is None:
+        raise ValueError(f"height {height} not in chain")
+    chain[idx]["time"] = new_time
+    prev = chain[idx - 1]["hash"] if idx else hashlib.sha256(b"genesis" + b"crono").digest()
+    for j in range(idx, len(chain)):
+        h = chain[j]
+        h["prev_hash"] = prev
+        h["hash"] = hashlib.sha256(
+            prev + h["height"].to_bytes(8, "big") + h["time"].to_bytes(8, "big")
+        ).digest()
+        prev = h["hash"]
+
+
+def anchor_time(chain: list[dict], height: int,
+                confirmations: int = K_A_REFERENCE) -> int:
+    """The anchor time A for the issuance window: MTP at h_A + K_A.
+
+    A is NOT the anchor block's raw timestamp. A miner may stamp a
+    block up to ~1 hour behind real time (it must only exceed the
+    median-time-past of the previous 11 blocks), so an honest bundle
+    whose anchor block was stamped low would fail `S <= A` under the
+    raw-timestamp rule — a false rejection caused by one miner's
+    stamp. MTP at h_A + K_A is the median of the 11 block times
+    around h_A: one low stamp can move it by at most one block
+    interval, and it is readable straight from headers (Bitcoin Core
+    reports it as `mediantime` in `getblockheader`). The cost is
+    that the verifier needs headers through h_A + K_A — it must wait
+    for K_A confirmations past the anchor before verifying the
+    issuance form (verification normally happens later anyway). With
+    K_A = 6 and regular 10-minute blocks, MTP(h_A + 6) is exactly
+    the anchor block's own time, so the reference window does not
+    widen: the delay compensates the MTP lag.
+    """
+    return median_time_past(chain, height + confirmations)
+
+
+def simulated_chain(start_height: int, start_time: int, count: int,
+                    block_interval: int = 600, seed: bytes = b"crono") -> list[dict]:
+    """A deterministic simulated chain of block headers.
+
+    Each header is {height, hash, time, prev_hash}; the hash chains:
+    hash = SHA-256(prev_hash || height || time). Block times are
+    regular (start_time + i * block_interval) — real chains vary,
+    and real timestamps are miner-chosen within the consensus rules.
+    """
+    headers = []
+    prev = hashlib.sha256(b"genesis" + seed).digest()
+    for i in range(count):
+        height = start_height + i
+        t = start_time + i * block_interval
+        h = hashlib.sha256(prev + height.to_bytes(8, "big") + t.to_bytes(8, "big")).digest()
+        headers.append({"height": height, "hash": h, "time": t, "prev_hash": prev})
+        prev = h
+    return headers
+
+
+def header_at(chain: list[dict], height: int) -> dict | None:
+    for header in chain:
+        if header["height"] == height:
+            return header
+    return None
+
+
+def median_time_past(chain: list[dict], height: int) -> int:
+    """MTP at `height`: median of the timestamps of the 11 blocks before it.
+
+    Bitcoin consensus: a block's timestamp must be greater than the
+    MTP of the previous 11 blocks and less than network time + 2 h
+    (MAX_FUTURE_BLOCK_TIME = 7,200 s). MTP is monotonic and resists
+    single-miner manipulation; that is why §8 uses it for F instead
+    of the raw, miner-chosen timestamp of block h_F.
+    """
+    idx = next((i for i, h in enumerate(chain) if h["height"] == height), None)
+    if idx is None:
+        raise ValueError(f"height {height} not in chain")
+    if idx < 11:
+        raise ValueError(f"need 11 prior blocks for MTP at height {height}, have {idx}")
+    times = sorted(h["time"] for h in chain[idx - 11:idx])
+    return times[5]  # 6th of 11, sorted
+
+
+def freshness_record(chain: list[dict], height: int,
+                     g_max: int = G_MAX_REFERENCE) -> dict:
+    """Read the freshness commitment from the chain at height h_F.
+
+    Returns the record the issuer publishes with the bundle:
+    the block hash B_F, its height, the freshness time F (MTP at
+    h_F — the conservative lower bound), the raw block time (for
+    display only; never used as F), the chain name, and the
+    published maximum anchor gap G_max, fixed before issuance.
+    """
+    header = header_at(chain, height)
+    if header is None:
+        raise ValueError(f"height {height} not in chain")
+    return {
+        "block_hash": header["hash"].hex(),
+        "height": height,
+        "time": median_time_past(chain, height),
+        "block_time": header["time"],
+        "chain": "bitcoin",
+        "g_max": g_max,
+    }
+
+
+def verify_issuance_window(claimed_send_time: int, freshness: dict,
+                           anchor: dict, chain: list[dict] | None = None) -> dict:
+    """Verify the CronoHash issuance window for a claimed send time S.
+
+    Returns {"ok", "window", "gap_blocks", "reason",
+    "freshness_checked_against_chain", "anchor_time_delayed"}. Checks, in order:
+      1. B_F is a real block hash at height h_F on the chain (only
+         when headers are supplied; without them the verifier says
+         so instead of pretending to have checked).
+      2. Freshness and anchor are on the same chain, and the anchor
+         is on an external public chain.
+      3. 0 <= h_A - h_F <= G_max, with G_max taken from the bundle
+         as published before issuance — nobody may widen it after.
+      4. F <= S <= A, where F is the freshness time (MTP at h_F)
+         and A is the confirmation-delayed anchor time (MTP at
+         h_A + K_A, reference K_A = 6) when headers are supplied —
+         never the anchor block's raw, miner-chosen timestamp (see
+         anchor_time). Without headers the verifier falls back to
+         the raw anchor block time and reports
+         anchor_time_delayed=False instead of pretending the
+         delayed check ran. If the supplied headers do not reach
+         h_A + K_A, verification fails with a reason saying the
+         verifier must wait for K_A confirmations past the anchor;
+         the basic timestamp (S <= A_raw) may still hold.
+    A bundle that fails here may still verify as a basic timestamp
+    (S <= A); the issuance-window claim is what is rejected.
+    """
+    result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
+              "freshness_checked_against_chain": False,
+              "anchor_time_delayed": False}
+    h_f = freshness["height"]
+    g_max = freshness.get("g_max", G_MAX_REFERENCE)
+
+    if chain is not None:
+        header = header_at(chain, h_f)
+        if header is None or header["hash"].hex() != freshness["block_hash"]:
+            result["reason"] = ("freshness block hash is not a real block hash "
+                                f"at height {h_f} on the supplied chain")
+            return result
+        result["freshness_checked_against_chain"] = True
+
+    if freshness.get("chain") != anchor.get("chain"):
+        result["reason"] = "freshness and anchor are on different chains"
+        return result
+    if not anchor.get("external", False):
+        result["reason"] = "anchor is not on an external public chain"
+        return result
+
+    h_a = anchor.get("block_height", 0)
+    gap = h_a - h_f
+    result["gap_blocks"] = gap
+    if gap < 0:
+        result["reason"] = "anchor block precedes the freshness block"
+        return result
+    if gap > g_max:
+        result["reason"] = (f"anchor gap {gap} blocks exceeds the published "
+                            f"G_max of {g_max} blocks")
+        return result
+
+    f_time = freshness["time"]
+    if chain is not None:
+        try:
+            a_time = anchor_time(chain, h_a)
+        except ValueError:
+            result["reason"] = (f"chain headers do not reach h_A + K_A "
+                                f"({h_a} + {K_A_REFERENCE}); the verifier "
+                                "must wait for K_A confirmations past the "
+                                "anchor before the issuance window can be "
+                                "checked")
+            return result
+        result["anchor_time_delayed"] = True
+    else:
+        a_time = anchor["block_time"]
+    result["window"] = (f_time, a_time)
+    if claimed_send_time < f_time:
+        result["reason"] = "claimed send time precedes the freshness time F"
+        return result
+    if claimed_send_time > a_time:
+        result["reason"] = "claimed send time is after the anchor time A"
+        return result
+    result["ok"] = True
+    result["reason"] = "issuance verified inside [F, A]"
+    return result
+
+
+def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
+                          freshness: dict, claimed_send_time: int,
+                          chain: list[dict] | None = None) -> dict:
+    """Full issuance verification: anchored message + issuance window.
+
+    The Merkle proof must place the signature-bound leaf in the
+    anchored batch, and the claimed send time must lie inside the
+    issuance window [F, A]. Either half failing rejects the bundle
+    as an issuance (the basic timestamp may still hold).
+    """
+    if not verify_anchored_message(leaf, proof, anchor):
+        return {"ok": False, "window": None, "gap_blocks": None,
+                "reason": "message is not in the anchored batch",
+                "freshness_checked_against_chain": False,
+                "anchor_time_delayed": False}
+    return verify_issuance_window(claimed_send_time, freshness, anchor, chain)
+
+
+# ---------------------------------------------------------------------------
 # Demo
 # ---------------------------------------------------------------------------
 
@@ -371,6 +657,79 @@ def main() -> None:
     print("not to the exact second. And because the anchored leaf binds the")
     print("signature, the anchor proves the signature existed by then too:")
     print("a key obtained later cannot backdate a signature into this batch.")
+
+    # --- CronoHash issuance form (§8) -------------------------------------
+    # Same message, issued now: read the latest block, commit to its
+    # hash in H, sign, anchor within G_max blocks, verify the window.
+    print("\nCronoHash issuance form (§8) — bilateral time binding:")
+    chain = simulated_chain(900_000, claimed_send - 20 * 600, 40)
+    h_f = 900_020
+    freshness = freshness_record(chain, h_f)
+    b_f = bytes.fromhex(freshness["block_hash"])
+    salt8 = secrets.token_bytes(32)
+    h8 = message_hash("Approve the budget.", messages[0][1], [], salt8,
+                      freshness_block_hash=b_f)
+    sig8 = author_sign(device_key, h8)
+    leaf8 = bind_signature(h8, sig8)
+    leaves8 = [leaf8] + [secrets.token_bytes(32) for _ in range(7)]
+    root8 = merkle_root(leaves8)
+    proof8 = merkle_proof(leaves8, 0)
+    h_a = h_f + G_MAX_REFERENCE
+    anchor8 = anchor_root(root8, block_time=claimed_send + 3600,
+                          block_height=h_a)
+    res8 = verify_issued_message(leaf8, proof8, anchor8, freshness,
+                                 claimed_send, chain)
+    f_dt = datetime.fromtimestamp(res8["window"][0], timezone.utc).isoformat()
+    a_dt = datetime.fromtimestamp(res8["window"][1], timezone.utc).isoformat()
+    print(f"  freshness block h_F={h_f}, B_F={freshness['block_hash'][:16]}…")
+    print(f"  F (median-time-past at h_F): {f_dt}")
+    print(f"  anchor block h_A={h_a}, gap {res8['gap_blocks']} blocks (G_max={G_MAX_REFERENCE})")
+    print(f"  A (median-time-past at h_A + K_A, K_A={K_A_REFERENCE}): {a_dt}")
+    print(f"  A is confirmation-delayed:  {'✓ yes' if res8['anchor_time_delayed'] else '✗ no (raw block time used)'}")
+    print(f"  issuance window [F, A]:      ~{(res8['window'][1] - res8['window'][0]) // 60} minutes")
+    print(f"  claimed send inside window:  {'✓ VERIFIED' if res8['ok'] else '✗ FAILED: ' + res8['reason']}")
+    print(f"  freshness checked vs chain:  {'✓ yes' if res8['freshness_checked_against_chain'] else '✗ no'}")
+
+    # Attack 1 — the 2010 claim: a fabrication "from 2010", hashed and
+    # anchored in 2026. The basic form calls it consistent (S <= A);
+    # the issuance form rejects it: S precedes F by 16 years.
+    old_claim = int(datetime(2010, 6, 1, tzinfo=timezone.utc).timestamp())
+    res_old = verify_issuance_window(old_claim, freshness, anchor8, chain)
+    print(f"  'from 2010' claim, basic S<=A: {'consistent' if verify_time_claim(old_claim, anchor8) else 'refuted'} — but issuance: {'✓ VERIFIED (BUG)' if res_old['ok'] else '✗ correctly rejected: ' + res_old['reason']}")
+
+    # Attack 2 — late anchor: the anchorer waits 7 blocks, past G_max.
+    late_anchor = anchor_root(root8, block_time=claimed_send + 4200,
+                              block_height=h_f + G_MAX_REFERENCE + 1)
+    res_late = verify_issuance_window(claimed_send, freshness, late_anchor, chain)
+    print(f"  anchor 7 blocks after freshness: {'✓ VERIFIED (BUG)' if res_late['ok'] else '✗ correctly rejected as issuance: ' + res_late['reason']}")
+    print(f"    (it still verifies as a basic timestamp: S <= A is {'true' if verify_time_claim(claimed_send, late_anchor) else 'false'})")
+
+    # Attack 3 — forged freshness: a B_F invented by the issuer, not a
+    # real block hash at h_F. The chain check catches it.
+    forged = dict(freshness)
+    forged["block_hash"] = secrets.token_bytes(32).hex()
+    res_forged = verify_issuance_window(claimed_send, forged, anchor8, chain)
+    print(f"  invented freshness hash: {'✓ VERIFIED (BUG)' if res_forged['ok'] else '✗ correctly rejected: ' + res_forged['reason']}")
+
+    # Attack 4 — low-stamped anchor block (research round 7): the miner
+    # of the anchor block stamps it 1 hour behind real time, which is
+    # consensus-valid (a block time need only exceed the MTP of the
+    # previous 11 blocks). The honest claim is 30 minutes after the
+    # freshness block. Under the old raw-timestamp rule it would fail
+    # (S > A_raw: the stamped time is the claimed send time itself);
+    # with the confirmation-delayed A it still verifies, because MTP
+    # at h_A + 6 is the median of the 11 block times around h_A and
+    # one low stamp moves it by at most one block interval.
+    chain_low = simulated_chain(900_000, claimed_send - 20 * 600, 40)
+    restamp_block(chain_low, h_a, claimed_send)  # anchor stamped 1 h low
+    low_anchor = anchor_root(root8, block_time=claimed_send,
+                             block_height=h_a)
+    s_late = claimed_send + 1800  # honestly issued 30 min after freshness
+    res_low = verify_issued_message(leaf8, proof8, low_anchor, freshness,
+                                    s_late, chain_low)
+    print(f"  anchor block stamped 1 h low, honest claim S = F + 90 min:")
+    print(f'    raw rule S <= A_raw: {"✓ consistent" if verify_time_claim(s_late, low_anchor) else "✗ refuted — a false rejection by one miner stamp"}')
+    print(f"    issuance with delayed A: {'✓ VERIFIED' if res_low['ok'] else '✗ FAILED: ' + res_low['reason']}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours
