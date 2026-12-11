@@ -583,6 +583,12 @@ def test_sustained_low_stamp_skew_still_rejects():
     # fails. That needs a network-wide skew sustained over 11 blocks,
     # not one miner's stamp — and the bundle still verifies as a basic
     # timestamp only if S <= A_raw.
+    # NOTE (round 10): the flat -7200 s shift used here builds a chain
+    # Bitcoin would reject — its first 6 restamped blocks violate BIP
+    # 113 (see test_flat_minus_two_hour_skew_is_consensus_invalid).
+    # The rejection behaviour is real; the honest, consensus-valid
+    # version of the attack is the minimum-legal skew in
+    # test_consensus_valid_sustained_skew_false_rejects_honest_bundle.
     from merkle_demo import (header_at, restamp_block,
                              verify_issued_message, verify_time_claim)
     leaf, proof, anchor, freshness, s, chain = _honest_issuance()
@@ -595,3 +601,130 @@ def test_sustained_low_stamp_skew_still_rejects():
     assert not res["ok"]
     assert "after the anchor time A" in res["reason"]
     assert not verify_time_claim(s, anchor)
+
+
+# ---------------------------------------------------------------------------
+# Round 10 — the sustained-skew residual, measured inside the consensus
+# rules (HASH_TIME_BINDING.md §8.5). Round 7's
+# test_sustained_low_stamp_skew_still_rejects showed an honest bundle
+# false-rejected under a sustained low stamp — but its flat -7200 s shift
+# builds a chain Bitcoin would reject. These tests check the BIP 113
+# bound itself, rebuild the attack at the lowest stamp consensus
+# accepts, and pin the exact threshold at which it false-rejects.
+# ---------------------------------------------------------------------------
+
+def _vector_chain(filename):
+    import json
+    from pathlib import Path
+    data = json.loads((Path(__file__).resolve().parent / "test-vectors" / filename).read_text())
+    return [
+        {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
+         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"])}
+        for b in data["blocks"]
+    ]
+
+
+def test_honest_simulated_chain_passes_bip113():
+    from merkle_demo import chain_time_valid
+    assert chain_time_valid(_chain())
+
+
+def test_real_mainnet_and_signet_headers_pass_bip113():
+    # Every block in both frozen real windows satisfies the consensus
+    # rule its own timestamp must exceed the median of the previous
+    # 11 — including the two mainnet blocks stamped earlier than
+    # their predecessor (979559 by 71 s, 979567 by 316 s).
+    from merkle_demo import chain_time_valid
+    assert chain_time_valid(_vector_chain("real-headers-2026-12-10.json"))
+    assert chain_time_valid(_vector_chain("signet-headers-2026-12-11.json"))
+
+
+def test_flat_minus_two_hour_skew_is_consensus_invalid():
+    # Round 7's sustained-skew test restamped 11 blocks by a flat
+    # -7200 s. The first 6 of them violate BIP 113: each new stamp
+    # must exceed the median of the previous 11, and a flat shift
+    # drops the early blocks below the median the honest blocks
+    # still set. Only once 6 blocks are shifted does the median
+    # itself drop enough for the later shifts to become legal.
+    from merkle_demo import (block_time_valid, chain_time_valid,
+                             header_at, restamp_block)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    h_a = anchor["block_height"]
+    for h in range(h_a - 5, h_a + 6):
+        restamp_block(chain, h, header_at(chain, h)["time"] - 7200)
+    assert not chain_time_valid(chain)
+    assert [h for h in range(h_a - 5, h_a + 6)
+            if not block_time_valid(chain, h)] == list(range(h_a - 5, h_a + 1))
+
+
+def test_minimum_legal_stamps_freeze_median_time_past():
+    # Stamping every block at the previous median + 1 s — the lowest
+    # stamp consensus accepts — freezes the median: over 12 skewed
+    # blocks MTP advances 7 s while 7200 s of real time pass, and
+    # MTP ends 7193 s behind the honest median at the same height.
+    # The chain stays consensus-valid throughout.
+    from merkle_demo import (chain_time_valid, median_time_past,
+                             skew_chain_minimum_legal)
+    chain = _chain()
+    honest_mtp = median_time_past(chain, 900_032)
+    mtp_before = median_time_past(chain, 900_020)
+    skew_chain_minimum_legal(chain, 900_021, 900_032)
+    assert chain_time_valid(chain)
+    frozen = median_time_past(chain, 900_032)
+    assert frozen - mtp_before <= 60
+    assert honest_mtp - frozen >= 7000
+
+
+def test_consensus_valid_sustained_skew_false_rejects_honest_bundle():
+    # The honest version of the round-7 attack: every block from
+    # h_A - 1 on is stamped at the legal minimum. The frozen median
+    # ends below S, so the confirmation-delayed A falls below the
+    # honest claim and the issuance is false-rejected — on a chain
+    # every node would accept. The basic timestamp fails too, since
+    # the anchor block itself is stamped low.
+    from merkle_demo import (anchor_root, chain_time_valid, header_at,
+                             skew_chain_minimum_legal, verify_issued_message,
+                             verify_time_claim)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    h_a = anchor["block_height"]
+    skew_chain_minimum_legal(chain, h_a - 1, h_a + 6)
+    assert chain_time_valid(chain)
+    anchor = anchor_root(bytes.fromhex(anchor["root"]),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert not res["ok"]
+    assert "after the anchor time A" in res["reason"]
+    assert not verify_time_claim(s, anchor)
+
+
+def test_skew_threshold_starting_at_the_anchor_still_verifies():
+    # The boundary is sharp and it is about the frozen *value*, not
+    # just the count of skewed blocks. Skew starting at the anchor
+    # block itself (7 of the 11 blocks in the A-window skewed) still
+    # verifies — by 6 seconds: the frozen stamp is the median the
+    # honest chain had just set, which sits just above S. Starting
+    # one block earlier (h_A - 1) freezes the median below S and
+    # false-rejects (previous test). A skew starting after the anchor
+    # verifies with a wide margin.
+    from merkle_demo import (anchor_root, header_at,
+                             skew_chain_minimum_legal, verify_issued_message)
+    for start in (900_026, 900_027, 900_028):
+        leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+        h_a = anchor["block_height"]
+        skew_chain_minimum_legal(chain, start, h_a + 6)
+        anchor = anchor_root(bytes.fromhex(anchor["root"]),
+                             block_time=header_at(chain, h_a)["time"],
+                             block_height=h_a)
+        res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+        assert res["ok"], (start, res["reason"])
+    # Pin the near-miss: skew from the anchor block verifies by 6 s.
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    h_a = anchor["block_height"]
+    skew_chain_minimum_legal(chain, h_a, h_a + 6)
+    anchor = anchor_root(bytes.fromhex(anchor["root"]),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert res["ok"]
+    assert res["window"][1] - s == 6

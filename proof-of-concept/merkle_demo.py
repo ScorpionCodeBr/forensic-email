@@ -449,6 +449,85 @@ def median_time_past(chain: list[dict], height: int) -> int:
     return times[5]  # 6th of 11, sorted
 
 
+def previous_median_time_past(chain: list[dict], height: int) -> int:
+    """The BIP 113 bound for a new block at `height`: the median of
+    the timestamps of the 11 blocks *before* it.
+
+    This is the median-time-past of the block at height - 1 — the
+    median of the 11 blocks ending at height - 1, inclusive — which
+    is exactly what a consensus-valid block must exceed. Do not
+    confuse it with median_time_past(chain, height), the median of
+    the 11 blocks ending at height itself (which includes the block
+    being checked and is therefore not a bound on it).
+    """
+    return median_time_past(chain, height - 1)
+
+
+def block_time_valid(chain: list[dict], height: int) -> bool:
+    """BIP 113 / consensus check for one block's timestamp.
+
+    A block's timestamp must be strictly greater than the median of
+    the timestamps of the previous 11 blocks; a block that violates
+    this is invalid and is rejected by every node. There is no lower
+    bound against real time other than this one — a miner may stamp
+    a block up to ~1 hour behind real time, and a sustained run of
+    minimum-legal stamps can hold the median nearly still (see
+    skew_chain_minimum_legal). The upper bound (no more than 2 hours
+    ahead of network-adjusted time) is not checkable from headers
+    alone and is not covered here.
+    """
+    header = header_at(chain, height)
+    if header is None:
+        raise ValueError(f"height {height} not in chain")
+    return header["time"] > previous_median_time_past(chain, height)
+
+
+def chain_time_valid(chain: list[dict]) -> bool:
+    """True if every block with 11 predecessors satisfies BIP 113.
+
+    The first 11 blocks of a (partial) chain have no full window of
+    predecessors and are not checked. A simulated chain built by
+    restamping blocks must pass this to be a chain Bitcoin could
+    have produced; a test that demonstrates a failure on an invalid
+    chain proves nothing about the real residual.
+    """
+    for header in chain:
+        idx = next(i for i, h in enumerate(chain) if h["height"] == header["height"])
+        if idx < 11:
+            continue
+        if not block_time_valid(chain, header["height"]):
+            return False
+    return True
+
+
+def skew_chain_minimum_legal(chain: list[dict], from_height: int,
+                             through_height: int) -> None:
+    """Restamp blocks from `from_height` to `through_height` at the
+    lowest timestamp consensus accepts: the median of the previous
+    11 blocks' timestamps, plus one second.
+
+    This models the worst case a sustained low-stamp skew can do
+    *inside the consensus rules*: every miner in the run stamps at
+    the legal minimum. Because each new stamp is the previous median
+    plus one second, the median itself then advances about one second
+    per block — it freezes — while real time advances a full block
+    interval per block. The lag between median-time-past and real
+    time grows by roughly one block interval per skewed block, with
+    no consensus bound stopping it: the only lower bound on a block
+    time is the previous median, and the 2-hour bound constrains
+    stamps in the *future*, not the past. The attack therefore needs
+    a sustained majority of block production stamping at the minimum,
+    not one miner — a single honest stamp moves the 11-block median
+    by at most one position — but once the run covers the blocks
+    around the anchor, an honest bundle's `A` falls below its `S`
+    and the issuance is false-rejected (see the round-10 tests for
+    the measured threshold).
+    """
+    for height in range(from_height, through_height + 1):
+        restamp_block(chain, height,
+                      previous_median_time_past(chain, height) + 1)
+
+
 def freshness_record(chain: list[dict], height: int,
                      g_max: int = G_MAX_REFERENCE,
                      chain_name: str = "bitcoin") -> dict:
