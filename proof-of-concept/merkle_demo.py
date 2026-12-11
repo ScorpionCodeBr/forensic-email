@@ -450,7 +450,8 @@ def median_time_past(chain: list[dict], height: int) -> int:
 
 
 def freshness_record(chain: list[dict], height: int,
-                     g_max: int = G_MAX_REFERENCE) -> dict:
+                     g_max: int = G_MAX_REFERENCE,
+                     chain_name: str = "bitcoin") -> dict:
     """Read the freshness commitment from the chain at height h_F.
 
     Returns the record the issuer publishes with the bundle:
@@ -458,6 +459,11 @@ def freshness_record(chain: list[dict], height: int,
     h_F — the conservative lower bound), the raw block time (for
     display only; never used as F), the chain name, and the
     published maximum anchor gap G_max, fixed before issuance.
+
+    `chain_name` names the chain the record was read from ("bitcoin"
+    by default; "signet" for the Signet lab chain — the freshness
+    and anchor records must name the same chain or verification
+    rejects the bundle).
     """
     header = header_at(chain, height)
     if header is None:
@@ -467,7 +473,7 @@ def freshness_record(chain: list[dict], height: int,
         "height": height,
         "time": median_time_past(chain, height),
         "block_time": header["time"],
-        "chain": "bitcoin",
+        "chain": chain_name,
         "g_max": g_max,
     }
 
