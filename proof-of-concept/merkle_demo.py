@@ -528,6 +528,64 @@ def skew_chain_minimum_legal(chain: list[dict], from_height: int,
                       previous_median_time_past(chain, height) + 1)
 
 
+def minimum_legal_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
+                                claimed_send_time: int,
+                                chain_name: str = "bitcoin") -> list[dict]:
+    """Measure where a minimum-legal skew must start to false-reject.
+
+    For every skew start height from ``h_f + 1`` through ``h_a + K_A``
+    (the last header the delayed ``A`` reads), copy the chain, restamp
+    from that height through ``h_a + K_A`` at the lowest stamp
+    consensus accepts, and verify the same honest issuance claim
+    ``S`` against the counterfactual chain. Returns one dict per
+    start: {start_height, offset_from_anchor, ok, a_minus_s,
+    basic_ok, chain_valid}. ``basic_ok`` is the basic-form test
+    (``S`` <= the anchor block's raw stamp): when the skew starts
+    after the anchor block, the anchor stamp is honest, so the basic
+    timestamp can survive while the issuance form false-rejects.
+
+    The input chain is not mutated. The counterfactual is a
+    timestamp sequence only: restamping real headers would change
+    their hashes and proof-of-work, so this measures what the BIP 113
+    time rule alone permits, not a chain that could have existed
+    with the same blocks. The freshness block is never restamped
+    (starts are after ``h_f``), so ``B_F`` stays the real hash.
+
+    Round 11 (2026-12-11) ran this on the frozen real mainnet and
+    Signet windows and found the round-10 threshold ("starting at
+    the anchor verifies, one block earlier rejects") is not a
+    protocol invariant: it holds only for particular placements of
+    ``S`` relative to the freshness block's raw stamp. The later
+    ``S`` sits after that stamp, the later a skew can start — even
+    after the anchor block — and still push the delayed ``A`` below
+    ``S``, because ``A`` reads stamps through ``h_a + K_A``.
+    """
+    if h_a <= h_f:
+        raise ValueError("anchor height must follow freshness height")
+    freshness = freshness_record(chain, h_f, chain_name=chain_name)
+    outcomes = []
+    for start in range(h_f + 1, h_a + K_A_REFERENCE + 1):
+        counterfactual = [dict(header) for header in chain]
+        skew_chain_minimum_legal(counterfactual, start,
+                                 h_a + K_A_REFERENCE)
+        anchor = anchor_root(
+            bytes(32),
+            block_time=header_at(counterfactual, h_a)["time"],
+            block_height=h_a, chain=chain_name)
+        result = verify_issuance_window(claimed_send_time, freshness,
+                                        anchor, counterfactual)
+        outcomes.append({
+            "start_height": start,
+            "offset_from_anchor": start - h_a,
+            "ok": result["ok"],
+            "a_minus_s": anchor_time(counterfactual, h_a)
+                         - claimed_send_time,
+            "basic_ok": verify_time_claim(claimed_send_time, anchor),
+            "chain_valid": chain_time_valid(counterfactual),
+        })
+    return outcomes
+
+
 def freshness_record(chain: list[dict], height: int,
                      g_max: int = G_MAX_REFERENCE,
                      chain_name: str = "bitcoin") -> dict:

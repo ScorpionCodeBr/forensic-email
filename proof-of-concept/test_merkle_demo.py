@@ -728,3 +728,129 @@ def test_skew_threshold_starting_at_the_anchor_still_verifies():
     res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
     assert res["ok"]
     assert res["window"][1] - s == 6
+
+
+# ---------------------------------------------------------------------------
+# Round 11 — the minimum-legal freeze and its false-rejection threshold,
+# measured on the frozen REAL header windows (mainnet + Signet), closing
+# the open item round 10 left ("the same experiment has not been run
+# against the frozen real header windows"). Headline: the round-10
+# threshold is geometry, not invariant — where S sits relative to the
+# freshness block's raw stamp decides how late a skew can start and
+# still false-reject, including after the anchor block.
+# ---------------------------------------------------------------------------
+
+def _first_verifying_offset(outcomes):
+    return next((o["offset_from_anchor"] for o in outcomes if o["ok"]), None)
+
+
+def test_minimum_legal_freeze_on_real_header_windows():
+    # 29 consecutive minimum-legal stamps on each real window: the
+    # median advances 9 s on both chains while the honest median
+    # advances 12,388 s (mainnet) / 20,931 s (Signet). The
+    # counterfactual timestamp sequences stay BIP 113-valid. (This is
+    # a timestamp counterfactual: restamping real headers would
+    # change their hashes/PoW; only the time rule is being measured.)
+    from merkle_demo import (chain_time_valid, header_at,
+                             median_time_past, skew_chain_minimum_legal)
+    cases = [
+        ("real-headers-2026-12-10.json", 979546, 979574, 12388, 12379),
+        ("signet-headers-2026-12-11.json", 334620, 334648, 20931, 20922),
+    ]
+    for filename, start, end, honest_advance, behind in cases:
+        chain = _vector_chain(filename)
+        mtp_before = median_time_past(chain, start - 1)
+        honest_mtp_end = median_time_past(chain, end)
+        skew_chain_minimum_legal(chain, start, end)
+        assert chain_time_valid(chain), filename
+        frozen = median_time_past(chain, end)
+        assert frozen - mtp_before == 9, filename
+        assert honest_mtp_end - mtp_before == honest_advance, filename
+        assert honest_mtp_end - frozen == behind, filename
+        assert header_at(chain, end)["time"] - mtp_before == 10, filename
+
+
+def test_skew_threshold_on_pinned_real_geometries():
+    # The pinned honest issuances of rounds 8/9 (gap 6, S = F + 3600):
+    # mainnet reproduces the simulated threshold (start at h_A - 1
+    # rejects by 197 s; at h_A verifies by 315 s), but Signet does
+    # not — a skew starting at h_A, h_A + 1 or h_A + 2 still
+    # false-rejects, and only h_A + 3 verifies. When the skew starts
+    # after the anchor block the anchor stamp is honest, so the
+    # basic timestamp survives while the issuance form rejects.
+    from merkle_demo import (median_time_past,
+                             minimum_legal_skew_outcomes)
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin", 979550, 0, -197, 315),
+        ("signet-headers-2026-12-11.json", "signet", 334624, 3, -1229, -759),
+    ]
+    for filename, chain_name, h_f, first_ok, margin_m1, margin_0 in cases:
+        chain = _vector_chain(filename)
+        s = median_time_past(chain, h_f) + 3600
+        outcomes = minimum_legal_skew_outcomes(
+            chain, h_f, h_f + 6, s, chain_name=chain_name)
+        assert all(o["chain_valid"] for o in outcomes), filename
+        assert _first_verifying_offset(outcomes) == first_ok, filename
+        by_offset = {o["offset_from_anchor"]: o for o in outcomes}
+        assert by_offset[-1]["a_minus_s"] == margin_m1, filename
+        assert by_offset[0]["a_minus_s"] == margin_0, filename
+    # Signet, skew starting two blocks AFTER the anchor: issuance
+    # false-rejected (A - S = -148 s), basic timestamp intact.
+    chain = _vector_chain("signet-headers-2026-12-11.json")
+    s = median_time_past(chain, 334624) + 3600
+    outcomes = minimum_legal_skew_outcomes(
+        chain, 334624, 334630, s, chain_name="signet")
+    by_offset = {o["offset_from_anchor"]: o for o in outcomes}
+    assert not by_offset[2]["ok"] and by_offset[2]["a_minus_s"] == -148
+    assert by_offset[2]["basic_ok"]
+    assert by_offset[3]["ok"] and by_offset[3]["a_minus_s"] == 1651
+
+
+def test_skew_threshold_sweep_depends_on_where_s_sits():
+    # Every gap-6 issuance position in both real windows (18 each).
+    # With S at the freshness block's raw stamp — the simulated
+    # chain's convention — the first verifying skew start is the
+    # anchor block itself in 33 of 36 positions (range h_A - 1 ..
+    # h_A + 1): the round-10 threshold, approximately. With S ten
+    # minutes after that stamp, the threshold moves later in every
+    # position (range h_A + 1 .. h_A + 5): a skew that starts after
+    # the anchor block can still false-reject, because the delayed
+    # A reads stamps through h_A + K_A. The threshold is a property
+    # of where S sits, not of the protocol alone.
+    from collections import Counter
+
+    from merkle_demo import header_at, minimum_legal_skew_outcomes
+    windows = [
+        ("real-headers-2026-12-10.json", "bitcoin", 979545),
+        ("signet-headers-2026-12-11.json", "signet", 334619),
+    ]
+    for s_offset, expected in [
+        (0, {"mainnet": Counter({0: 16, 1: 1, -1: 1}),
+             "signet": Counter({0: 17, -1: 1})}),
+        (600, {"mainnet": Counter({1: 5, 2: 5, 3: 6, 4: 1, 5: 1}),
+               "signet": Counter({1: 6, 2: 7, 3: 4, 4: 1})}),
+    ]:
+        for (filename, chain_name, first_h_f), label in zip(
+                windows, ("mainnet", "signet")):
+            chain = _vector_chain(filename)
+            firsts = Counter()
+            for h_f in range(first_h_f, first_h_f + 18):
+                s = header_at(chain, h_f)["time"] + s_offset
+                outcomes = minimum_legal_skew_outcomes(
+                    chain, h_f, h_f + 6, s, chain_name=chain_name)
+                assert all(o["chain_valid"] for o in outcomes)
+                firsts[_first_verifying_offset(outcomes)] += 1
+            assert firsts == expected[label], (s_offset, label, firsts)
+
+
+def test_skew_outcomes_helper_does_not_mutate_the_chain():
+    # The counterfactual measurement must leave the frozen real
+    # headers untouched — times and hashes alike.
+    from merkle_demo import header_at, minimum_legal_skew_outcomes
+    chain = _vector_chain("signet-headers-2026-12-11.json")
+    before = [(h["height"], h["time"], h["hash"]) for h in chain]
+    s = header_at(chain, 334624)["time"]
+    outcomes = minimum_legal_skew_outcomes(
+        chain, 334624, 334630, s, chain_name="signet")
+    assert [(h["height"], h["time"], h["hash"]) for h in chain] == before
+    assert [o["offset_from_anchor"] for o in outcomes] == list(range(-5, 7))
