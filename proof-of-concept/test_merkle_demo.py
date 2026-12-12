@@ -409,9 +409,13 @@ def test_issuance_window_rejects_forged_freshness():
     wrong_height["height"] = freshness["height"] + 1
     res2 = verify_issuance_window(s, wrong_height, anchor, chain)
     assert not res2["ok"]
-    # Without headers the verifier must say it did not check freshness.
+    # Without headers the issuance claim must not verify at all
+    # (round 18): ok=True with a "not checked" flag still reads as
+    # a pass downstream, and the forged record above is exactly
+    # what would have passed.
     res3 = verify_issuance_window(s, forged, anchor, chain=None)
-    assert res3["ok"]  # the window math itself holds...
+    assert not res3["ok"]
+    assert "headers are required" in res3["reason"]
     assert res3["freshness_checked_against_chain"] is False
 
 
@@ -569,11 +573,17 @@ def test_issuance_requires_headers_past_anchor():
     assert res["anchor_time_delayed"] is False
 
 
-def test_issuance_without_chain_uses_raw_anchor_time():
+def test_issuance_without_chain_never_verifies():
+    # Round 18: without headers B_F, F and the delayed A are all
+    # unchecked bundle assertions, so even an honest bundle does
+    # not verify as an issuance — the claimed window is reported
+    # for inspection (raw anchor time as its upper end), and only
+    # the basic timestamp may hold.
     from merkle_demo import verify_issued_message
     leaf, proof, anchor, freshness, s, chain = _honest_issuance()
     res = verify_issued_message(leaf, proof, anchor, freshness, s, None)
-    assert res["ok"], res["reason"]
+    assert not res["ok"]
+    assert "headers are required" in res["reason"]
     assert res["anchor_time_delayed"] is False
     assert res["freshness_checked_against_chain"] is False
     assert res["window"][1] == anchor["block_time"]
@@ -1515,7 +1525,11 @@ def test_cap_tracks_gap_and_needs_delayed_anchor_time():
     from merkle_demo import (anchor_root, freshness_record, header_at,
                              simulated_chain, verify_issuance_window)
     # A wider published gap gets a wider cap: gap 12 honest width
-    # 10800 s passes under W_max = 18000 s.
+    # 10800 s passes under W_max = 18000 s — when the wider G_max
+    # is the chain's published value known to the verifier
+    # (published_g_max), not merely asserted in the bundle
+    # (round 18; the bundle-only version is rejected in
+    # test_bundle_cannot_widen_g_max).
     chain = simulated_chain(900_000, 1_700_000_000, 90)
     h_f = 900_040
     s = header_at(chain, h_f)["time"] + 600
@@ -1524,7 +1538,7 @@ def test_cap_tracks_gap_and_needs_delayed_anchor_time():
         anchor_root(bytes(32),
                     block_time=header_at(chain, h_f + 12)["time"],
                     block_height=h_f + 12),
-        chain)
+        chain, published_g_max=12)
     assert wide_gap["ok"] and wide_gap["window_width"] == 10800
     assert wide_gap["window_width_cap"] == 18000
     # The priced tail: an honest but slow chain (1300 s intervals)
@@ -1540,12 +1554,111 @@ def test_cap_tracks_gap_and_needs_delayed_anchor_time():
                     block_height=h_f + 6),
         slow)
     assert not slow_res["ok"] and slow_res["window_width"] == 15600
-    # Without headers A is the raw miner-chosen stamp, so the cap
-    # is reported unchecked rather than enforced against it.
+    # Without headers the issuance claim does not verify at all
+    # (round 18), so the cap is reported unchecked alongside the
+    # rejection, not enforced against the raw anchor stamp.
     no_headers = verify_issuance_window(
         s, freshness_record(chain, h_f),
         anchor_root(bytes(32),
                     block_time=header_at(chain, h_f + 6)["time"],
                     block_height=h_f + 6))
-    assert no_headers["ok"]
+    assert not no_headers["ok"]
+    assert "headers are required" in no_headers["reason"]
     assert not no_headers["window_width_cap_checked"]
+
+
+# ---------------------------------------------------------------------------
+# Round 18 (2026-12-12): bundle-trusted fields. The verifier checked
+# B_F against the headers but trusted three other bundle assertions:
+# freshness["time"] (F itself), freshness["g_max"], and — without
+# headers — everything, returning ok=True with "not checked" flags.
+# Each hole backdated a claim with no miner skew at all; the g_max
+# hole was unbounded (commit today to an old block hash, inflate
+# g_max to match, and W_max grows with the gap so the cap never
+# binds). These tests pin the fixes.
+# ---------------------------------------------------------------------------
+
+def test_bundle_freshness_time_lie_rejected():
+    from merkle_demo import (anchor_root, freshness_record, header_at,
+                             simulated_chain, verify_issuance_window)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f, h_a = 900_040, 900_046
+    s = header_at(chain, h_f)["time"] + 600
+    anchor = anchor_root(bytes(32),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    honest = freshness_record(chain, h_f)
+    assert verify_issuance_window(s, honest, anchor, chain)["ok"]
+    # Real hash, real height, F stated 7200 s early: before round 18
+    # this verified with width exactly at the 14400 s cap — two
+    # hours of backdating bought by editing one bundle field.
+    lie = dict(honest)
+    lie["time"] = honest["time"] - 7200
+    res = verify_issuance_window(lie["time"], lie, anchor, chain)
+    assert not res["ok"]
+    assert "does not match the median-time-past" in res["reason"]
+    # Even a 1-second lie is rejected, in either direction: F is
+    # recomputed from headers, not negotiated with the bundle.
+    for delta in (-1, 1):
+        off = dict(honest)
+        off["time"] = honest["time"] + delta
+        assert not verify_issuance_window(s, off, anchor, chain)["ok"]
+    # The display-only raw block time is checked the same way.
+    lie2 = dict(honest)
+    lie2["block_time"] = honest["block_time"] - 7200
+    res2 = verify_issuance_window(s, lie2, anchor, chain)
+    assert not res2["ok"]
+    assert "block time" in res2["reason"]
+
+
+def test_bundle_cannot_widen_g_max():
+    from merkle_demo import (anchor_root, freshness_record, header_at,
+                             simulated_chain, verify_issuance_window)
+    chain = simulated_chain(900_000, 1_700_000_000, 200)
+    h_a = 900_046
+    anchor = anchor_root(bytes(32),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    # Commit today to a block 26 back and inflate the bundle's
+    # g_max to cover the gap: before round 18 this verified, and
+    # the same trick with a years-old block hash backdated without
+    # limit (W_max scales with the gap, so the cap never binds).
+    old = freshness_record(chain, 900_020, g_max=10 ** 9)
+    res = verify_issuance_window(old["time"] + 600, old, anchor, chain)
+    assert not res["ok"]
+    assert "G_max" in res["reason"]
+    assert res["gap_blocks"] == 26
+    # A bundle may publish a stricter G_max than the chain's: gap 6
+    # against a bundle g_max of 3 is rejected.
+    strict = freshness_record(chain, 900_040, g_max=3)
+    s = header_at(chain, 900_040)["time"] + 600
+    assert not verify_issuance_window(s, strict, anchor, chain)["ok"]
+    # A wider gap verifies only when the wider G_max is the chain's
+    # published value supplied to the verifier independently.
+    wide = freshness_record(chain, 900_034, g_max=12)
+    s_wide = header_at(chain, 900_034)["time"] + 600
+    assert not verify_issuance_window(s_wide, wide, anchor, chain)["ok"]
+    assert verify_issuance_window(
+        s_wide, wide, anchor, chain, published_g_max=12)["ok"]
+
+
+def test_forged_freshness_without_headers_never_verifies():
+    from merkle_demo import (anchor_root, header_at, simulated_chain,
+                             verify_issuance_window)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f, h_a = 900_040, 900_046
+    s = header_at(chain, h_f)["time"] + 600
+    anchor = anchor_root(bytes(32),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    # Entirely invented freshness record, plausible window math:
+    # before round 18 this returned ok=True (flags said unchecked,
+    # but ok is what a binary downstream reads).
+    forged = {"block_hash": "00" * 32, "height": h_f, "time": s - 3600,
+              "block_time": s, "chain": "bitcoin", "g_max": 6}
+    res = verify_issuance_window(s, forged, anchor, chain=None)
+    assert not res["ok"]
+    assert "headers are required" in res["reason"]
+    assert res["window"] == (s - 3600, anchor["block_time"])
+    assert res["freshness_checked_against_chain"] is False
+    assert res["window_width_cap_checked"] is False

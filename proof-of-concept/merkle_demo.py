@@ -1146,57 +1146,84 @@ def freshness_record(chain: list[dict], height: int,
 
 def verify_issuance_window(claimed_send_time: int, freshness: dict,
                            anchor: dict, chain: list[dict] | None = None,
-                           k_a: int = K_A_REFERENCE) -> dict:
+                           k_a: int = K_A_REFERENCE,
+                           published_g_max: int = G_MAX_REFERENCE) -> dict:
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
     "freshness_checked_against_chain", "anchor_time_delayed",
     "window_width", "window_width_cap",
     "window_width_cap_checked"}. Checks, in order:
-      1. B_F is a real block hash at height h_F on the chain (only
-         when headers are supplied; without them the verifier says
-         so instead of pretending to have checked).
+      1. Headers are supplied and B_F is a real block hash at height
+         h_F on the chain, and the bundle's freshness time equals
+         the median-time-past at h_F recomputed from those headers
+         (round 18: the bundle's "time" field is never trusted —
+         lying about it backdated a claim by up to the width cap
+         with no miner skew at all). Without headers the issuance
+         claim does NOT verify: a freshness record the verifier
+         cannot check against the chain is exactly the intermediary
+         §8.4 rejects, and ok=True with a "not checked" flag still
+         reads as a pass to any binary downstream. The claimed
+         window is still reported, unchecked.
       2. Freshness and anchor are on the same chain, and the anchor
          is on an external public chain.
-      3. 0 <= h_A - h_F <= G_max, with G_max taken from the bundle
-         as published before issuance — nobody may widen it after.
-      4. F <= S <= A, where F is the freshness time (MTP at h_F)
-         and A is the confirmation-delayed anchor time (MTP at
-         h_A + k_a, reference K_A = 6) when headers are supplied —
+      3. 0 <= h_A - h_F <= G_max, where the enforced G_max is the
+         smaller of the bundle's value and `published_g_max`, the
+         per-chain value the verifier knows independently of the
+         bundle (reference 6). Round 18: trusting the bundle's
+         G_max alone let an issuer commit today to an old block
+         hash and inflate G_max to match — unbounded backdating,
+         and the width cap could not catch it because W_max grows
+         with the gap. A bundle may publish a stricter G_max than
+         the chain's; it may not widen it.
+      4. F <= S <= A, where F is the freshness time (MTP at h_F,
+         recomputed per check 1) and A is the confirmation-delayed
+         anchor time (MTP at h_A + k_a, reference K_A = 6) —
          never the anchor block's raw, miner-chosen timestamp (see
-         anchor_time). Without headers the verifier falls back to
-         the raw anchor block time and reports
-         anchor_time_delayed=False instead of pretending the
-         delayed check ran. If the supplied headers do not reach
+         anchor_time). If the supplied headers do not reach
          h_A + k_a, verification fails with a reason saying the
          verifier must wait for k_a confirmations past the anchor;
          the basic timestamp (S <= A_raw) may still hold.
       5. A - F <= W_max = 10800 + 600 * gap seconds, the published
          maximum window width adopted 2026-12-12 (round 17). This
          is what rejects the combined skew's widened window, which
-         G_max (blocks, not seconds) cannot. The cap is checked
-         only against the confirmation-delayed A: without headers
-         A is the anchor's raw, miner-chosen stamp, and the result
-         reports window_width_cap_checked=False instead of
-         pretending the cap ran.
+         G_max (blocks, not seconds) cannot.
     A bundle that fails here may still verify as a basic timestamp
     (S <= A); the issuance-window claim is what is rejected.
     """
     if k_a < 0:
         raise ValueError("confirmation delay K_A must be >= 0")
+    if published_g_max < 0:
+        raise ValueError("published G_max must be >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
     h_f = freshness["height"]
-    g_max = freshness.get("g_max", G_MAX_REFERENCE)
+    # The bundle may publish a stricter G_max, never a wider one
+    # than the chain's published value the verifier already knows.
+    g_max = min(freshness.get("g_max", G_MAX_REFERENCE), published_g_max)
 
     if chain is not None:
         header = header_at(chain, h_f)
         if header is None or header["hash"].hex() != freshness["block_hash"]:
             result["reason"] = ("freshness block hash is not a real block hash "
                                 f"at height {h_f} on the supplied chain")
+            return result
+        # F comes from the headers, never from the bundle: a bundle
+        # that states a different freshness time (or raw block time)
+        # than the chain shows is rejected, not silently corrected,
+        # so the discrepancy is visible to whoever reads the result.
+        if freshness.get("time") != median_time_past(chain, h_f):
+            result["reason"] = ("freshness time in the bundle does not match "
+                                "the median-time-past at h_F recomputed "
+                                "from the supplied headers")
+            return result
+        if freshness.get("block_time", header["time"]) != header["time"]:
+            result["reason"] = ("freshness block time in the bundle does not "
+                                "match the header at h_F on the supplied "
+                                "chain")
             return result
         result["freshness_checked_against_chain"] = True
 
@@ -1214,8 +1241,10 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
         result["reason"] = "anchor block precedes the freshness block"
         return result
     if gap > g_max:
-        result["reason"] = (f"anchor gap {gap} blocks exceeds the published "
-                            f"G_max of {g_max} blocks")
+        result["reason"] = (f"anchor gap {gap} blocks exceeds the enforced "
+                            f"G_max of {g_max} blocks (the smaller of the "
+                            "bundle's value and the chain's published "
+                            f"G_max of {published_g_max})")
         return result
 
     f_time = freshness["time"]
@@ -1241,15 +1270,25 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if claimed_send_time > a_time:
         result["reason"] = "claimed send time is after the anchor time A"
         return result
-    if result["anchor_time_delayed"]:
-        result["window_width_cap_checked"] = True
-        if result["window_width"] > result["window_width_cap"]:
-            result["reason"] = (
-                f"issuance window width {result['window_width']} s "
-                f"exceeds the published maximum W_max of "
-                f"{result['window_width_cap']} s for a gap of "
-                f"{gap} blocks")
-            return result
+    if not result["anchor_time_delayed"]:
+        # No headers: B_F, F and the delayed A are all unchecked, so
+        # the issuance claim cannot verify — only the basic
+        # timestamp (S <= A_raw) may hold. The claimed window above
+        # is reported for inspection, not endorsed.
+        result["reason"] = ("chain headers are required to verify an "
+                            "issuance claim; without them the freshness "
+                            "record and anchor time are unchecked bundle "
+                            "assertions (the basic timestamp S <= A may "
+                            "still hold)")
+        return result
+    result["window_width_cap_checked"] = True
+    if result["window_width"] > result["window_width_cap"]:
+        result["reason"] = (
+            f"issuance window width {result['window_width']} s "
+            f"exceeds the published maximum W_max of "
+            f"{result['window_width_cap']} s for a gap of "
+            f"{gap} blocks")
+        return result
     result["ok"] = True
     result["reason"] = "issuance verified inside [F, A]"
     return result
@@ -1258,7 +1297,8 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
 def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           freshness: dict, claimed_send_time: int,
                           chain: list[dict] | None = None,
-                          k_a: int = K_A_REFERENCE) -> dict:
+                          k_a: int = K_A_REFERENCE,
+                          published_g_max: int = G_MAX_REFERENCE) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
@@ -1274,7 +1314,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                 "window_width": None, "window_width_cap": None,
                 "window_width_cap_checked": False}
     return verify_issuance_window(claimed_send_time, freshness, anchor,
-                                  chain, k_a=k_a)
+                                  chain, k_a=k_a,
+                                  published_g_max=published_g_max)
 
 
 # ---------------------------------------------------------------------------
