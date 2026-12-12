@@ -854,3 +854,322 @@ def test_skew_outcomes_helper_does_not_mutate_the_chain():
         chain, 334624, 334630, s, chain_name="signet")
     assert [(h["height"], h["time"], h["hash"]) for h in chain] == before
     assert [o["offset_from_anchor"] for o in outcomes] == list(range(-5, 7))
+
+
+# ---------------------------------------------------------------------------
+# Round 12 — does K_A trade against the sustained-skew residual? The
+# open item round 11 left. Smaller K_A reads fewer post-anchor stamps
+# into A but A itself sits earlier; larger K_A widens the window.
+# Measured on both frozen real windows, 14 gap-6 positions each (the
+# positions where every K_A in 0..10 is checkable), S ten minutes
+# after the freshness block's raw stamp. Headline: K_A = 6 sits at
+# the knee — below it honest issuances false-reject even with no
+# attack and a single low anchor stamp still moves A; above it the
+# skew threshold stops moving and only the window widens.
+# ---------------------------------------------------------------------------
+
+_K_A_SWEEP_CACHE = {}
+
+
+def _k_a_sweep(filename, chain_name):
+    """confirmation_delay_tradeoff rows grouped by k_a, cached."""
+    if filename not in _K_A_SWEEP_CACHE:
+        from merkle_demo import confirmation_delay_tradeoff, header_at
+        chain = _vector_chain(filename)
+        first, end = chain[0]["height"], chain[-1]["height"]
+        by_k = {}
+        for h_f in range(first + 10, end - 15):
+            s = header_at(chain, h_f)["time"] + 600
+            for row in confirmation_delay_tradeoff(
+                    chain, h_f, h_f + 6, s, chain_name=chain_name):
+                by_k.setdefault(row["k_a"], []).append(row)
+        assert all(len(rows) == 14 for rows in by_k.values())
+        _K_A_SWEEP_CACHE[filename] = by_k
+    return _K_A_SWEEP_CACHE[filename]
+
+
+def test_smaller_k_a_false_rejects_honest_issuances_without_any_attack():
+    # A smaller K_A narrows the window, but A then sits so early
+    # that an honest S (ten minutes after the freshness stamp)
+    # falls after it: honest rejections with no skew at all, on
+    # both chains, until K_A reaches 4 (mainnet) / 3 (Signet) in
+    # this sample. The narrower window is bought with false
+    # rejections of exactly the honest issuer §8 protects.
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin",
+         {0: 10, 1: 6, 2: 2, 3: 1, 4: 0, 6: 0, 10: 0}),
+        ("signet-headers-2026-12-11.json", "signet",
+         {0: 10, 1: 5, 2: 1, 3: 0, 6: 0, 10: 0}),
+    ]
+    for filename, chain_name, expected in cases:
+        by_k = _k_a_sweep(filename, chain_name)
+        for k_a, rejects in expected.items():
+            got = sum(not r["honest_ok"] for r in by_k[k_a])
+            assert got == rejects, (filename, k_a, got)
+
+
+def test_single_low_anchor_stamp_only_neutralised_near_reference_k_a():
+    # One minimum-legal stamp on the anchor block alone moves A by
+    # up to ~1800 s while K_A <= 5, and still false-rejects at
+    # K_A = 4 (mainnet) / 3 (Signet). At the reference K_A = 6 the
+    # drop is at most 71 s (mainnet) / 0 s (Signet) in this sample,
+    # and 0 s on both from K_A = 7 — the protection round 7
+    # designed the delay for only fully arrives near K_A = 6.
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin",
+         {4: (1, 1148), 5: (0, 1148), 6: (0, 71), 7: (0, 0)}),
+        ("signet-headers-2026-12-11.json", "signet",
+         {3: (1, 1800), 5: (0, 1800), 6: (0, 0), 7: (0, 0)}),
+    ]
+    for filename, chain_name, expected in cases:
+        by_k = _k_a_sweep(filename, chain_name)
+        for k_a, (rejects, max_drop) in expected.items():
+            rows = by_k[k_a]
+            got_rejects = sum(
+                r["single_low_anchor_a_minus_s"] < 0 for r in rows)
+            got_drop = max(r["single_low_anchor_drop"] for r in rows)
+            assert (got_rejects, got_drop) == (rejects, max_drop), (
+                filename, k_a, got_rejects, got_drop)
+
+
+def test_sustained_skew_threshold_saturates_above_k_a_5():
+    # The round-11 residual does not keep worsening with K_A: the
+    # first-verifying-offset distribution is identical from
+    # K_A = 5 (mainnet) / 4 (Signet) through K_A = 10. Once the
+    # skew covers the median, the frozen stamp value at its start
+    # decides — reading more skewed stamps into a wider A-window
+    # changes nothing. Larger K_A therefore buys no threshold
+    # protection; it only widens the window (mean width grows
+    # every step) and delays verification.
+    from collections import Counter
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin", 5,
+         Counter({1: 4, 2: 4, 3: 4, 4: 1, 5: 1}), 5361, 5716, 6936),
+        ("signet-headers-2026-12-11.json", "signet", 4,
+         Counter({1: 4, 2: 5, 3: 4, 4: 1}), 6621, 8058, 10999),
+    ]
+    for filename, chain_name, saturates, dist, w_sat, w6, w10 in cases:
+        by_k = _k_a_sweep(filename, chain_name)
+        for k_a in range(saturates, 11):
+            got = Counter(r["first_verifying_offset"]
+                          for r in by_k[k_a])
+            assert got == dist, (filename, k_a, got)
+        mean_width = lambda k: round(
+            sum(r["window_width"] for r in by_k[k]) / 14)
+        assert mean_width(saturates) == w_sat, filename
+        assert mean_width(6) == w6, filename
+        assert mean_width(10) == w10, filename
+        widths = [mean_width(k) for k in range(11)]
+        assert widths == sorted(widths), (filename, widths)
+
+
+def test_k_a_parameter_defaults_to_reference_and_rejects_negative():
+    # Backward compatibility: omitting k_a is exactly the reference
+    # K_A = 6 behaviour; an explicit k_a moves A; a negative delay
+    # is an error, never a silently earlier A.
+    from merkle_demo import (anchor_time, verify_issuance_window)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    h_a = anchor["block_height"]
+    default = verify_issuance_window(s, freshness, anchor, chain)
+    explicit = verify_issuance_window(s, freshness, anchor, chain, k_a=6)
+    assert default == explicit and default["ok"]
+    smaller = verify_issuance_window(s, freshness, anchor, chain, k_a=0)
+    assert smaller["window"][1] < default["window"][1]
+    assert smaller["window"][1] == anchor_time(chain, h_a, 0)
+    for bad in (lambda: anchor_time(chain, h_a, -1),
+                lambda: verify_issuance_window(
+                    s, freshness, anchor, chain, k_a=-1)):
+        try:
+            bad()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("negative K_A must raise")
+
+
+# ---------------------------------------------------------------------------
+# Round 13 — the maximum-future (high-stamp) skew, mirror of rounds
+# 10-12. A stamp may run at most 7200 s ahead of the receiving
+# node's system clock (MAX_FUTURE_BLOCK_TIME); that bound is not
+# checkable from headers alone, so the model adds the offset to
+# each block's original stamp as a proxy for real time. Headline:
+# thresholds are sharp at 6-of-11 — starting at/before h_F - 5
+# translates [F, A] by 7200 s and false-rejects the honest claim;
+# starting h_F - 4 .. h_A + 1 widens the window by 7200 s
+# (future-dating); starting at h_A + 2 or later moves A by at most
+# 71 s in the sample. No start lowers F or A: no backdating.
+# ---------------------------------------------------------------------------
+
+def test_maximum_future_skew_thresholds_in_simulated_geometry():
+    from merkle_demo import header_at, maximum_future_skew_outcomes
+    chain = _chain(count=40)
+    h_f = 900_020
+    s = header_at(chain, h_f)["time"] + 600
+    outcomes = maximum_future_skew_outcomes(chain, h_f, h_f + 6, s)
+    by_offset = {o["offset_from_freshness"]: o for o in outcomes}
+    assert [o["offset_from_freshness"] for o in outcomes] == list(range(-5, 13))
+    assert all(o["bip113_valid_through_window"] for o in outcomes)
+    # Start h_F - 5: 6 high stamps in the freshness window, the
+    # whole [F, A] translates by 7200 s, width unchanged, the
+    # honest claim falls before F; the translated claim verifies.
+    early = by_offset[-5]
+    assert (early["f_shift"], early["a_shift"]) == (7200, 7200)
+    assert early["window_width"] == 7200
+    assert not early["ok"] and early["translated_claim_ok"]
+    # Starts h_F - 4 .. h_A + 1 (offset 7): F untouched, A moves
+    # the full offset, window doubles to 14400 s, a claim 10800 s
+    # after the real issuance sits at A and verifies.
+    for offset in range(-4, 8):
+        o = by_offset[offset]
+        assert (o["f_shift"], o["a_shift"]) == (0, 7200), offset
+        assert o["window_width"] == 14400 and o["a_minus_s"] == 10800
+        assert o["ok"] and o["translated_claim_ok"]
+    # Start h_A + 2 (offset 8) or later: at most 5 high stamps in
+    # the A-window, the median stays honest, nothing moves.
+    for offset in range(8, 13):
+        o = by_offset[offset]
+        assert (o["f_shift"], o["a_shift"]) == (0, 0), offset
+        assert o["ok"] and not o["translated_claim_ok"]
+
+
+def test_maximum_future_skew_on_real_header_windows():
+    # Same sweep on both frozen real windows, 14 gap-6 positions
+    # each, S ten minutes after the freshness stamp (original
+    # stamp as real-time proxy). Shifts are exactly the offset
+    # wherever 6+ high stamps cover a median, with two irregular-
+    # ordering exceptions pinned below.
+    from merkle_demo import header_at, maximum_future_skew_outcomes
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin", 7129, 71,
+         (3106, 7348), (10306, 14548), (7928, 12307)),
+        ("signet-headers-2026-12-11.json", "signet", 7200, 0,
+         (7063, 9660), (14263, 16860), (9592, 11915)),
+    ]
+    for (filename, chain_name, min_a_at_7, max_a_at_8, honest_w,
+            wide_w, a_minus_s) in cases:
+        chain = _vector_chain(filename)
+        first, end = chain[0]["height"], chain[-1]["height"]
+        by_offset = {}
+        for h_f in range(first + 10, end - 15):
+            s = header_at(chain, h_f)["time"] + 600
+            for o in maximum_future_skew_outcomes(
+                    chain, h_f, h_f + 6, s, chain_name=chain_name):
+                by_offset.setdefault(o["offset_from_freshness"],
+                                     []).append(o)
+        assert all(len(rows) == 14 for rows in by_offset.values())
+        assert all(o["bip113_valid_through_window"]
+                   for rows in by_offset.values() for o in rows)
+        # No start ever lowers F or A: the high skew cannot backdate.
+        assert all(o["f_shift"] >= 0 and o["a_shift"] >= 0
+                   for rows in by_offset.values() for o in rows)
+        early = by_offset[-5]
+        assert all(o["f_shift"] == 7200 and o["a_shift"] == 7200
+                   and not o["ok"] and o["translated_claim_ok"]
+                   for o in early)
+        assert (min(o["window_width"] for o in early),
+                max(o["window_width"] for o in early)) == honest_w
+        for offset in range(-4, 7):
+            rows = by_offset[offset]
+            assert all(o["f_shift"] == 0 and o["a_shift"] == 7200
+                       and o["ok"] for o in rows), (filename, offset)
+            assert (min(o["window_width"] for o in rows),
+                    max(o["window_width"] for o in rows)) == wide_w
+            assert (min(o["a_minus_s"] for o in rows),
+                    max(o["a_minus_s"] for o in rows)) == a_minus_s
+        # Start h_A + 1: still 6 high stamps in the A-window; on
+        # mainnet irregular ordering makes one position's shift
+        # 7129 s instead of the full offset.
+        at_7 = by_offset[7]
+        assert min(o["a_shift"] for o in at_7) == min_a_at_7
+        assert max(o["a_shift"] for o in at_7) == 7200
+        # Start h_A + 2: only 5 high stamps; A moves by at most
+        # 71 s (mainnet) / 0 s (Signet), translated claim fails.
+        at_8 = by_offset[8]
+        assert max(o["a_shift"] for o in at_8) == max_a_at_8
+        assert all(o["ok"] and not o["translated_claim_ok"]
+                   for o in at_8)
+
+
+def test_single_high_stamp_moves_median_by_at_most_one_interval():
+    # Mirror of the single-low-stamp result: one maximum-future
+    # stamp on the freshness block or on h_A + K_A moves neither
+    # endpoint; on the anchor block it moves A by 34-843 s
+    # (mainnet) / 4-1800 s (Signet) — one block interval, never
+    # the 7200 s offset. F never moves.
+    from merkle_demo import (anchor_time, header_at,
+                             median_time_past, restamp_block)
+    cases = [
+        ("real-headers-2026-12-10.json", (34, 843)),
+        ("signet-headers-2026-12-11.json", (4, 1800)),
+    ]
+    for filename, anchor_range in cases:
+        chain = _vector_chain(filename)
+        first, end = chain[0]["height"], chain[-1]["height"]
+        for rel, expected in ((0, (0, 0)), (6, anchor_range),
+                              (12, (0, 0))):
+            f_shifts, a_shifts = [], []
+            for h_f in range(first + 10, end - 15):
+                h_a = h_f + 6
+                counterfactual = [dict(h) for h in chain]
+                restamp_block(counterfactual, h_f + rel,
+                              header_at(chain, h_f + rel)["time"] + 7200)
+                f_shifts.append(median_time_past(counterfactual, h_f)
+                                - median_time_past(chain, h_f))
+                a_shifts.append(anchor_time(counterfactual, h_a)
+                                - anchor_time(chain, h_a))
+            assert (min(f_shifts), max(f_shifts)) == (0, 0), filename
+            assert (min(a_shifts), max(a_shifts)) == expected, (
+                filename, rel)
+
+
+def test_maximum_future_skew_tail_forces_stamps_until_real_time_catches_up():
+    # The high skew cannot end abruptly: after a run through
+    # h_A + K_A at +7200 s, an honest stamp (real time) would sit
+    # at/below the previous median and BIP 113 would reject it.
+    # Following miners must stamp just above the median; the
+    # forced excess decays ~599 s per block and honest stamps
+    # resume at the 8th block — bounded and self-correcting,
+    # unlike the low freeze. Regular geometry, skew from h_F + 1.
+    from merkle_demo import (block_time_valid, header_at,
+                             previous_median_time_past, restamp_block,
+                             simulated_chain, skew_chain_maximum_future)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f, h_a = 900_020, 900_026
+    counterfactual = [dict(h) for h in chain]
+    skew_chain_maximum_future(counterfactual, h_f + 1, h_a + 6)
+    # The first honest stamp after the skew would be invalid.
+    assert not block_time_valid(counterfactual, h_a + 7)
+    excess = []
+    for height in range(h_a + 7, h_a + 15):
+        real = header_at(chain, height)["time"]
+        stamp = max(real, previous_median_time_past(
+            counterfactual, height) + 1)
+        restamp_block(counterfactual, height, stamp)
+        excess.append(stamp - real)
+        assert block_time_valid(counterfactual, height)
+    assert excess == [3601, 3002, 2403, 1804, 1205, 606, 7, 0]
+
+
+def test_maximum_future_offset_is_bounded_and_input_not_mutated():
+    from merkle_demo import (header_at, maximum_future_skew_outcomes,
+                             skew_chain_maximum_future)
+    chain = _vector_chain("signet-headers-2026-12-11.json")
+    before = [(h["height"], h["time"], h["hash"]) for h in chain]
+    h_f = chain[10]["height"]
+    s = header_at(chain, h_f)["time"] + 600
+    outcomes = maximum_future_skew_outcomes(
+        chain, h_f, h_f + 6, s, chain_name="signet")
+    assert [(h["height"], h["time"], h["hash"]) for h in chain] == before
+    assert [o["offset_from_freshness"] for o in outcomes] == list(
+        range(-5, 13))
+    # An offset past the future bound, or negative, is an error —
+    # the model must not silently assume stamps nodes would reject.
+    for bad_offset in (-1, 7201):
+        try:
+            skew_chain_maximum_future(
+                [dict(h) for h in chain], h_f, h_f + 6,
+                offset=bad_offset)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("out-of-bound offset must raise")

@@ -278,8 +278,9 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
     The window is the anchor period T, plus the confirmation delay
     (about 10 minutes per confirmation), plus block-time slop (a
     Bitcoin block timestamp is miner-chosen: valid if greater than
-    the median of the previous 11 blocks and less than network time
-    + 2 hours, so up to 7,200 s of slop), plus any congestion delay
+    the median of the previous 11 blocks and at most the receiving
+    node's system time + 2 hours, so up to 7,200 s of slop), plus
+    any congestion delay
     while the anchorer waits for fees to fall. With T = 600 s and
     6 confirmations the fair-weather window is 600 + 3,600 + 7,200
     = 11,400 s (3 h 10 min) — hours, not "tens of minutes".
@@ -341,6 +342,7 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
 
 G_MAX_REFERENCE = 6  # blocks; about 1 hour on Bitcoin (reference G_max)
 K_A_REFERENCE = 6    # confirmations past the anchor block before A is read
+MAX_FUTURE_BLOCK_TIME = 7200  # seconds; Bitcoin Core's future-stamp bound
 
 
 def restamp_block(chain: list[dict], height: int, new_time: int) -> None:
@@ -390,6 +392,8 @@ def anchor_time(chain: list[dict], height: int,
     reference window does not widen: the delay compensates the MTP
     lag.
     """
+    if confirmations < 0:
+        raise ValueError("confirmation delay K_A must be >= 0")
     return median_time_past(chain, height + confirmations)
 
 
@@ -473,8 +477,10 @@ def block_time_valid(chain: list[dict], height: int) -> bool:
     a block up to ~1 hour behind real time, and a sustained run of
     minimum-legal stamps can hold the median nearly still (see
     skew_chain_minimum_legal). The upper bound (no more than 2 hours
-    ahead of network-adjusted time) is not checkable from headers
-    alone and is not covered here.
+    ahead of the receiving node's system time — network-adjusted
+    time was removed from consensus code in Bitcoin Core 27.0) is
+    not checkable from headers alone; it is modelled, under a
+    stated proxy assumption, in skew_chain_maximum_future.
     """
     header = header_at(chain, height)
     if header is None:
@@ -530,12 +536,14 @@ def skew_chain_minimum_legal(chain: list[dict], from_height: int,
 
 def minimum_legal_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
                                 claimed_send_time: int,
-                                chain_name: str = "bitcoin") -> list[dict]:
+                                chain_name: str = "bitcoin",
+                                k_a: int = K_A_REFERENCE) -> list[dict]:
     """Measure where a minimum-legal skew must start to false-reject.
 
-    For every skew start height from ``h_f + 1`` through ``h_a + K_A``
-    (the last header the delayed ``A`` reads), copy the chain, restamp
-    from that height through ``h_a + K_A`` at the lowest stamp
+    For every skew start height from ``h_f + 1`` through ``h_a + k_a``
+    (the last header the delayed ``A`` reads; ``k_a`` defaults to the
+    reference ``K_A``), copy the chain, restamp
+    from that height through ``h_a + k_a`` at the lowest stamp
     consensus accepts, and verify the same honest issuance claim
     ``S`` against the counterfactual chain. Returns one dict per
     start: {start_height, offset_from_anchor, ok, a_minus_s,
@@ -564,24 +572,220 @@ def minimum_legal_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
         raise ValueError("anchor height must follow freshness height")
     freshness = freshness_record(chain, h_f, chain_name=chain_name)
     outcomes = []
-    for start in range(h_f + 1, h_a + K_A_REFERENCE + 1):
+    for start in range(h_f + 1, h_a + k_a + 1):
         counterfactual = [dict(header) for header in chain]
-        skew_chain_minimum_legal(counterfactual, start,
-                                 h_a + K_A_REFERENCE)
+        skew_chain_minimum_legal(counterfactual, start, h_a + k_a)
         anchor = anchor_root(
             bytes(32),
             block_time=header_at(counterfactual, h_a)["time"],
             block_height=h_a, chain=chain_name)
         result = verify_issuance_window(claimed_send_time, freshness,
-                                        anchor, counterfactual)
+                                        anchor, counterfactual, k_a=k_a)
         outcomes.append({
             "start_height": start,
             "offset_from_anchor": start - h_a,
             "ok": result["ok"],
-            "a_minus_s": anchor_time(counterfactual, h_a)
+            "a_minus_s": anchor_time(counterfactual, h_a, k_a)
                          - claimed_send_time,
             "basic_ok": verify_time_claim(claimed_send_time, anchor),
             "chain_valid": chain_time_valid(counterfactual),
+        })
+    return outcomes
+
+
+def confirmation_delay_tradeoff(chain: list[dict], h_f: int, h_a: int,
+                                claimed_send_time: int,
+                                chain_name: str = "bitcoin",
+                                k_values=range(0, 11)) -> list[dict]:
+    """Measure what the confirmation delay ``K_A`` buys and costs.
+
+    For each candidate ``k_a`` (default 0..10) on the same honest
+    issuance, report: the window width ``A - F`` and margin ``A - S``
+    with no attack; what a single minimum-legal stamp on the anchor
+    block alone does to ``A`` (``single_low_anchor_drop`` and the
+    resulting margin); and the first sustained-skew start offset
+    that still verifies (``first_verifying_offset``, ``None`` when
+    no start verifies — including when the honest ``A`` already
+    falls below ``S``, which ``honest_ok`` distinguishes).
+
+    Round 12 (2026-12-11) ran this on both frozen real windows
+    (14 gap-6 positions each, ``S`` ten minutes after the freshness
+    block's raw stamp). Smaller ``K_A`` narrows the window but
+    false-rejects honest issuances even with no attack
+    (``K_A`` <= 3 on mainnet, <= 2 on Signet in that sample) and
+    leaves a single low anchor stamp able to move ``A`` by up to
+    ~1800 s; larger ``K_A`` only widens the window and delays
+    verification — the sustained-skew threshold stops moving at
+    ``K_A`` = 5 (mainnet) / 4 (Signet) and is identical through
+    ``K_A`` = 10, because once the skew covers the median the
+    frozen stamp *value* at its start decides, not how many more
+    skewed stamps the wider window reads. The reference ``K_A`` = 6
+    sits at the knee of that trade-off in the measured sample; it
+    is not changed by this measurement.
+
+    Like ``minimum_legal_skew_outcomes`` this is a timestamp
+    counterfactual (restamping real headers would change hashes
+    and proof-of-work) and the input chain is not mutated.
+    """
+    freshness = freshness_record(chain, h_f, chain_name=chain_name)
+    f_time = freshness["time"]
+    rows = []
+    for k_a in k_values:
+        if k_a < 0:
+            raise ValueError("confirmation delay K_A must be >= 0")
+        a_time = anchor_time(chain, h_a, k_a)
+        single_low = [dict(header) for header in chain]
+        restamp_block(single_low, h_a,
+                      previous_median_time_past(single_low, h_a) + 1)
+        a_single_low = anchor_time(single_low, h_a, k_a)
+        outcomes = minimum_legal_skew_outcomes(
+            chain, h_f, h_a, claimed_send_time,
+            chain_name=chain_name, k_a=k_a)
+        rows.append({
+            "k_a": k_a,
+            "window_width": a_time - f_time,
+            "a_minus_s": a_time - claimed_send_time,
+            "honest_ok": f_time <= claimed_send_time <= a_time,
+            "single_low_anchor_drop": a_time - a_single_low,
+            "single_low_anchor_a_minus_s":
+                a_single_low - claimed_send_time,
+            "first_verifying_offset": next(
+                (o["offset_from_anchor"] for o in outcomes if o["ok"]),
+                None),
+        })
+    return rows
+
+
+def skew_chain_maximum_future(chain: list[dict], from_height: int,
+                              through_height: int,
+                              offset: int = MAX_FUTURE_BLOCK_TIME) -> None:
+    """Restamp blocks at the highest stamp a node clock accepts:
+    each block's original stamp plus ``offset`` (default 7200 s).
+
+    This models the mirror image of the minimum-legal low skew
+    (research round 13, 2026-12-11). A block stamp may run ahead of
+    the receiving node's system clock by at most
+    ``MAX_FUTURE_BLOCK_TIME`` (7200 s; Bitcoin Core rejects a stamp
+    further ahead as ``time-too-new`` — since Core 27.0 the
+    comparison is against unadjusted system time, not the old
+    network-adjusted time). Unlike the BIP 113 lower bound, this
+    upper bound is NOT checkable from headers alone: a later
+    verifier sees the stamps, not the clocks that received them.
+    The model therefore takes each block's original stamp as a
+    proxy for its real production time and adds the offset; that
+    proxy is an assumption stated here, not a fact the headers
+    prove. ``offset`` above 7200 would exceed the bound under that
+    assumption and raises, as does a negative offset.
+
+    A sustained run at the maximum needs a majority of block
+    production stamping high — at least 6 of the 11 stamps in a
+    median window for that window's median to move to a high stamp
+    at all. And it cannot end abruptly: once the median sits in
+    the future, the next honest stamp (real time) is at or below
+    the previous median and BIP 113 rejects it, so following
+    blocks are forced to stamp just above the median until real
+    time catches up (measured in the round-13 tests: 7 forced
+    blocks in the regular geometry, then honest stamps resume).
+    The high skew is therefore bounded and self-correcting where
+    the low skew is unbounded while sustained.
+    """
+    if offset < 0 or offset > MAX_FUTURE_BLOCK_TIME:
+        raise ValueError(
+            f"future-stamp offset must be within 0..{MAX_FUTURE_BLOCK_TIME} s")
+    original = {h["height"]: h["time"] for h in chain}
+    for height in range(from_height, through_height + 1):
+        if height not in original:
+            raise ValueError(f"height {height} not in chain")
+        restamp_block(chain, height, original[height] + offset)
+
+
+def maximum_future_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
+                                 claimed_send_time: int,
+                                 chain_name: str = "bitcoin",
+                                 k_a: int = K_A_REFERENCE,
+                                 offset: int = MAX_FUTURE_BLOCK_TIME
+                                 ) -> list[dict]:
+    """Measure where a maximum-future skew must start to move [F, A].
+
+    For every skew start height from ``h_f - 5`` (the earliest start
+    that puts 6 high stamps in the freshness window
+    ``h_f - 10 .. h_f``) through ``h_a + k_a``, copy the chain,
+    restamp from that height through ``h_a + k_a`` at the original
+    stamp plus ``offset``, and verify the same honest issuance
+    claim ``S`` — and the translated claim ``S + offset`` — against
+    the counterfactual chain. The freshness record is read from
+    the counterfactual chain, because a skew that starts before
+    issuance changes ``F`` itself (unlike the low-skew sweep, where
+    the freshness block is never restamped). Returns one dict per
+    start: {start_height, offset_from_freshness,
+    offset_from_anchor, ok, translated_claim_ok, f_shift, a_shift,
+    window_width, a_minus_s, bip113_valid_through_window}.
+
+    ``bip113_valid_through_window`` checks the BIP 113 lower bound
+    only through ``h_a + k_a``: past the skew's end, honest stamps
+    are temporarily invalid until real time catches up with the
+    future median (see skew_chain_maximum_future), so whole-chain
+    validity would report the tail, not the skew. The input chain
+    is not mutated. Like the low-skew sweep this is a timestamp
+    counterfactual: restamping real headers would change their
+    hashes and proof-of-work, and the original stamp is only a
+    proxy for real production time (the future bound is not
+    checkable from headers alone).
+
+    Round 13 (2026-12-11) ran this on the simulated geometry and
+    both frozen real windows. The thresholds are sharp and set by
+    the 6-of-11 median rule: a skew starting at or before
+    ``h_f - 5`` translates the whole window by the offset (width
+    unchanged, the honest ``S`` falls before ``F`` and is
+    false-rejected, the translated claim verifies); a skew
+    starting from ``h_f - 4`` through ``h_a + 1`` leaves ``F``
+    alone and widens the window by the offset, so a claim up to
+    ``A`` — hours after the real issuance — verifies
+    (future-dating); a skew starting at ``h_a + 2`` or later puts
+    at most 5 high stamps in the ``A``-window and moves ``A`` by
+    at most a few dozen seconds in the measured sample. No start
+    lowers ``F`` or ``A``: the high skew attacks precision and,
+    when it predates issuance, the honest issuer — it does not
+    backdate.
+    """
+    if h_a <= h_f:
+        raise ValueError("anchor height must follow freshness height")
+    if k_a < 0:
+        raise ValueError("confirmation delay K_A must be >= 0")
+    honest_f = median_time_past(chain, h_f)
+    honest_a = anchor_time(chain, h_a, k_a)
+    outcomes = []
+    for start in range(h_f - 5, h_a + k_a + 1):
+        counterfactual = [dict(header) for header in chain]
+        skew_chain_maximum_future(counterfactual, start, h_a + k_a,
+                                  offset=offset)
+        freshness = freshness_record(counterfactual, h_f,
+                                     chain_name=chain_name)
+        anchor = anchor_root(
+            bytes(32),
+            block_time=header_at(counterfactual, h_a)["time"],
+            block_height=h_a, chain=chain_name)
+        result = verify_issuance_window(claimed_send_time, freshness,
+                                        anchor, counterfactual, k_a=k_a)
+        translated = verify_issuance_window(
+            claimed_send_time + offset, freshness, anchor,
+            counterfactual, k_a=k_a)
+        f_time = median_time_past(counterfactual, h_f)
+        a_time = anchor_time(counterfactual, h_a, k_a)
+        outcomes.append({
+            "start_height": start,
+            "offset_from_freshness": start - h_f,
+            "offset_from_anchor": start - h_a,
+            "ok": result["ok"],
+            "translated_claim_ok": translated["ok"],
+            "f_shift": f_time - honest_f,
+            "a_shift": a_time - honest_a,
+            "window_width": a_time - f_time,
+            "a_minus_s": a_time - claimed_send_time,
+            "bip113_valid_through_window": all(
+                block_time_valid(counterfactual, h["height"])
+                for i, h in enumerate(counterfactual)
+                if i >= 11 and h["height"] <= h_a + k_a),
         })
     return outcomes
 
@@ -616,7 +820,8 @@ def freshness_record(chain: list[dict], height: int,
 
 
 def verify_issuance_window(claimed_send_time: int, freshness: dict,
-                           anchor: dict, chain: list[dict] | None = None) -> dict:
+                           anchor: dict, chain: list[dict] | None = None,
+                           k_a: int = K_A_REFERENCE) -> dict:
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
@@ -630,18 +835,20 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
          as published before issuance — nobody may widen it after.
       4. F <= S <= A, where F is the freshness time (MTP at h_F)
          and A is the confirmation-delayed anchor time (MTP at
-         h_A + K_A, reference K_A = 6) when headers are supplied —
+         h_A + k_a, reference K_A = 6) when headers are supplied —
          never the anchor block's raw, miner-chosen timestamp (see
          anchor_time). Without headers the verifier falls back to
          the raw anchor block time and reports
          anchor_time_delayed=False instead of pretending the
          delayed check ran. If the supplied headers do not reach
-         h_A + K_A, verification fails with a reason saying the
-         verifier must wait for K_A confirmations past the anchor;
+         h_A + k_a, verification fails with a reason saying the
+         verifier must wait for k_a confirmations past the anchor;
          the basic timestamp (S <= A_raw) may still hold.
     A bundle that fails here may still verify as a basic timestamp
     (S <= A); the issuance-window claim is what is rejected.
     """
+    if k_a < 0:
+        raise ValueError("confirmation delay K_A must be >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_time_delayed": False}
@@ -677,10 +884,10 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     f_time = freshness["time"]
     if chain is not None:
         try:
-            a_time = anchor_time(chain, h_a)
+            a_time = anchor_time(chain, h_a, k_a)
         except ValueError:
             result["reason"] = (f"chain headers do not reach h_A + K_A "
-                                f"({h_a} + {K_A_REFERENCE}); the verifier "
+                                f"({h_a} + {k_a}); the verifier "
                                 "must wait for K_A confirmations past the "
                                 "anchor before the issuance window can be "
                                 "checked")
@@ -702,7 +909,8 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
 
 def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           freshness: dict, claimed_send_time: int,
-                          chain: list[dict] | None = None) -> dict:
+                          chain: list[dict] | None = None,
+                          k_a: int = K_A_REFERENCE) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
@@ -715,7 +923,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                 "reason": "message is not in the anchored batch",
                 "freshness_checked_against_chain": False,
                 "anchor_time_delayed": False}
-    return verify_issuance_window(claimed_send_time, freshness, anchor, chain)
+    return verify_issuance_window(claimed_send_time, freshness, anchor,
+                                  chain, k_a=k_a)
 
 
 # ---------------------------------------------------------------------------
