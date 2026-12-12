@@ -6,7 +6,11 @@ Dependency-free, standard library only.
 
 What it demonstrates (the mechanism, not a deployment):
   1. A salted hash for a message:  H = SHA-256(body || headers || salt)
-     The salt stops dictionary attacks on short messages.
+     The salt stops precomputation and dictionary attacks by anyone
+     who does NOT hold the salt. It does not stop a salt-holder:
+     the salt travels in a header and in every bundle, so a holder
+     who also knows the covered headers can dictionary-attack a
+     short body at raw SHA-256 speed (round 14, review item C3).
   2. A local author signature over H (Ed25519, standing in for a
      hardware key / S/MIME key that never leaves the device).
      NOTE: Python's stdlib has no Ed25519. This demo therefore uses
@@ -94,6 +98,32 @@ def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes
         data += freshness_block_hash + b"\x00"
     data += salt
     return hashlib.sha256(data).digest()
+
+
+def dictionary_recovery(target: bytes, candidates, headers: dict,
+                        salt: bytes, attachments: list[bytes] | None = None,
+                        freshness_block_hash: bytes | None = None):
+    """Try each candidate body against `target`; return (body, attempts).
+
+    This is the C3 attack, modelled honestly: an attacker who holds
+    the salt (it travels in the X-Forensic-Salt header and in every
+    verification bundle) and knows the covered headers (they travel
+    in clear) pays one SHA-256 per candidate body -- the 256-bit
+    salt adds no work at all, because it is known. The salt only
+    protects against observers who lack it (e.g. a reader of the
+    public anchor/log alone), by making precomputation useless and
+    each message's hash unlinkable to another's. Returns
+    (None, attempts) when no candidate matches.
+    """
+    attachments = attachments or []
+    attempts = 0
+    for body in candidates:
+        attempts += 1
+        if hmac.compare_digest(
+                message_hash(body, headers, attachments, salt,
+                             freshness_block_hash), target):
+            return body, attempts
+    return None, attempts
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +373,26 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
 G_MAX_REFERENCE = 6  # blocks; about 1 hour on Bitcoin (reference G_max)
 K_A_REFERENCE = 6    # confirmations past the anchor block before A is read
 MAX_FUTURE_BLOCK_TIME = 7200  # seconds; Bitcoin Core's future-stamp bound
+# Maximum issuance-window width W_max in seconds, adopted 2026-12-12
+# (round 17) after round 16 priced it: W_max = 10800 + 600 * gap,
+# where gap = h_A - h_F in blocks. At the reference gap 6 this is
+# 14400 s, twice the reference width — no honest sample window on
+# either frozen real chain rejected, ~0.23% modelled false
+# rejection, every 11-block combined skew detected. The cap is
+# gap-dependent because the mean honest width itself grows with the
+# gap (3600 + 600 * gap in the round-16 model): a flat cap would
+# penalise slow anchoring twice. It bounds the absolute width of a
+# passing window, not the attacker's gain over the honest
+# counterfactual; short skews tuned under it still pass.
+W_MAX_BASE_SECONDS = 10800
+W_MAX_PER_GAP_BLOCK_SECONDS = 600
+
+
+def window_width_cap(gap: int) -> int:
+    """Published maximum issuance-window width W_max, in seconds."""
+    if gap < 0:
+        raise ValueError("anchor gap must be >= 0")
+    return W_MAX_BASE_SECONDS + W_MAX_PER_GAP_BLOCK_SECONDS * gap
 
 
 def restamp_block(chain: list[dict], height: int, new_time: int) -> None:
@@ -790,6 +840,281 @@ def maximum_future_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
     return outcomes
 
 
+def combined_skew_outcomes(chain: list[dict], h_f: int, h_a: int,
+                           claimed_send_time: int,
+                           low_lengths=(0, 1, 6, 11, 20, 30),
+                           chain_name: str = "bitcoin",
+                           k_a: int = K_A_REFERENCE,
+                           offset: int = MAX_FUTURE_BLOCK_TIME
+                           ) -> list[dict]:
+    """Measure the combined skew: low before issuance, high after it.
+
+    Rounds 10-11 modelled a minimum-legal low skew starting *after*
+    the freshness block, where it false-rejects an honest bundle by
+    pushing ``A`` below ``S``. Round 13 modelled a maximum-future
+    high skew, which can widen the window upward by at most the
+    7200 s future bound. Neither modelled a low skew that runs
+    *before* issuance and ends at ``h_f``: that depresses ``F``
+    itself, so the earliest claim that verifies moves earlier than
+    the real issuance — backdating room, not false rejection. The
+    depression grows with the run's length (the median freezes
+    while real time advances a block interval per block) and no
+    consensus rule bounds it. Combined with a high skew from
+    ``h_f + 1`` through ``h_a + k_a``, the window widens at both
+    ends at once: ``width = honest width + |F depression| + offset``
+    in the measured geometry. The low-to-high transition is itself
+    consensus-valid (BIP 113 bounds stamps only from below), so
+    one sustained majority can run both halves in sequence; and
+    once a low run has depressed ``F``, any issuer reading that
+    ``B_F`` inherits the early ``F`` without colluding with anyone.
+
+    For each run length in ``low_lengths`` (blocks ending at
+    ``h_f`` stamped minimum-legal; 0 = no low run), build two
+    counterfactuals — low-only, and low then high — and report
+    {low_blocks, f_shift, a_shift_low_only, a_shift_combined,
+    width_low_only, width_combined, honest_ok_combined,
+    earliest_claim_ok, before_f_ok, backdate_gain,
+    bip113_valid_through_window}. ``backdate_gain`` is how much
+    earlier than the honest ``F`` a claim may sit and still verify
+    (``-f_shift``); ``earliest_claim_ok`` verifies a claim exactly
+    at the depressed ``F`` and ``before_f_ok`` one second earlier,
+    pinning that the depressed bound is the binding one. The
+    freshness record is read from each counterfactual, because the
+    issuer commits to the ``B_F`` that actually exists. The input
+    chain is not mutated; like the earlier sweeps this is a
+    timestamp counterfactual (restamping real headers would change
+    hashes and proof-of-work, and the high half uses the original
+    stamp as the real-time proxy).
+
+    Round 15 (2026-12-12) measured it: in the regular geometry a
+    30-block low run depresses ``F`` by 17990 s and the combined
+    window is 32390 s wide (honest: 7200 s), with the honest claim
+    still verifying — the attack is silent from the bundle alone,
+    visible only as an anomalously wide reported window. ``G_max``
+    caps the gap in blocks, not seconds, so nothing in §8 as then
+    written rejected the widened window. Round 16 priced a
+    published maximum window width in seconds, and round 17
+    (2026-12-12) adopted it: ``W_max = 10800 + 600 * gap`` seconds,
+    enforced by verify_issuance_window against the
+    confirmation-delayed ``A``. Under it the combined windows
+    measured here are rejected whenever they exceed the cap —
+    in the regular geometry from a 1-block low run up (14999 s
+    against a 14400 s cap at gap 6); the high-only widening
+    (exactly 14400 s) still passes, as do short skews tuned
+    under the cap.
+    """
+    if h_a <= h_f:
+        raise ValueError("anchor height must follow freshness height")
+    if k_a < 0:
+        raise ValueError("confirmation delay K_A must be >= 0")
+    honest_f = median_time_past(chain, h_f)
+    honest_a = anchor_time(chain, h_a, k_a)
+    outcomes = []
+    for low_blocks in low_lengths:
+        if low_blocks < 0:
+            raise ValueError("low run length must be >= 0")
+        row = {"low_blocks": low_blocks}
+        for mode in ("low_only", "combined"):
+            counterfactual = [dict(header) for header in chain]
+            if low_blocks:
+                skew_chain_minimum_legal(
+                    counterfactual, h_f - low_blocks + 1, h_f)
+            if mode == "combined":
+                skew_chain_maximum_future(
+                    counterfactual, h_f + 1, h_a + k_a, offset=offset)
+            f_time = median_time_past(counterfactual, h_f)
+            a_time = anchor_time(counterfactual, h_a, k_a)
+            if mode == "low_only":
+                row["f_shift"] = f_time - honest_f
+                row["a_shift_low_only"] = a_time - honest_a
+                row["width_low_only"] = a_time - f_time
+            else:
+                freshness = freshness_record(
+                    counterfactual, h_f, chain_name=chain_name)
+                anchor = anchor_root(
+                    bytes(32),
+                    block_time=header_at(counterfactual, h_a)["time"],
+                    block_height=h_a, chain=chain_name)
+                row["a_shift_combined"] = a_time - honest_a
+                row["width_combined"] = a_time - f_time
+                row["honest_ok_combined"] = verify_issuance_window(
+                    claimed_send_time, freshness, anchor,
+                    counterfactual, k_a=k_a)["ok"]
+                row["earliest_claim_ok"] = verify_issuance_window(
+                    f_time, freshness, anchor,
+                    counterfactual, k_a=k_a)["ok"]
+                row["before_f_ok"] = verify_issuance_window(
+                    f_time - 1, freshness, anchor,
+                    counterfactual, k_a=k_a)["ok"]
+                row["bip113_valid_through_window"] = all(
+                    block_time_valid(counterfactual, h["height"])
+                    for i, h in enumerate(counterfactual)
+                    if i >= 11 and h["height"] <= h_a + k_a)
+        row["backdate_gain"] = -row["f_shift"]
+        outcomes.append(row)
+    return outcomes
+
+
+def window_width_cap_tradeoff(chain: list[dict],
+                              caps=(7200, 9000, 10800, 12600, 14400, 18000),
+                              gap: int = G_MAX_REFERENCE,
+                              k_a: int = K_A_REFERENCE,
+                              low_lengths=(0, 1, 6, 11),
+                              chain_name: str = "bitcoin") -> list[dict]:
+    """Measure a published maximum window width (seconds).
+
+    Round 15 left a decision prepared: ``G_max`` caps the anchor gap
+    in blocks, so the combined skew's widened window was rejected by
+    nothing in §8 as then written; a cap ``W_max`` on ``A - F`` in
+    seconds would bound it. This function prices that cap on a
+    given chain. Round 17 (2026-12-12) adopted the gap-dependent
+    form ``W_max = 10800 + 600 * gap`` (see window_width_cap);
+    this measurement is the evidence it rests on.
+    For every freshness position the chain supports (10 predecessors
+    for ``F``, headers through ``h_F + gap + k_a`` for ``A``) it
+    computes the honest width, and for each low-run length in
+    ``low_lengths`` (0 = high skew only) the combined-skew width at
+    the positions that also have room for the low run. Each cap row
+    reports {cap, honest_n, honest_rejected, honest_max_width,
+    attacked: {low_blocks: {n, detected}}}, where "rejected" /
+    "detected" mean width > cap.
+
+    Two warnings are part of the measurement. First, positions in a
+    short frozen window overlap heavily, so the honest counts are
+    not independent samples and must not be read as a false-
+    rejection rate — honest_window_width_simulation estimates that
+    tail under a stated model. Second, a cap bounds the *absolute*
+    width of a passing window, not the attacker's gain over the
+    honest counterfactual: a skew tuned to sit just under the cap
+    passes with a window ``cap`` seconds wide however narrow the
+    honest window would have been. What the cap buys is a worst
+    case; the verifier must still report the measured width.
+
+    Round 16 (2026-12-12) ran this on both frozen real windows at
+    gap 6: a 7200 s cap (the reference width) rejects 2 of 18 honest
+    mainnet positions and 16 of 18 Signet ones, while 14400 s
+    rejects none in either sample and still detects every 11-block
+    combined skew (7/7 each) and most 6-block ones (9/12 mainnet,
+    12/12 Signet) — but lets most high-only and 1-block combined
+    skews through on mainnet (2/18 and 3/17 detected). The input chain is not
+    mutated (combined_skew_outcomes works on copies).
+    """
+    if gap < 1:
+        raise ValueError("gap must be >= 1 for the combined-skew model")
+    if k_a < 0:
+        raise ValueError("confirmation delay K_A must be >= 0")
+    if any(cap <= 0 for cap in caps):
+        raise ValueError("window-width caps must be positive")
+    if any(low < 0 for low in low_lengths):
+        raise ValueError("low run lengths must be >= 0")
+    positions = [h["height"] for i, h in enumerate(chain)
+                 if 10 <= i <= len(chain) - 1 - gap - k_a]
+    if not positions:
+        raise ValueError("chain too short for any freshness position")
+    honest_widths = [anchor_time(chain, h_f + gap, k_a)
+                     - median_time_past(chain, h_f) for h_f in positions]
+    first_height = chain[0]["height"]
+    attacked_widths = {}
+    for low in low_lengths:
+        widths = []
+        for h_f in positions:
+            if h_f - first_height < 10 + low:
+                continue  # no room in-window for the low run
+            claimed = header_at(chain, h_f)["time"] + 600
+            row = combined_skew_outcomes(
+                chain, h_f, h_f + gap, claimed, low_lengths=(low,),
+                chain_name=chain_name, k_a=k_a)[0]
+            widths.append(row["width_combined"])
+        attacked_widths[low] = widths
+    rows = []
+    for cap in caps:
+        rows.append({
+            "cap": cap,
+            "honest_n": len(honest_widths),
+            "honest_rejected": sum(w > cap for w in honest_widths),
+            "honest_max_width": max(honest_widths),
+            "attacked": {
+                low: {"n": len(widths),
+                      "detected": sum(w > cap for w in widths)}
+                for low, widths in attacked_widths.items()},
+        })
+    return rows
+
+
+def honest_window_width_simulation(
+        trials: int = 20000, seed: int = 20261212,
+        gap: int = G_MAX_REFERENCE, k_a: int = K_A_REFERENCE,
+        mean_interval: float = 600.0,
+        caps=(7200, 9000, 10800, 12600, 14400, 18000)) -> dict:
+    """Estimate the honest width tail a width cap would false-reject.
+
+    The frozen real windows hold 18 overlapping gap-6 positions
+    each — far too few, and too correlated, to price a cap's
+    false-rejection rate. This Monte Carlo fills that gap under a
+    stated model, not as a claim about any real chain: block
+    production is a Poisson process (exponential intervals, mean
+    ``mean_interval``), honest miners stamp the real production
+    time, difficulty is constant, and there is no stamp choice.
+    Each trial draws the 11 + gap + k_a block times the two
+    medians read and computes ``A - F`` exactly as §8 defines it.
+    Returns {trials, gap, k_a, mean, p50, p90, p95, p99,
+    false_rejection_rate: {cap: rate}}; deterministic for a seed.
+
+    Round 16 (2026-12-12), gap 6: mean width ~7172 s (the 7200 s
+    reference), but the tail is wide — p90 ~9926 s, p99 ~12874 s —
+    so a 9000 s cap that rejects 0 of 18 frozen mainnet positions
+    would still false-reject roughly 18% of honest gap-6 issuances
+    in this model, and even 10800 s roughly 5%. A 14400 s cap
+    (twice the reference width) false-rejects roughly 0.23%. The
+    frozen mainnet window was simply a fast stretch of blocks
+    (median honest width 4943 s); calibrating a cap on it alone
+    would punish honest issuers in ordinary slow stretches. The
+    mean width also grows with the gap (3600 + 600 * gap seconds
+    in this model), so a flat cap penalises slow anchoring twice:
+    once in width, once in rejection risk — a gap-dependent cap
+    is the shape to decide on, if any cap is adopted.
+    """
+    import random
+
+    if trials < 1:
+        raise ValueError("trials must be >= 1")
+    if gap < 0 or k_a < 0:
+        raise ValueError("gap and K_A must be >= 0")
+    if mean_interval <= 0:
+        raise ValueError("mean block interval must be positive")
+    if any(cap <= 0 for cap in caps):
+        raise ValueError("window-width caps must be positive")
+    rng = random.Random(seed)
+    span = gap + k_a  # blocks between the two median windows' ends
+    widths = []
+    for _ in range(trials):
+        t = 0.0
+        times = []
+        for _ in range(11 + span):
+            t += rng.expovariate(1.0 / mean_interval)
+            times.append(t)
+        f_time = sorted(times[:11])[5]
+        a_time = sorted(times[span:11 + span])[5]
+        widths.append(a_time - f_time)
+    widths.sort()
+
+    def quantile(q):
+        return widths[min(trials - 1, int(q * trials))]
+
+    return {
+        "trials": trials,
+        "gap": gap,
+        "k_a": k_a,
+        "mean": sum(widths) / trials,
+        "p50": quantile(0.50),
+        "p90": quantile(0.90),
+        "p95": quantile(0.95),
+        "p99": quantile(0.99),
+        "false_rejection_rate": {
+            cap: sum(w > cap for w in widths) / trials for cap in caps},
+    }
+
+
 def freshness_record(chain: list[dict], height: int,
                      g_max: int = G_MAX_REFERENCE,
                      chain_name: str = "bitcoin") -> dict:
@@ -825,7 +1150,9 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
-    "freshness_checked_against_chain", "anchor_time_delayed"}. Checks, in order:
+    "freshness_checked_against_chain", "anchor_time_delayed",
+    "window_width", "window_width_cap",
+    "window_width_cap_checked"}. Checks, in order:
       1. B_F is a real block hash at height h_F on the chain (only
          when headers are supplied; without them the verifier says
          so instead of pretending to have checked).
@@ -844,6 +1171,14 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
          h_A + k_a, verification fails with a reason saying the
          verifier must wait for k_a confirmations past the anchor;
          the basic timestamp (S <= A_raw) may still hold.
+      5. A - F <= W_max = 10800 + 600 * gap seconds, the published
+         maximum window width adopted 2026-12-12 (round 17). This
+         is what rejects the combined skew's widened window, which
+         G_max (blocks, not seconds) cannot. The cap is checked
+         only against the confirmation-delayed A: without headers
+         A is the anchor's raw, miner-chosen stamp, and the result
+         reports window_width_cap_checked=False instead of
+         pretending the cap ran.
     A bundle that fails here may still verify as a basic timestamp
     (S <= A); the issuance-window claim is what is rejected.
     """
@@ -851,7 +1186,9 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
         raise ValueError("confirmation delay K_A must be >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
-              "anchor_time_delayed": False}
+              "anchor_time_delayed": False,
+              "window_width": None, "window_width_cap": None,
+              "window_width_cap_checked": False}
     h_f = freshness["height"]
     g_max = freshness.get("g_max", G_MAX_REFERENCE)
 
@@ -896,12 +1233,23 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     else:
         a_time = anchor["block_time"]
     result["window"] = (f_time, a_time)
+    result["window_width"] = a_time - f_time
+    result["window_width_cap"] = window_width_cap(gap)
     if claimed_send_time < f_time:
         result["reason"] = "claimed send time precedes the freshness time F"
         return result
     if claimed_send_time > a_time:
         result["reason"] = "claimed send time is after the anchor time A"
         return result
+    if result["anchor_time_delayed"]:
+        result["window_width_cap_checked"] = True
+        if result["window_width"] > result["window_width_cap"]:
+            result["reason"] = (
+                f"issuance window width {result['window_width']} s "
+                f"exceeds the published maximum W_max of "
+                f"{result['window_width_cap']} s for a gap of "
+                f"{gap} blocks")
+            return result
     result["ok"] = True
     result["reason"] = "issuance verified inside [F, A]"
     return result
@@ -922,7 +1270,9 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
         return {"ok": False, "window": None, "gap_blocks": None,
                 "reason": "message is not in the anchored batch",
                 "freshness_checked_against_chain": False,
-                "anchor_time_delayed": False}
+                "anchor_time_delayed": False,
+                "window_width": None, "window_width_cap": None,
+                "window_width_cap_checked": False}
     return verify_issuance_window(claimed_send_time, freshness, anchor,
                                   chain, k_a=k_a)
 

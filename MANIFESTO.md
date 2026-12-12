@@ -25,7 +25,7 @@ We do not demand that all email change. We do not demand that anyone publish the
 We demand four things, all of them already possible, all of them cheap:
 
 1. **That the author sign the message on their own device**, with a key the server never holds — so a server cannot forge authorship.
-2. **That the message be hashed with a fresh random salt** — so any alteration is detectable and the hash reveals nothing.
+2. **That the message be hashed with a fresh random salt** — so any alteration is detectable and the hash reveals nothing to an observer without the salt (a salt-holder can dictionary-attack a short message — round 14).
 3. **That delivery be proven by a signed receipt** — so existence is not confused with transmission.
 4. **That the hash be anchored in a public timechain, through a Merkle tree** — so time itself is witnessed by the world, not by the suspect.
 

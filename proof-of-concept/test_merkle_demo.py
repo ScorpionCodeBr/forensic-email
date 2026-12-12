@@ -36,8 +36,10 @@ def test_one_byte_change_changes_hash():
     assert h1 != h2
 
 
-def test_salt_prevents_dictionary_attack():
+def test_fresh_salt_makes_identical_messages_unlinkable():
     # Same short message, different salts -> unrelated hashes.
+    # (This is unlinkability, NOT dictionary resistance against a
+    # salt-holder -- see the round-14 tests at the end of this file.)
     h1, _, _ = _msg("Yes.")
     h2, _, _ = _msg("Yes.")
     assert h1 != h2
@@ -1070,8 +1072,13 @@ def test_maximum_future_skew_on_real_header_windows():
                 max(o["window_width"] for o in early)) == honest_w
         for offset in range(-4, 7):
             rows = by_offset[offset]
+            # Round 13 measured the widened claim verifying; since
+            # round 17 adopted W_max = 14400 s at gap 6, the widest
+            # widened windows (14548 s mainnet, 16860 s Signet) are
+            # rejected by the cap as well.
             assert all(o["f_shift"] == 0 and o["a_shift"] == 7200
-                       and o["ok"] for o in rows), (filename, offset)
+                       and o["ok"] == (o["window_width"] <= 14400)
+                       for o in rows), (filename, offset)
             assert (min(o["window_width"] for o in rows),
                     max(o["window_width"] for o in rows)) == wide_w
             assert (min(o["a_minus_s"] for o in rows),
@@ -1173,3 +1180,372 @@ def test_maximum_future_offset_is_bounded_and_input_not_mutated():
             pass
         else:
             raise AssertionError("out-of-bound offset must raise")
+
+
+# --- Round 14: C3 salt / privacy, measured ---
+
+def _dictionary(size=2000):
+    words = ["Yes.", "No.", "Approved.", "Proceed.", "Rejected.",
+             "Confirmed.", "Agreed.", "Denied.", "OK.", "Done."]
+    cands = [f"Candidate number {i}." for i in range(size)]
+    for i, w in enumerate(words):
+        cands[100 + i * 137] = w
+    return cands
+
+
+def test_salt_holder_recovers_short_body_by_dictionary():
+    from merkle_demo import dictionary_recovery
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Approval", "date": "Sat, 12 Dec 2026 00:00:00 -0300",
+               "message-id": "<r14@example.com>"}
+    target = message_hash("Approved.", headers, [], salt)
+    body, attempts = dictionary_recovery(target, _dictionary(), headers, salt)
+    assert body == "Approved."
+    assert attempts == 375  # 100 + 2*137 + 1: position in the dictionary
+
+
+def test_without_the_salt_the_same_dictionary_recovers_nothing():
+    from merkle_demo import dictionary_recovery
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Approval"}
+    target = message_hash("Approved.", headers, [], salt)
+    # Observer of the public anchor/log alone: no salt, or a guessed one.
+    for wrong_salt in (b"", secrets.token_bytes(32)):
+        body, attempts = dictionary_recovery(
+            target, _dictionary(), headers, wrong_salt)
+        assert body is None and attempts == 2000
+
+
+def test_unknown_covered_headers_also_block_recovery():
+    from merkle_demo import dictionary_recovery
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Approval", "date": "Sat, 12 Dec 2026 00:00:00 -0300",
+               "message-id": "<r14@example.com>"}
+    target = message_hash("Approved.", headers, [], salt)
+    # Salt known, but date/message-id guessed wrong: no candidate matches.
+    guessed = dict(headers, date="Sat, 12 Dec 2026 00:01:00 -0300")
+    body, attempts = dictionary_recovery(target, _dictionary(), guessed, salt)
+    assert body is None and attempts == 2000
+
+
+def test_fresh_salt_hides_equality_reused_salt_leaks_it():
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Approval"}
+    salt = secrets.token_bytes(32)
+    # Reused salt + same headers: identical bodies give identical H,
+    # so equality (and one dictionary hit) transfers across messages.
+    assert (message_hash("Yes.", headers, [], salt)
+            == message_hash("Yes.", headers, [], salt))
+    # Fresh salt per message: identical bodies are unlinkable by H.
+    assert (message_hash("Yes.", headers, [], secrets.token_bytes(32))
+            != message_hash("Yes.", headers, [], secrets.token_bytes(32)))
+
+
+# --- Round 15: combined skew — low before issuance, high after ---
+# Rounds 10-11 ran the low skew only after h_F (false rejection);
+# round 13 ran the high skew (bounded widening upward). A low run
+# ending at h_F depresses F itself: backdating room that grows
+# with the run, unbounded by consensus. Combined with a high run
+# after h_F, the window widens at both ends and the honest claim
+# still verifies — silent except for the reported width.
+# ---------------------------------------------------------------------------
+
+def test_combined_skew_depresses_f_and_widens_both_ends():
+    from merkle_demo import (combined_skew_outcomes, header_at,
+                             simulated_chain)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f = 900_040
+    s = header_at(chain, h_f)["time"] + 600
+    rows = combined_skew_outcomes(chain, h_f, h_f + 6, s)
+    assert [r["low_blocks"] for r in rows] == [0, 1, 6, 11, 20, 30]
+    # Exact regular-geometry values: each low block freezes the
+    # median ~599 s further behind; A is untouched by the low half
+    # (its window is all post-h_F stamps) and moves the full 7200 s
+    # under the high half. Width = 7200 + depression + 7200.
+    expected = {0: (0, 7200, 14400), 1: (-599, 7799, 14999),
+                6: (-3594, 10794, 17994), 11: (-6594, 13794, 20994),
+                20: (-11992, 19192, 26392), 30: (-17990, 25190, 32390)}
+    for r in rows:
+        f_shift, width_low, width_combined = expected[r["low_blocks"]]
+        assert r["f_shift"] == f_shift, r
+        assert r["backdate_gain"] == -f_shift
+        assert r["a_shift_low_only"] == 0
+        assert r["a_shift_combined"] == 7200
+        assert (r["width_low_only"], r["width_combined"]) == (
+            width_low, width_combined)
+        # Round 15 measured this as silent: the honest claim
+        # verified at any width. Since round 17 adopted
+        # W_max = 10800 + 600 * gap (14400 s at gap 6), the
+        # widened window is rejected whenever it exceeds the cap:
+        # the high-only case sits exactly at the cap and passes,
+        # a 1-block low run already pushes past it. A claim one
+        # second before the depressed F fails either way, and the
+        # whole counterfactual respects BIP 113 through the
+        # window (the low-to-high transition is consensus-valid).
+        assert r["honest_ok_combined"] == (width_combined <= 14400), r
+        assert r["earliest_claim_ok"] == (width_combined <= 14400), r
+        assert not r["before_f_ok"]
+        assert r["bip113_valid_through_window"]
+
+
+def test_combined_skew_on_real_header_windows():
+    # Same measurement on both frozen real windows, S ten minutes
+    # after the freshness stamp. Positions are limited by the
+    # 40-block windows: a low run of L blocks ending at h_F needs
+    # L + 10 predecessors in-window, so L=11 has only 4 positions.
+    from merkle_demo import combined_skew_outcomes, header_at
+    cases = [
+        ("real-headers-2026-12-10.json", "bitcoin",
+         {1: (14, (-1646, -31), (10836, 14873)),
+          6: (9, (-5290, -1913), (14932, 16043)),
+          11: (4, (-7076, -6061), (17002, 17853))}),
+        ("signet-headers-2026-12-11.json", "signet",
+         {1: (14, (-1799, -26), (14846, 17336)),
+          6: (9, (-5041, -2856), (17883, 20261)),
+          11: (4, (-8059, -7485), (22773, 24096))}),
+    ]
+    for filename, chain_name, by_low in cases:
+        chain = _vector_chain(filename)
+        first, end = chain[0]["height"], chain[-1]["height"]
+        for low, (n, f_range, width_range) in by_low.items():
+            rows = []
+            for h_f in range(first + 10 + low, end - 14):
+                s = header_at(chain, h_f)["time"] + 600
+                rows += combined_skew_outcomes(
+                    chain, h_f, h_f + 6, s, low_lengths=(low,),
+                    chain_name=chain_name)
+            assert len(rows) == n, (filename, low)
+            # F always depressed, A never moved by the low half and
+            # always moved the full offset by the high half.
+            assert (min(r["f_shift"] for r in rows),
+                    max(r["f_shift"] for r in rows)) == f_range
+            assert all(r["a_shift_low_only"] == 0
+                       and r["a_shift_combined"] == 7200 for r in rows)
+            assert (min(r["width_combined"] for r in rows),
+                    max(r["width_combined"] for r in rows)) == width_range
+            # Since round 17 the adopted W_max (14400 s at gap 6)
+            # decides: combined windows at or under it verify,
+            # wider ones are rejected as issuances.
+            assert all(r["honest_ok_combined"]
+                       == (r["width_combined"] <= 14400)
+                       and r["earliest_claim_ok"]
+                       == (r["width_combined"] <= 14400)
+                       and not r["before_f_ok"]
+                       and r["bip113_valid_through_window"]
+                       for r in rows)
+
+
+def test_combined_skew_input_not_mutated_and_bad_lengths_raise():
+    from merkle_demo import combined_skew_outcomes, header_at
+    chain = _vector_chain("signet-headers-2026-12-11.json")
+    before = [(h["height"], h["time"], h["hash"]) for h in chain]
+    h_f = chain[20]["height"]
+    s = header_at(chain, h_f)["time"] + 600
+    combined_skew_outcomes(chain, h_f, h_f + 6, s,
+                           low_lengths=(0, 6), chain_name="signet")
+    assert [(h["height"], h["time"], h["hash"]) for h in chain] == before
+    for bad in (-1,):
+        try:
+            combined_skew_outcomes(chain, h_f, h_f + 6, s,
+                                   low_lengths=(bad,),
+                                   chain_name="signet")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("negative low run must raise")
+
+
+# --- Round 16: maximum window width in seconds — priced, not adopted ---
+# Round 15 prepared a decision: G_max caps blocks, not seconds, so a
+# published W_max on A - F would bound the combined skew. This round
+# prices it: honest false rejection vs attacked detection on both
+# frozen windows, plus a Monte Carlo honest tail, because 18
+# overlapping positions cannot carry a rate.
+# ---------------------------------------------------------------------------
+
+def test_width_cap_tradeoff_on_real_header_windows():
+    from merkle_demo import window_width_cap_tradeoff
+    cases = {
+        # filename: (chain, {cap: (honest_rejected, {low: detected})})
+        "real-headers-2026-12-10.json": ("bitcoin", {
+            7200: (2, {0: 18, 1: 17, 6: 12, 11: 7}),
+            9000: (0, {0: 18, 1: 17, 6: 12, 11: 7}),
+            10800: (0, {0: 15, 1: 17, 6: 12, 11: 7}),
+            14400: (0, {0: 2, 1: 3, 6: 9, 11: 7}),
+            18000: (0, {0: 0, 1: 0, 6: 0, 11: 0}),
+        }),
+        "signet-headers-2026-12-11.json": ("signet", {
+            7200: (16, {0: 18, 1: 17, 6: 12, 11: 7}),
+            9000: (4, {0: 18, 1: 17, 6: 12, 11: 7}),
+            10800: (0, {0: 18, 1: 17, 6: 12, 11: 7}),
+            14400: (0, {0: 16, 1: 17, 6: 12, 11: 7}),
+            18000: (0, {0: 0, 1: 0, 6: 11, 11: 7}),
+        }),
+    }
+    for filename, (chain_name, expected) in cases.items():
+        chain = _vector_chain(filename)
+        rows = window_width_cap_tradeoff(
+            chain, caps=tuple(expected), chain_name=chain_name)
+        for row in rows:
+            honest_rejected, detected = expected[row["cap"]]
+            assert row["honest_n"] == 18
+            assert row["honest_rejected"] == honest_rejected, row
+            assert {low: a["detected"]
+                    for low, a in row["attacked"].items()} == detected
+            assert {low: a["n"] for low, a in row["attacked"].items()} == {
+                0: 18, 1: 17, 6: 12, 11: 7}
+    # The reference-width cap is not viable honestly: it rejects
+    # most honest Signet windows. Twice the reference width rejects
+    # no honest sample window and still catches every 11-block
+    # combined skew, but most short skews pass under it on mainnet.
+
+
+def test_honest_width_tail_simulation_prices_the_cap():
+    from merkle_demo import honest_window_width_simulation
+    sim = honest_window_width_simulation(gap=6)
+    # Deterministic (fixed seed): mean at the 7200 s reference, wide
+    # tail. A 9000 s cap rejects 0/18 frozen mainnet positions yet
+    # ~18% of honest gap-6 issuances in this model — the frozen
+    # window was a fast stretch, not a calibration sample.
+    assert 7100 < sim["mean"] < 7250
+    assert 6800 < sim["p50"] < 7100
+    assert 9700 < sim["p90"] < 10200
+    assert 12400 < sim["p99"] < 13400
+    rates = sim["false_rejection_rate"]
+    assert 0.43 < rates[7200] < 0.47
+    assert 0.16 < rates[9000] < 0.20
+    assert 0.04 < rates[10800] < 0.07
+    assert 0.001 < rates[14400] < 0.004
+    # Mean width grows with the gap (3600 + 600*gap in the model),
+    # so a flat cap penalises slow anchoring twice; the candidate
+    # gap-dependent shape 10800 + 600*gap keeps the modelled honest
+    # false-rejection rate under ~0.25% at every gap 0..6.
+    for gap in (0, 1, 3, 6):
+        cap = 10800 + 600 * gap
+        row = honest_window_width_simulation(gap=gap, caps=(cap,))
+        assert abs(row["mean"] - (3600 + 600 * gap)) < 60
+        assert row["false_rejection_rate"][cap] < 0.0025
+
+
+def test_width_cap_helpers_validate_and_do_not_mutate():
+    from merkle_demo import (honest_window_width_simulation,
+                             window_width_cap_tradeoff)
+    chain = _vector_chain("signet-headers-2026-12-11.json")
+    before = [(h["height"], h["time"], h["hash"]) for h in chain]
+    window_width_cap_tradeoff(chain, caps=(14400,), low_lengths=(6,),
+                              chain_name="signet")
+    assert [(h["height"], h["time"], h["hash"]) for h in chain] == before
+    bad_calls = [
+        lambda: window_width_cap_tradeoff(chain, caps=(0,)),
+        lambda: window_width_cap_tradeoff(chain, gap=0),
+        lambda: window_width_cap_tradeoff(chain, low_lengths=(-1,)),
+        lambda: honest_window_width_simulation(trials=0),
+        lambda: honest_window_width_simulation(caps=(-1,)),
+        lambda: honest_window_width_simulation(mean_interval=0),
+    ]
+    for call in bad_calls:
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid width-cap input must raise")
+
+
+# --- Round 17: maximum window width adopted — W_max = 10800 + 600*gap --
+# Round 16 priced three shapes (no cap, flat 14400 s, gap-dependent).
+# Adopted 2026-12-12: the gap-dependent cap. At the reference gap 6
+# it equals the flat 14400 s that measured best; unlike the flat cap
+# it tracks the mean honest width (3600 + 600*gap), so slow
+# anchoring is not penalised twice. Enforced only against the
+# confirmation-delayed A (headers supplied).
+# ---------------------------------------------------------------------------
+
+def test_window_width_cap_formula():
+    from merkle_demo import window_width_cap
+    assert window_width_cap(0) == 10800
+    assert window_width_cap(1) == 11400
+    assert window_width_cap(6) == 14400  # the flat cap round 16 priced
+    assert window_width_cap(12) == 18000
+    try:
+        window_width_cap(-1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative gap must raise")
+
+
+def test_adopted_cap_passes_honest_and_rejects_combined_skew():
+    from merkle_demo import (anchor_root, freshness_record, header_at,
+                             simulated_chain, skew_chain_maximum_future,
+                             skew_chain_minimum_legal,
+                             verify_issuance_window)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f, h_a = 900_040, 900_046
+    s = header_at(chain, h_f)["time"] + 600
+    anchor = anchor_root(bytes(32),
+                         block_time=header_at(chain, h_a)["time"],
+                         block_height=h_a)
+    honest = verify_issuance_window(
+        s, freshness_record(chain, h_f), anchor, chain)
+    assert honest["ok"] and honest["window_width"] == 7200
+    assert honest["window_width_cap"] == 14400
+    assert honest["window_width_cap_checked"]
+    # The round-15 combined skew (11 low blocks ending at h_F, then
+    # maximum-future stamps): width 20994 s, now rejected as an
+    # issuance instead of verifying silently.
+    skewed = [dict(h) for h in chain]
+    skew_chain_minimum_legal(skewed, h_f - 10, h_f)
+    skew_chain_maximum_future(skewed, h_f + 1, h_a + 6)
+    attacked = verify_issuance_window(
+        s, freshness_record(skewed, h_f),
+        anchor_root(bytes(32),
+                    block_time=header_at(skewed, h_a)["time"],
+                    block_height=h_a),
+        skewed)
+    assert not attacked["ok"]
+    assert attacked["window_width"] == 20994
+    assert "W_max" in attacked["reason"]
+
+
+def test_cap_tracks_gap_and_needs_delayed_anchor_time():
+    from merkle_demo import (anchor_root, freshness_record, header_at,
+                             simulated_chain, verify_issuance_window)
+    # A wider published gap gets a wider cap: gap 12 honest width
+    # 10800 s passes under W_max = 18000 s.
+    chain = simulated_chain(900_000, 1_700_000_000, 90)
+    h_f = 900_040
+    s = header_at(chain, h_f)["time"] + 600
+    wide_gap = verify_issuance_window(
+        s, freshness_record(chain, h_f, g_max=12),
+        anchor_root(bytes(32),
+                    block_time=header_at(chain, h_f + 12)["time"],
+                    block_height=h_f + 12),
+        chain)
+    assert wide_gap["ok"] and wide_gap["window_width"] == 10800
+    assert wide_gap["window_width_cap"] == 18000
+    # The priced tail: an honest but slow chain (1300 s intervals)
+    # produces a 15600 s window at gap 6 and is false-rejected —
+    # the ~0.23% modelled cost round 16 measured, accepted.
+    slow = simulated_chain(900_000, 1_700_000_000, 80,
+                           block_interval=1300)
+    s_slow = header_at(slow, h_f)["time"] + 600
+    slow_res = verify_issuance_window(
+        s_slow, freshness_record(slow, h_f),
+        anchor_root(bytes(32),
+                    block_time=header_at(slow, h_f + 6)["time"],
+                    block_height=h_f + 6),
+        slow)
+    assert not slow_res["ok"] and slow_res["window_width"] == 15600
+    # Without headers A is the raw miner-chosen stamp, so the cap
+    # is reported unchecked rather than enforced against it.
+    no_headers = verify_issuance_window(
+        s, freshness_record(chain, h_f),
+        anchor_root(bytes(32),
+                    block_time=header_at(chain, h_f + 6)["time"],
+                    block_height=h_f + 6))
+    assert no_headers["ok"]
+    assert not no_headers["window_width_cap_checked"]

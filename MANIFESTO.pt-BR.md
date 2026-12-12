@@ -25,7 +25,7 @@ Não pedimos que todo e-mail mude. Não pedimos que ninguém publique suas mensa
 Pedimos quatro coisas, todas já possíveis, todas baratas:
 
 1. **Que o autor assine a mensagem no próprio dispositivo**, com uma chave que o servidor nunca possui — para que um servidor não possa forjar autoria.
-2. **Que a mensagem seja hashed com um sal aleatório novo** — para que qualquer alteração seja detectável e o hash não revele nada.
+2. **Que a mensagem seja hashed com um sal aleatório novo** — para que qualquer alteração seja detectável e o hash não revele nada a observador sem o sal (quem detém o sal pode atacar uma mensagem curta por dicionário — rodada 14).
 3. **Que a entrega seja provada por um recibo assinado** — para que existência não seja confundida com transmissão.
 4. **Que o hash seja ancorado numa timechain pública, por meio de uma árvore de Merkle** — para que o próprio tempo seja testemunhado pelo mundo, e não pelo suspeito.
 

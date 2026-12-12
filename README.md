@@ -32,11 +32,11 @@ Add an **optional, open, interoperable Forensic Mode** to email — first for a 
 | # | Pillar | What it proves | What it removes |
 |---|--------|----------------|-----------------|
 | 1 | **Local author signature** | The human author signed this exact content, on their own device, with a key the server never holds | Forgery by a server admin or a compromised cloud |
-| 2 | **Salted cryptographic hash** | This exact body, attachments, and critical headers existed, byte for byte | Silent alteration; brute-force guessing of short messages from a public hash |
+| 2 | **Salted cryptographic hash** | This exact body, attachments, and critical headers existed, byte for byte | Silent alteration; precomputation / guessing of short messages by an observer who lacks the salt (a salt-holder can still dictionary-attack — round 14) |
 | 3 | **Signed delivery receipt** | The recipient (or their server) received *this* hash, at *this* time | "Drawer proof" — a timestamp that proves existence but not transmission or receipt |
 | 4 | **Public timechain anchoring via Merkle trees** | This hash existed no later than a public, immutable, independently verifiable point in time | Backdating, retroactive fabrication, and key-rotation amnesia |
 
-No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Privacy is preserved at 100%. The cost is negligible: one anchor can cover an entire organization, or the entire world, for a period.
+No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Content itself never goes on-chain, but privacy is not 100%: a holder of the salt and the covered headers (both travel with the message) can dictionary-attack a short body, and batch volume can leak metadata — see §2 and research round 14. The cost is negligible: one anchor can cover an entire organization, or the entire world, for a period.
 
 ## The two proofs, stated precisely
 
@@ -85,7 +85,7 @@ FIDO2 / passkeys are **not** a signing mechanism here: WebAuthn signs only `auth
 
 `H = SHA-256(canonical body || attachments || critical headers || salt)`
 
-A random 256-bit salt/nonce per message prevents dictionary and brute-force attacks against short, predictable messages ("Approved.", "Yes."). The hash is the message's fingerprint: any one-byte change produces a completely different hash. The salt is stored with the message (it is not secret — it only prevents precomputation), and the content itself never leaves the mailboxes.
+A fresh random 256-bit salt per message prevents *precomputation* and dictionary attacks by an observer who does **not** hold the salt — e.g. a reader of the public anchor or log alone — and makes identical messages unlinkable by hash. It does **not** prevent a dictionary attack by a salt-holder: the salt is not secret (it travels in a header and in every verification bundle), so anyone holding the salt and the covered headers can test candidate bodies ("Approved.", "Yes.") at one SHA-256 each; the salt adds no work because it is known (measured in the PoC, round 14). Short, predictable bodies must therefore be treated as recoverable by salt-holders, and the bundle as confidential. The hash is the message's fingerprint: any one-byte change produces a completely different hash, and the content itself never leaves the mailboxes.
 
 ### 3. Signed delivery receipt — transmission, not just existence
 

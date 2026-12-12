@@ -32,11 +32,11 @@ Acrescentar ao e-mail um **modo forense opcional, aberto e interoperável** — 
 | Nº | Pilar | O que prova | O que elimina |
 |----|-------|-------------|----------------|
 | 1 | **Assinatura local do autor** | A pessoa autora assinou este conteúdo exato, no próprio dispositivo, com uma chave que o servidor nunca possui | Falsificação por administrador de servidor ou nuvem comprometida |
-| 2 | **Hash criptográfico com sal** | Este corpo, anexos e cabeçalhos críticos exatos existiram, byte a byte | Alteração silenciosa; adivinhação por força bruta de mensagens curtas a partir do hash público |
+| 2 | **Hash criptográfico com sal** | Este corpo, anexos e cabeçalhos críticos exatos existiram, byte a byte | Alteração silenciosa; pré-computação / adivinhação de mensagens curtas por observador sem o sal (quem detém o sal ainda pode atacar por dicionário — rodada 14) |
 | 3 | **Recibo criptográfico de entrega** | O destinatário (ou seu servidor) recebeu *este* hash, *nesta* data | "Prova de gaveta" — um carimbo que prova existência, mas não transmissão nem recebimento |
 | 4 | **Ancoragem em timechain pública via árvores de Merkle** | Este hash existia, no mais tardar, num ponto público, imutável e independentemente verificável no tempo | Retrodatação, fabricação retroativa e amnésia por rotação de chaves |
 
-Nenhum conteúdo de mensagem vai para a cadeia pública. Apenas um hash de 32 bytes — e, periodicamente, apenas a raiz de 32 bytes de uma árvore de Merkle que agrega milhares de mensagens — é ancorado. A privacidade é preservada em 100%. O custo é desprezível: uma âncora pode cobrir uma organização inteira, ou o mundo inteiro, por um período.
+Nenhum conteúdo de mensagem vai para a cadeia pública. Apenas um hash de 32 bytes — e, periodicamente, apenas a raiz de 32 bytes de uma árvore de Merkle que agrega milhares de mensagens — é ancorado. O conteúdo em si nunca vai para a cadeia, mas a privacidade não é 100%: quem detém o sal e os cabeçalhos cobertos (ambos viajam com a mensagem) pode atacar um corpo curto por dicionário, e o volume dos lotes pode vazar metadados — ver a rodada de pesquisa 14. O custo é desprezível: uma âncora pode cobrir uma organização inteira, ou o mundo inteiro, por um período.
 
 ## As duas provas, enunciadas com precisão
 
@@ -85,7 +85,7 @@ FIDO2 / passkeys **não** são um mecanismo de assinatura aqui: o WebAuthn assin
 
 `H = SHA-256(corpo canônico || anexos || cabeçalhos críticos || sal)`
 
-Um sal aleatório de 256 bits por mensagem impede ataques de dicionário e de força bruta contra mensagens curtas e previsíveis ("Aprovado.", "Sim."). O hash é a impressão digital da mensagem: a mudança de um único byte produz um hash completamente diferente. O sal é guardado com a mensagem (não é secreto — apenas impede pré-computação), e o conteúdo em si nunca sai das caixas postais.
+Um sal aleatório novo de 256 bits por mensagem impede a *pré-computação* e ataques de dicionário por observador que **não** detém o sal — por exemplo, quem lê só a âncora ou o log público — e torna mensagens idênticas não vinculáveis pelo hash. Ele **não** impede o ataque de dicionário de quem detém o sal: o sal não é secreto (viaja num cabeçalho e em todo pacote de verificação), então quem detém o sal e os cabeçalhos cobertos testa corpos candidatos ("Aprovado.", "Sim.") a um SHA-256 por candidato; o sal conhecido não acrescenta trabalho (medido no PoC, rodada 14). Corpos curtos e previsíveis devem ser tratados como recuperáveis por detentores do sal, e o pacote como confidencial. O hash é a impressão digital da mensagem: a mudança de um único byte produz um hash completamente diferente, e o conteúdo em si nunca sai das caixas postais.
 
 ### 3. Recibo assinado de entrega — transmissão, não só existência
 
