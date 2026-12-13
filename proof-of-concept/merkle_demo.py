@@ -2484,6 +2484,35 @@ _MAX_SCRIPT_SIZE = 10_000
 _MAX_OPS_PER_SCRIPT = 201
 _MAX_SCRIPT_ELEMENT_SIZE = 520
 _OP_16 = 0x60
+# Round 46: some opcodes fail a scriptSig by their mere presence.
+# The fifteen opcodes disabled in 2010 (splice, bitwise and
+# multiplication forms) are refused by the interpreter before it
+# asks whether the branch executes, so one inside an unexecuted
+# OP_IF branch fails exactly as one in the open does.
+# OP_VERIF / OP_VERNOTIF fail the same way: they sit inside the
+# OP_IF..OP_ENDIF opcode range the interpreter always evaluates,
+# so no branch hides them either. The merely reserved forms
+# (OP_RESERVED, OP_VER, OP_RESERVED1, OP_RESERVED2) and OP_RETURN
+# are the opposite case -- they fail only when executed -- so
+# their presence in a scriptSig proves nothing and is not
+# rejected here. Bytes inside a data push are not opcodes, and
+# the change output's scriptPubKey is not executed at creation,
+# so the same bytes there still verify (round 45's line).
+# Reproduced before the fix: anchors whose scriptSig carries
+# OP_CAT, OP_CAT inside an unexecuted branch, OP_VERIF,
+# OP_VERNOTIF inside an unexecuted branch, or OP_LSHIFT each
+# verified as included with an honest branch, in blocks whose
+# validation fails on that input.
+_DISABLED_OPCODES = {
+    0x7E: "OP_CAT", 0x7F: "OP_SUBSTR", 0x80: "OP_LEFT",
+    0x81: "OP_RIGHT", 0x83: "OP_INVERT", 0x84: "OP_AND",
+    0x85: "OP_OR", 0x86: "OP_XOR", 0x8D: "OP_2MUL",
+    0x8E: "OP_2DIV", 0x95: "OP_MUL", 0x96: "OP_DIV",
+    0x97: "OP_MOD", 0x98: "OP_LSHIFT", 0x99: "OP_RSHIFT",
+}
+_ALWAYS_FAILING_OPCODES = {
+    0x65: "OP_VERIF", 0x66: "OP_VERNOTIF",
+}
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2529,7 +2558,11 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     Returns a description, or None within the limits: script
     size, non-push operation count (opcodes above OP_16,
     push payloads never counted), pushed element size, and
-    truncated pushes the interpreter cannot read.
+    truncated pushes the interpreter cannot read. Round 46
+    adds the opcodes that fail by presence alone -- the
+    fifteen disabled forms and OP_VERIF / OP_VERNOTIF, in
+    unexecuted branches too -- checked in interpreter order
+    (operation count first, then the disabled refusal).
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
@@ -2562,6 +2595,16 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                     return (f"carries more than "
                             f"{_MAX_OPS_PER_SCRIPT} non-push "
                             "operations")
+            if opcode in _DISABLED_OPCODES:
+                return (f"carries the disabled opcode "
+                        f"{_DISABLED_OPCODES[opcode]} "
+                        f"(0x{opcode:02x}), which fails script "
+                        "execution even in an unexecuted branch")
+            if opcode in _ALWAYS_FAILING_OPCODES:
+                return (f"carries "
+                        f"{_ALWAYS_FAILING_OPCODES[opcode]} "
+                        f"(0x{opcode:02x}), which fails script "
+                        "execution even in an unexecuted branch")
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
@@ -2956,6 +2999,17 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     521-byte push, 10,027 bytes of pushes and a truncated push
     each verified as included. Output scripts are not executed
     at creation and are not held to these limits.
+
+    Round 46 adds the opcodes that fail a scriptSig by presence
+    alone: the fifteen disabled forms and OP_VERIF /
+    OP_VERNOTIF are refused even inside an unexecuted branch,
+    so a scriptSig carrying one -- OP_CAT in the open or under
+    OP_0 OP_IF, OP_VERIF, OP_VERNOTIF under OP_0 OP_IF,
+    OP_LSHIFT, each reproduced as verifying before the fix --
+    sits in no block. The merely reserved forms and OP_RETURN
+    fail only when executed, so their presence is not rejected;
+    neither are disabled bytes inside a push payload or in an
+    output script, which is not executed at creation.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3043,7 +3097,9 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # scriptSig is executed at block validation, so size, op
     # count, element size and truncated pushes are decidable
     # from the bytes alone; output scripts, not executed at
-    # creation, are deliberately not held to them.
+    # creation, are deliberately not held to them. Round 46
+    # joins them: disabled opcodes and OP_VERIF / OP_VERNOTIF
+    # fail by presence, unexecuted branches included.
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(txin["script_sig"])
         if violation is not None:
@@ -3154,7 +3210,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41/42/43/44/45: nor a block containing an
+        # Round 39/40/41/42/43/44/45/46: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3162,7 +3218,8 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         # coinbase, transactions before the anchor; SegWit
         # before mainnet activation; legacy sigop cost past
         # the whole-block cap; scriptSig past the execution
-        # limits). The constructor's own
+        # limits or carrying an opcode that fails by presence).
+        # The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
             parsed_tx, height=height, index=index,
@@ -3304,7 +3361,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41/42/43/44/45: inclusion is not intrinsic
+        # Round 39/40/41/42/43/44/45/46: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3312,7 +3369,8 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # count, coinbase, transactions before the anchor) and
         # a SegWit form before the pinned mainnet's activation
         # and a legacy sigop cost past the whole-block cap
-        # and a scriptSig past the execution limits
+        # and a scriptSig past the execution limits or carrying
+        # an opcode that fails by presence
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
         # included before its fix.
@@ -3424,6 +3482,12 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     each input scriptSig is executed at block validation
     whatever output it spends. Output scripts are not executed
     at creation and are not held to these limits.
+
+    Round 46: intrinsic validity also refuses a scriptSig
+    carrying a disabled opcode or OP_VERIF / OP_VERNOTIF,
+    which fail script execution by presence alone, unexecuted
+    branches included; reserved forms and OP_RETURN, which
+    fail only when executed, are not refused on presence.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,

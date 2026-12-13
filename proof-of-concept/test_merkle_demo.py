@@ -4335,3 +4335,115 @@ def test_anchor_scriptsig_must_fit_execution_limits():
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
         assert ok, why
+
+
+def test_anchor_scriptsig_disabled_opcodes_fail_by_presence():
+    # Round 46: some opcodes fail a scriptSig by their mere
+    # presence. The fifteen disabled forms are refused before
+    # the interpreter asks whether the branch executes, and
+    # OP_VERIF / OP_VERNOTIF sit in the always-evaluated
+    # OP_IF..OP_ENDIF range, so no branch hides any of them.
+    # Reproduced before the fix: scriptSigs carrying OP_CAT,
+    # OP_CAT inside an unexecuted branch, OP_VERIF,
+    # OP_VERNOTIF inside an unexecuted branch, and OP_LSHIFT
+    # each verified as included with an honest branch. The
+    # merely reserved forms and OP_RETURN fail only when
+    # executed, disabled bytes inside a push payload are data,
+    # and an output script is not executed at creation -- none
+    # of those is rejected on presence.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        # Splice the scriptSig: version(4) + input count(1) +
+        # outpoint(36), then the script length varint (0 here).
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an unexecutable anchor")
+
+    # Every disabled opcode rejects, named, in the open and
+    # inside an unexecuted branch alike.
+    disabled = {
+        0x7E: "OP_CAT", 0x7F: "OP_SUBSTR", 0x80: "OP_LEFT",
+        0x81: "OP_RIGHT", 0x83: "OP_INVERT", 0x84: "OP_AND",
+        0x85: "OP_OR", 0x86: "OP_XOR", 0x8D: "OP_2MUL",
+        0x8E: "OP_2DIV", 0x95: "OP_MUL", 0x96: "OP_DIV",
+        0x97: "OP_MOD", 0x98: "OP_LSHIFT", 0x99: "OP_RSHIFT",
+    }
+    for opcode, name in disabled.items():
+        for script_sig in (bytes([opcode]),
+                           b"\x00\x63" + bytes([opcode]) + b"\x68"):
+            ok, why = verdict(with_scriptsig(script_sig))
+            assert not ok and "scriptSig" in why \
+                and name in why and "disabled" in why, why
+    embed_refuses(with_scriptsig(b"\x7e"))
+    embed_refuses(with_scriptsig(b"\x00\x63\x7e\x68"))
+    # OP_VERIF / OP_VERNOTIF fail wherever they appear too.
+    for opcode, name in ((0x65, "OP_VERIF"),
+                         (0x66, "OP_VERNOTIF")):
+        for script_sig in (bytes([opcode]),
+                           b"\x00\x63" + bytes([opcode]) + b"\x68"):
+            ok, why = verdict(with_scriptsig(script_sig))
+            assert not ok and "scriptSig" in why \
+                and name in why, why
+    embed_refuses(with_scriptsig(b"\x65"))
+    # The neighbours that only fail when executed are not
+    # refused on presence: reserved forms and OP_RETURN in an
+    # unexecuted branch, and OP_SIZE / OP_EQUAL beside the
+    # disabled ranges, still verify.
+    for script_sig in (b"\x00\x63\x50\x68",   # OP_RESERVED
+                       b"\x00\x63\x62\x68",   # OP_VER
+                       b"\x00\x63\x89\x68",   # OP_RESERVED1
+                       b"\x00\x63\x8a\x68",   # OP_RESERVED2
+                       b"\x00\x63\x6a\x68",   # OP_RETURN
+                       b"\x51\x82",           # OP_SIZE
+                       b"\x51\x51\x87"):      # OP_EQUAL
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # Disabled bytes inside a push payload are data, not
+    # opcodes, and the same opcodes in the change output's
+    # scriptPubKey -- not executed at creation -- still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x7e\x65\x98"))
+    assert ok, why
+    for change in (b"\x7e", b"\x65", b"\x00\x63\x98\x68"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
