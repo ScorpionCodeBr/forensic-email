@@ -591,6 +591,82 @@ def chain_time_valid(chain: list[dict]) -> bool:
     return True
 
 
+def verify_header_chain(chain: list[dict],
+                        from_height: int | None = None,
+                        through_height: int | None = None) -> tuple[bool, str]:
+    """Internal-consistency check of a supplied header list (round 20).
+
+    Until this round the verifier read times and hashes out of the
+    header list at face value: it never checked that the list is one
+    chain. A list with a broken prev_hash link, a missing block
+    (median windows silently computed over the wrong blocks), a
+    duplicated or reordered height, or a BIP 113-invalid stamp
+    verified exactly like an honest one — reproduced before fixing.
+    Every quantity in [F, A] is read from these headers, so their
+    mutual consistency is checkable and therefore must be checked
+    (the round-18 rule, applied to the headers themselves).
+
+    Checks, over the headers in [from_height, through_height]
+    (the whole list by default): non-empty; every header carries an
+    integer height and time and 32-byte hash / prev_hash /
+    merkle_root; heights are consecutive and ascending; each
+    prev_hash equals the previous header's hash; every block with
+    11 predecessors in the list satisfies BIP 113 (time exceeds
+    the median of the previous 11). The issuance verifier scopes
+    this to the headers it actually relies on — h_F - 10 (the
+    freshness median window) through h_A + K_A (the anchor median
+    window): headers outside that range are not evidence for the
+    window, and the skew measurements deliberately restamp only
+    through h_A + K_A, leaving a counterfactual tail that no
+    verifier reads.
+
+    Honest limit: this proves internal consistency only. It does
+    NOT prove proof-of-work, difficulty, most-work, or which chain
+    this is — a fabricated but self-consistent list passes, exactly
+    as a simulated chain does. A production verifier must validate
+    PoW and chain identity from its own header source / checkpoint
+    (§8.4); this check stops tampering with, or accidental
+    corruption of, a header list, not inventing one wholesale.
+    Returns (ok, reason).
+    """
+    if not chain:
+        return False, "supplied header list is empty"
+    scoped = [(i, h) for i, h in enumerate(chain)
+              if isinstance(h.get("height"), int)
+              and not isinstance(h.get("height"), bool)
+              and (from_height is None or h["height"] >= from_height)
+              and (through_height is None or h["height"] <= through_height)]
+    if not scoped:
+        return False, "supplied headers do not cover the relied-on range"
+    for pos, (i, header) in enumerate(scoped):
+        height, time = header.get("height"), header.get("time")
+        if (not isinstance(height, int) or isinstance(height, bool)
+                or not isinstance(time, int) or isinstance(time, bool)):
+            return False, f"header at position {i} has a non-integer height or time"
+        for field in ("hash", "prev_hash", "merkle_root"):
+            value = header.get(field)
+            if not isinstance(value, bytes) or len(value) != 32:
+                return False, (f"header at height {height} carries no "
+                               f"32-byte {field}")
+        if pos:
+            prev = scoped[pos - 1][1]
+            if height != prev["height"] + 1:
+                return False, (f"header heights are not consecutive: "
+                               f"{prev['height']} followed by {height} "
+                               "(missing, duplicated or reordered block)")
+            if not hmac.compare_digest(header["prev_hash"], prev["hash"]):
+                return False, (f"header at height {height} does not link "
+                               "to its predecessor: prev_hash does not "
+                               "equal the previous header's hash")
+        if i >= 11:
+            median = sorted(h["time"] for h in chain[i - 11:i])[5]
+            if time <= median:
+                return False, (f"header at height {height} violates "
+                               "BIP 113: its time does not exceed the "
+                               "median of the previous 11 blocks")
+    return True, "header list is one consecutive, linked, BIP 113-valid chain"
+
+
 def skew_chain_minimum_legal(chain: list[dict], from_height: int,
                              through_height: int) -> None:
     """Restamp blocks from `from_height` to `through_height` at the
@@ -1372,12 +1448,19 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
 
     Returns {"ok", "window", "gap_blocks", "reason",
     "freshness_checked_against_chain", "anchor_checked_against_chain",
-    "anchor_time_delayed", "window_width", "window_width_cap",
-    "window_width_cap_checked"}. This is the window arithmetic given
+    "header_chain_checked", "anchor_time_delayed", "window_width",
+    "window_width_cap", "window_width_cap_checked"}. This is the
+    window arithmetic given
     h_A; whether the root really sits in block h_A is the inclusion
     check in verify_issued_message (round 19), which is the full
     bundle verifier. Checks, in order:
-      1. Headers are supplied and B_F is a real block hash at height
+      1. Headers are supplied, they form one internally consistent
+         chain (verify_header_chain, round 20: consecutive heights,
+         prev_hash linkage, BIP 113 — a tampered, gapped or
+         reordered header list previously verified like an honest
+         one; internal consistency is not proof-of-work or chain
+         identity, which remain the verifier's own source/checkpoint),
+         and B_F is a real block hash at height
          h_F on the chain, and the bundle's freshness time equals
          the median-time-past at h_F recomputed from those headers
          (round 18: the bundle's "time" field is never trusted —
@@ -1390,7 +1473,11 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
          window is still reported, unchecked.
       2. Freshness and anchor are on the same chain, and the anchor
          is on an external public chain.
-      3. 0 <= h_A - h_F <= G_max, where the enforced G_max is the
+      3. 1 <= h_A - h_F <= G_max (gap 0, a same-block anchor, is
+         not issuable — §8.3, round 19; the verifier previously
+         still accepted it when the freshness record was taken
+         after the anchor was embedded, round 20), where the
+         enforced G_max is the
          smaller of the bundle's value and `published_g_max`, the
          per-chain value the verifier knows independently of the
          bundle (reference 6). Round 18: trusting the bundle's
@@ -1421,6 +1508,7 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
+              "header_chain_checked": False,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
@@ -1430,6 +1518,17 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     g_max = min(freshness.get("g_max", G_MAX_REFERENCE), published_g_max)
 
     if chain is not None:
+        # Only the headers the window is read from are evidence:
+        # h_F - 10 (freshness median) through h_A + K_A (anchor
+        # median). Check exactly those as one chain (round 20).
+        relied_through = max(h_f, anchor.get("block_height", 0) + k_a)
+        chain_ok, chain_why = verify_header_chain(
+            chain, from_height=h_f - 10, through_height=relied_through)
+        if not chain_ok:
+            result["reason"] = ("supplied headers are not one valid "
+                                f"chain: {chain_why}")
+            return result
+        result["header_chain_checked"] = True
         header = header_at(chain, h_f)
         if header is None or header["hash"].hex() != freshness["block_hash"]:
             result["reason"] = ("freshness block hash is not a real block hash "
@@ -1463,6 +1562,14 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     result["gap_blocks"] = gap
     if gap < 0:
         result["reason"] = "anchor block precedes the freshness block"
+        return result
+    if gap == 0:
+        result["reason"] = ("anchor block is the freshness block "
+                            "(gap 0): a same-block anchor is not "
+                            "issuable, because the anchor transaction "
+                            "in block h_F would change that block's "
+                            "Merkle root and therefore B_F itself "
+                            "(§8.3); the earliest anchor is h_F + 1")
         return result
     if gap > g_max:
         result["reason"] = (f"anchor gap {gap} blocks exceeds the enforced "
@@ -1558,6 +1665,7 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
     base = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
             "freshness_checked_against_chain": False,
             "anchor_checked_against_chain": False,
+            "header_chain_checked": False,
             "anchor_time_delayed": False,
             "window_width": None, "window_width_cap": None,
             "window_width_cap_checked": False}
@@ -1744,7 +1852,7 @@ def main() -> None:
     # at h_A + 6 is the median of the 11 block times around h_A and
     # one low stamp moves it by at most one block interval.
     chain_low = simulated_chain(900_000, claimed_send - 20 * 600, 40)
-    restamp_block(chain_low, h_a, claimed_send)  # anchor stamped 1 h low
+    restamp_block(chain_low, h_a, claimed_send + 1)  # lowest legal stamp, ~1 h low
     low_anchor = embed_anchor(chain_low, h_a, root8)
     s_late = claimed_send + 1800  # honestly issued 30 min after freshness
     res_low = verify_issued_message(leaf8, proof8, low_anchor, freshness,
@@ -1763,6 +1871,20 @@ def main() -> None:
     res_inv = verify_issued_message(leaf8, proof8, invented, freshness,
                                     claimed_send, chain)
     print(f"  invented anchor, never mined: {'✓ VERIFIED (BUG)' if res_inv['ok'] else '✗ correctly rejected: ' + res_inv['reason']}")
+
+    # Attack 6 — tampered header list (research round 20): break a
+    # prev_hash link in the headers the verifier is handed. Before
+    # round 20 the verifier read times/hashes at face value and this
+    # verified like the honest chain; now the header list itself
+    # must be one consecutive, linked, BIP 113-valid chain (internal
+    # consistency only — proof-of-work and chain identity remain the
+    # verifier's own source, §8.4).
+    import copy as _copy
+    tampered_chain = _copy.deepcopy(chain)
+    tampered_chain[30]["prev_hash"] = bytes(32)
+    res_hdr = verify_issuance_window(claimed_send, freshness, anchor8,
+                                     tampered_chain)
+    print(f"  tampered header list:        {'✓ VERIFIED (BUG)' if res_hdr['ok'] else '✗ correctly rejected: ' + res_hdr['reason']}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours

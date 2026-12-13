@@ -548,12 +548,14 @@ def test_issuance_verifies_when_anchor_block_stamped_low():
     from merkle_demo import (anchor_root, header_at, restamp_block,
                              verify_issued_message, verify_time_claim)
     # Honest claim: issued 30 min after the freshness block, anchored
-    # 60 min after it — but the anchor block is stamped 60 min low,
-    # i.e. at the freshness block's own time.
+    # 60 min after it — but the anchor block is stamped ~60 min low,
+    # at the lowest stamp BIP 113 accepts (previous-11 median + 1 s;
+    # exactly 60 min low would equal that median and be invalid —
+    # round 20's header-chain check caught that off-by-one here).
     t_f = 1_700_000_000 + 20 * 600
     leaf, proof, anchor, freshness, s, chain = _honest_issuance(claimed=t_f + 1800)
     h_a = anchor["block_height"]
-    restamp_block(chain, h_a, t_f)
+    restamp_block(chain, h_a, t_f + 1)
     anchor = dict(anchor)
     anchor["block_time"] = header_at(chain, h_a)["time"]
     # The old raw-timestamp rule false-rejects this honest bundle.
@@ -612,7 +614,9 @@ def test_sustained_low_stamp_skew_still_rejects():
     anchor["block_time"] = header_at(chain, h_a)["time"]
     res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
     assert not res["ok"]
-    assert "after the anchor time A" in res["reason"]
+    # Round 20: the verifier now rejects this consensus-invalid
+    # header list outright, before the window arithmetic.
+    assert "BIP 113" in res["reason"]
     assert not verify_time_claim(s, anchor)
 
 
@@ -1792,3 +1796,84 @@ def test_honest_bundle_reports_anchor_checked():
     res2 = verify_issued_message(leaf, proof, bare, freshness, s, chain,
                                  require_anchor_inclusion=False)
     assert res2["ok"] and res2["anchor_checked_against_chain"] is False
+
+
+# ---------------------------------------------------------------------------
+# Round 20 (2026-12-13): the header list itself, and gap 0 enforced.
+# Round 19 left the headers asserted; the verifier read times/hashes
+# at face value, so a header list with a broken prev_hash link, a
+# missing block, or a reordered height verified like an honest one.
+# And §8.3's gap lower bound of 1 was spec-only: taking the freshness
+# record after embedding the anchor in the same block verified ok.
+# ---------------------------------------------------------------------------
+
+def test_gap_zero_anchor_rejected_even_taken_after_embedding():
+    from merkle_demo import (embed_anchor, freshness_record,
+                             simulated_chain, verify_issuance_window)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    anchor = embed_anchor(chain, 900_040, secrets.token_bytes(32))
+    # Freshness read after the anchor is already in block h_F: the
+    # post-hoc shape round 19's test did not cover. Before round 20
+    # this returned ok=True with gap_blocks == 0.
+    freshness = freshness_record(chain, 900_040)
+    res = verify_issuance_window(freshness["time"] + 600, freshness,
+                                 anchor, chain)
+    assert not res["ok"] and res["gap_blocks"] == 0
+    assert "gap 0" in res["reason"] and "not" in res["reason"]
+
+
+def test_verify_header_chain_accepts_honest_and_rejects_tampering():
+    import copy
+    from merkle_demo import simulated_chain, verify_header_chain
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    ok, _ = verify_header_chain(chain)
+    assert ok
+    assert not verify_header_chain([])[0]
+    broken = copy.deepcopy(chain)
+    broken[50]["prev_hash"] = bytes(32)
+    ok, why = verify_header_chain(broken)
+    assert not ok and "does not link" in why
+    missing = copy.deepcopy(chain)
+    del missing[45]
+    ok, why = verify_header_chain(missing)
+    assert not ok and "not consecutive" in why
+    reordered = copy.deepcopy(chain)
+    reordered[40], reordered[41] = reordered[41], reordered[40]
+    assert not verify_header_chain(reordered)[0]
+    duplicated = copy.deepcopy(chain)
+    duplicated[41] = copy.deepcopy(duplicated[40])
+    assert not verify_header_chain(duplicated)[0]
+    # BIP 113: stamp a block at/below the previous-11 median. Linkage
+    # and heights stay intact, so only the time rule can catch it.
+    invalid_time = copy.deepcopy(chain)
+    median = sorted(h["time"] for h in invalid_time[29:40])[5]
+    invalid_time[40]["time"] = median
+    ok, why = verify_header_chain(invalid_time)
+    assert not ok and "BIP 113" in why
+    malformed = copy.deepcopy(chain)
+    malformed[40]["merkle_root"] = b"short"
+    assert not verify_header_chain(malformed)[0]
+
+
+def test_issuance_window_rejects_tampered_header_list():
+    import copy
+    from merkle_demo import verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    honest = verify_issuance_window(s, freshness, anchor, chain)
+    assert honest["ok"] and honest["header_chain_checked"] is True
+    def _at(c, height):
+        return next(h for h in c if h["height"] == height)
+    for mutate in (
+            lambda c: _at(c, freshness["height"] + 6).__setitem__(
+                "prev_hash", bytes(32)),
+            lambda c: c.__delitem__(
+                next(i for i, h in enumerate(c)
+                     if h["height"] == freshness["height"] + 3)),
+            lambda c: _at(c, freshness["height"] + 2).__setitem__(
+                "height", 999_999)):
+        bad = copy.deepcopy(chain)
+        mutate(bad)
+        res = verify_issuance_window(s, freshness, anchor, bad)
+        assert not res["ok"], res
+        assert "not one valid chain" in res["reason"]
+        assert res["header_chain_checked"] is False

@@ -47,6 +47,7 @@ from merkle_demo import (
     merkle_root,
     message_hash,
     verify_issued_message,
+    verify_header_chain,
     verify_issuance_window,
     verify_time_claim,
 )
@@ -241,3 +242,12 @@ def test_freshness_record_names_the_signet_chain():
     res = verify_issuance_window(freshness["time"] + 3600, freshness, anchor, chain)
     assert not res["ok"]
     assert "different chains" in res["reason"]
+
+
+def test_signet_headers_form_one_valid_chain():
+    # Round 20: the frozen real Signet headers must pass the same
+    # internal-consistency check the verifier now enforces
+    # (consecutive heights, prev_hash linkage, BIP 113).
+    _, _, chain = _load()
+    ok, why = verify_header_chain(chain)
+    assert ok, why
