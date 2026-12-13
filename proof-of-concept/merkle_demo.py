@@ -766,6 +766,143 @@ def verify_header_chain(chain: list[dict],
     return True, "header list is one consecutive, linked, BIP 113-valid chain"
 
 
+# ---------------------------------------------------------------------------
+# 7b. Proof-of-work on real 80-byte headers (round 22)
+# ---------------------------------------------------------------------------
+# Round 20 checked the relied-on headers as one internally consistent
+# chain and stated the honest limit: a fabricated but self-consistent
+# list passes, because nothing checked work. This section checks the
+# work — with one trap stated plainly. Checking only "hash <= target
+# from the header's own nBits" proves nothing: the fabricator sets
+# nBits to the easiest encoding (0x207fffff, target ~2^255) and mines
+# each invented header in a couple of hashes. The target must also sit
+# at or below a ceiling the VERIFIER configures for the chain it means
+# to check (its pow limit / expected difficulty regime), exactly as
+# G_max is enforced as the smaller of the bundle's and the published
+# value (round 18). The ceiling is chain configuration, not a universal
+# constant: the frozen Signet headers carry bits 0x1d14828b, whose
+# target is ABOVE the mainnet pow limit (0x1d00ffff), so a mainnet
+# ceiling correctly rejects Signet headers and vice versa the ceiling
+# must be chosen per chain. What this still does not prove: most-work
+# / chain identity (a minority fork at the same difficulty passes),
+# the difficulty-retarget schedule, and Signet's block-signing rule.
+# Those remain the verifier's own header source and checkpoint (§8.4).
+
+BITCOIN_POW_LIMIT_BITS = 0x1D00FFFF  # mainnet pow limit, compact form
+
+
+def compact_target(bits: int) -> int | None:
+    """Decode nBits to its target, or None if the encoding is invalid.
+
+    Follows the consensus compact decoding: exponent in the top byte,
+    23-bit mantissa below it, a sign bit that makes a nonzero mantissa
+    negative (invalid), and overflow encodings (exponent > 34, or a
+    mantissa too wide for the exponent) invalid. A zero target is
+    invalid too: no hash meets it, and accepting the encoding would
+    only hide a malformed header behind a PoW failure.
+    """
+    if not _is_int(bits) or not (0 <= bits <= 0xFFFFFFFF):
+        return None
+    exponent = bits >> 24
+    mantissa = bits & 0x007FFFFF
+    if mantissa and bits & 0x00800000:
+        return None  # negative target
+    if (exponent > 34
+            or (mantissa > 0xFF and exponent > 33)
+            or (mantissa > 0xFFFF and exponent > 32)):
+        return None  # overflow
+    if exponent <= 3:
+        target = mantissa >> (8 * (3 - exponent))
+    else:
+        target = mantissa << (8 * (exponent - 3))
+    return target or None
+
+
+def parse_block_header(raw: bytes) -> dict | None:
+    """Parse an 80-byte block header; None if it is not 80 bytes.
+
+    Hash fields are returned in display order (the byte-reversed form
+    block explorers print and this PoC's header dicts carry), so they
+    compare directly against a header dict's hash / prev_hash /
+    merkle_root. The block hash is the double-SHA-256 of the 80 bytes.
+    """
+    if not isinstance(raw, bytes) or len(raw) != 80:
+        return None
+    digest = hashlib.sha256(hashlib.sha256(raw).digest()).digest()
+    return {
+        "version": int.from_bytes(raw[0:4], "little"),
+        "prev_hash": raw[4:36][::-1],
+        "merkle_root": raw[36:68][::-1],
+        "time": int.from_bytes(raw[68:72], "little"),
+        "bits": int.from_bytes(raw[72:76], "little"),
+        "nonce": int.from_bytes(raw[76:80], "little"),
+        "hash": digest[::-1],
+    }
+
+
+def verify_header_pow(chain: list[dict], max_target: int,
+                      from_height: int | None = None,
+                      through_height: int | None = None) -> tuple[bool, str]:
+    """Check proof-of-work on the relied-on real headers (round 22).
+
+    Every header in [from_height, through_height] must carry its raw
+    80-byte header as `header_bytes`; the parsed fields must equal the
+    header dict's hash / prev_hash / merkle_root / time (the dict may
+    not state different values than the bytes that were worked on);
+    the nBits target must decode, must not exceed `max_target` — the
+    verifier-configured ceiling for this chain, without which an
+    easy-bits fabrication mines itself in a couple of hashes — and
+    the block hash must meet the target. `max_target` is verifier
+    configuration, so nonsense raises instead of rejecting (round 21).
+    Returns (ok, reason).
+    """
+    if not _is_int(max_target) or max_target <= 0:
+        raise ValueError("PoW target ceiling must be a positive integer")
+    if not isinstance(chain, list) or not chain:
+        return False, "supplied header list is empty"
+    for i, header in enumerate(chain):
+        if not isinstance(header, dict) or not _is_int(header.get("height")):
+            return False, (f"entry at position {i} in the supplied "
+                           "header list is not a header with an "
+                           "integer height")
+        if i and header["height"] <= chain[i - 1]["height"]:
+            return False, ("header heights do not strictly ascend "
+                           "through the supplied list")
+    scoped = [h for h in chain
+              if (from_height is None or h["height"] >= from_height)
+              and (through_height is None or h["height"] <= through_height)]
+    if not scoped:
+        return False, "supplied headers do not cover the relied-on range"
+    if from_height is not None and scoped[0]["height"] != from_height:
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range from height {from_height}")
+    for header in scoped:
+        height = header["height"]
+        parsed = parse_block_header(header.get("header_bytes"))
+        if parsed is None:
+            return False, (f"header at height {height} carries no "
+                           "80-byte header_bytes; proof-of-work "
+                           "cannot be checked from stated fields")
+        for field in ("hash", "prev_hash", "merkle_root", "time"):
+            if header.get(field) != parsed[field]:
+                return False, (f"header at height {height} states a "
+                               f"{field} that does not match its "
+                               "80-byte header")
+        target = compact_target(parsed["bits"])
+        if target is None:
+            return False, (f"header at height {height} carries an "
+                           "invalid nBits target encoding")
+        if target > max_target:
+            return False, (f"header at height {height} claims a "
+                           "target above the verifier's ceiling for "
+                           "this chain (easy-bits fabrication or the "
+                           "wrong chain)")
+        if int.from_bytes(parsed["hash"], "big") > target:
+            return False, (f"header at height {height} does not meet "
+                           "its proof-of-work target")
+    return True, "relied-on headers meet proof-of-work under the ceiling"
+
+
 def skew_chain_minimum_legal(chain: list[dict], from_height: int,
                              through_height: int) -> None:
     """Restamp blocks from `from_height` to `through_height` at the
@@ -1564,12 +1701,14 @@ def freshness_record(chain: list[dict], height: int,
 def verify_issuance_window(claimed_send_time: int, freshness: dict,
                            anchor: dict, chain: list[dict] | None = None,
                            k_a: int = K_A_REFERENCE,
-                           published_g_max: int = G_MAX_REFERENCE) -> dict:
+                           published_g_max: int = G_MAX_REFERENCE,
+                           pow_max_target: int | None = None) -> dict:
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
     "freshness_checked_against_chain", "anchor_checked_against_chain",
-    "header_chain_checked", "anchor_time_delayed", "window_width",
+    "header_chain_checked", "header_pow_checked",
+    "anchor_time_delayed", "window_width",
     "window_width_cap", "window_width_cap_checked"}. This is the
     window arithmetic given
     h_A; whether the root really sits in block h_A is the inclusion
@@ -1622,6 +1761,17 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     A bundle that fails here may still verify as a basic timestamp
     (S <= A); the issuance-window claim is what is rejected.
 
+    Round 22: with `pow_max_target` set (the verifier's configured
+    target ceiling for this chain), the relied-on headers must also
+    carry their 80-byte headers and meet proof-of-work under that
+    ceiling (verify_header_pow) — internal consistency alone let a
+    fabricated list pass, and a target taken from the header's own
+    nBits alone would let an easy-bits fabrication mine itself.
+    Without it, PoW is reported unchecked
+    (`header_pow_checked` False), never silently assumed: the
+    simulated chain has no work to check, and a production verifier
+    must set the ceiling for the chain it means to check.
+
     Round 21: the bundle is untrusted input, so malformed fields
     reject with a reason instead of raising — a verifier that
     crashes on `g_max: "999"` or a missing height has no defined
@@ -1636,10 +1786,14 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
         raise ValueError("confirmation delay K_A must be an integer >= 0")
     if not _is_int(published_g_max) or published_g_max < 0:
         raise ValueError("published G_max must be an integer >= 0")
+    if pow_max_target is not None and (not _is_int(pow_max_target)
+                                       or pow_max_target <= 0):
+        raise ValueError("PoW target ceiling must be a positive integer")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
               "header_chain_checked": False,
+              "header_pow_checked": False,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
@@ -1683,6 +1837,15 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                                 f"chain: {chain_why}")
             return result
         result["header_chain_checked"] = True
+        if pow_max_target is not None:
+            pow_ok, pow_why = verify_header_pow(
+                chain, pow_max_target, from_height=h_f - 10,
+                through_height=relied_through)
+            if not pow_ok:
+                result["reason"] = (f"proof-of-work check failed: "
+                                    f"{pow_why}")
+                return result
+            result["header_pow_checked"] = True
         header = header_at(chain, h_f)
         if header is None or header["hash"].hex() != freshness.get("block_hash"):
             result["reason"] = ("freshness block hash is not a real block hash "
@@ -1797,7 +1960,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           chain: list[dict] | None = None,
                           k_a: int = K_A_REFERENCE,
                           published_g_max: int = G_MAX_REFERENCE,
-                          require_anchor_inclusion: bool = True) -> dict:
+                          require_anchor_inclusion: bool = True,
+                          pow_max_target: int | None = None) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
@@ -1820,6 +1984,7 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
             "freshness_checked_against_chain": False,
             "anchor_checked_against_chain": False,
             "header_chain_checked": False,
+            "header_pow_checked": False,
             "anchor_time_delayed": False,
             "window_width": None, "window_width_cap": None,
             "window_width_cap_checked": False}
@@ -1833,12 +1998,14 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
             return base
         result = verify_issuance_window(
             claimed_send_time, freshness, anchor, chain, k_a=k_a,
-            published_g_max=published_g_max)
+            published_g_max=published_g_max,
+            pow_max_target=pow_max_target)
         result["anchor_checked_against_chain"] = True
         return result
     return verify_issuance_window(claimed_send_time, freshness, anchor,
                                   chain, k_a=k_a,
-                                  published_g_max=published_g_max)
+                                  published_g_max=published_g_max,
+                                  pow_max_target=pow_max_target)
 
 
 # ---------------------------------------------------------------------------
@@ -2063,6 +2230,31 @@ def main() -> None:
     res_malformed = verify_issuance_window(
         claimed_send, dict(freshness, g_max="999"), anchor8, chain)
     print(f"  malformed bundle (g_max str):{'✓ VERIFIED (BUG)' if res_malformed['ok'] else '✗ correctly rejected: ' + res_malformed['reason']}")
+
+    # Attack 8 — easy-bits fabricated header (round 22): invent a
+    # header, set nBits to the easiest encoding (0x207fffff, target
+    # ~2^255), and mine it in a couple of hashes. It meets its own
+    # target, so "hash <= target from nBits" alone proves nothing;
+    # the verifier's configured ceiling for the chain rejects it.
+    easy_bits = 0x207FFFFF
+    nonce = 0
+    while True:
+        raw = ((1).to_bytes(4, "little") + bytes(32) + bytes(32)
+               + claimed_send.to_bytes(4, "little")
+               + easy_bits.to_bytes(4, "little")
+               + nonce.to_bytes(4, "little"))
+        parsed = parse_block_header(raw)
+        if int.from_bytes(parsed["hash"], "big") <= compact_target(easy_bits):
+            break
+        nonce += 1
+    fake = [{"height": 1, "hash": parsed["hash"],
+             "prev_hash": parsed["prev_hash"],
+             "merkle_root": parsed["merkle_root"],
+             "time": parsed["time"], "header_bytes": raw}]
+    pow_ok, pow_why = verify_header_pow(
+        fake, compact_target(BITCOIN_POW_LIMIT_BITS))
+    print(f"  easy-bits fabricated header (mined in {nonce + 1} hashes): "
+          f"{'✓ VERIFIED (BUG)' if pow_ok else '✗ correctly rejected: ' + pow_why}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours

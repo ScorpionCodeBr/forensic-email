@@ -1961,3 +1961,71 @@ def test_malformed_bundle_fields_reject_instead_of_crashing():
     res = verify_issued_message(leaf, proof, string_left, freshness, s,
                                 chain)
     assert not res["ok"] and "malformed" in res["reason"]
+
+
+# ---------------------------------------------------------------------------
+# Round 22 — proof-of-work: internal consistency (round 20) let a
+# fabricated header list pass, and "hash <= target from the header's own
+# nBits" alone would too (easy bits mine themselves). The target must
+# also sit under a ceiling the verifier configures for the chain.
+# ---------------------------------------------------------------------------
+
+def test_compact_target_decoding_and_invalid_encodings():
+    from merkle_demo import BITCOIN_POW_LIMIT_BITS, compact_target
+    # Mainnet pow limit: 0xffff * 2^208.
+    assert compact_target(BITCOIN_POW_LIMIT_BITS) == 0xFFFF << 208
+    assert compact_target(0x207FFFFF) == 0x7FFFFF << 232  # easiest
+    assert compact_target(0x0300FFFF) == 0xFFFF
+    # Negative, overflow, zero and malformed encodings are invalid.
+    for bits in (0x1D80FFFF, 0x2300FFFF, 0x2200FFFF, 0x21010000,
+                 0, 0x1D000000, -1, 0x1_0000_0000, "1d00ffff", True):
+        assert compact_target(bits) is None, hex(bits) if isinstance(bits, int) else bits
+
+
+def test_easy_bits_fabrication_meets_own_target_but_not_the_ceiling():
+    import copy
+    from merkle_demo import (BITCOIN_POW_LIMIT_BITS, compact_target,
+                             parse_block_header, verify_header_pow,
+                             verify_issuance_window)
+    # Fabricate and mine an easy-bits header: a couple of hashes.
+    easy_bits, nonce = 0x207FFFFF, 0
+    while True:
+        raw = ((1).to_bytes(4, "little") + bytes(32) + bytes(32)
+               + (1_800_000_000).to_bytes(4, "little")
+               + easy_bits.to_bytes(4, "little")
+               + nonce.to_bytes(4, "little"))
+        parsed = parse_block_header(raw)
+        if int.from_bytes(parsed["hash"], "big") <= compact_target(easy_bits):
+            break
+        nonce += 1
+    assert nonce < 1000  # trivial work — that is the point
+    fake = [{"height": 1, "hash": parsed["hash"],
+             "prev_hash": parsed["prev_hash"],
+             "merkle_root": parsed["merkle_root"],
+             "time": parsed["time"], "header_bytes": raw}]
+    # Under its own target it "passes"; under the chain ceiling it
+    # is rejected. The ceiling is verifier configuration.
+    ok, _ = verify_header_pow(fake, compact_target(easy_bits))
+    assert ok
+    ok, why = verify_header_pow(fake, compact_target(BITCOIN_POW_LIMIT_BITS))
+    assert not ok and "ceiling" in why
+    # The dict may not state fields different from the worked bytes.
+    lying = copy.deepcopy(fake)
+    lying[0]["time"] += 3600
+    ok, why = verify_header_pow(lying, compact_target(easy_bits))
+    assert not ok and "does not match" in why
+    # A header without its 80 bytes cannot be PoW-checked at all.
+    bare = [{k: v for k, v in fake[0].items() if k != "header_bytes"}]
+    ok, why = verify_header_pow(bare, compact_target(easy_bits))
+    assert not ok and "80-byte" in why
+    # Wired into issuance: the simulated chain has no work to check,
+    # so demanding PoW rejects it; without a ceiling PoW is reported
+    # unchecked, never silently assumed.
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    res = verify_issuance_window(
+        s, freshness, anchor, chain,
+        pow_max_target=compact_target(BITCOIN_POW_LIMIT_BITS))
+    assert not res["ok"] and "proof-of-work" in res["reason"]
+    assert res["header_pow_checked"] is False
+    res = verify_issuance_window(s, freshness, anchor, chain)
+    assert res["ok"] and res["header_pow_checked"] is False

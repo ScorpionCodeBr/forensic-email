@@ -54,7 +54,8 @@ def _load():
     chain = [
         {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
          "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"]),
-         "merkle_root": bytes.fromhex(b["merkle_root"])}
+         "merkle_root": bytes.fromhex(b["merkle_root"]),
+         "header_bytes": bytes.fromhex(b["header_hex"])}
         for b in blocks
     ]
     return data, blocks, chain
@@ -233,3 +234,27 @@ def test_real_headers_form_one_valid_chain():
     _, _, chain = _load()
     ok, why = verify_header_chain(chain)
     assert ok, why
+
+
+def test_real_headers_meet_proof_of_work_under_mainnet_ceiling():
+    # Round 22: every frozen mainnet header's 80 bytes hash to its
+    # block id, the stated fields match those bytes, and the hash
+    # meets the nBits target under the mainnet pow-limit ceiling.
+    # The same ceiling is what an easy-bits fabrication fails.
+    from merkle_demo import (BITCOIN_POW_LIMIT_BITS, compact_target,
+                             verify_header_pow)
+    _, blocks, chain = _load()
+    assert {b["bits"] for b in blocks} == {0x1701F0A3}
+    ok, why = verify_header_pow(chain, compact_target(BITCOIN_POW_LIMIT_BITS))
+    assert ok, why
+    # A ceiling below the chain's actual target rejects: the ceiling
+    # is the verifier's statement of which chain it means to check.
+    ok, why = verify_header_pow(chain, compact_target(0x1701F0A3) - 1)
+    assert not ok and "ceiling" in why
+    # Wired into issuance verification on the real headers.
+    leaf, proof, anchor, freshness, s, chain = _honest_real_issuance()
+    res = verify_issued_message(
+        leaf, proof, anchor, freshness, s, chain,
+        require_anchor_inclusion=False,
+        pow_max_target=compact_target(BITCOIN_POW_LIMIT_BITS))
+    assert res["ok"] and res["header_pow_checked"] is True, res
