@@ -4547,3 +4547,108 @@ def test_anchor_scriptsig_conditionals_must_balance():
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
         assert ok, why
+
+
+def test_anchor_scriptsig_executed_failure_opcodes_reject():
+    # Round 48: the reserved forms and OP_RETURN fail only
+    # when executed (round 46 left their mere presence alone),
+    # but at conditional depth zero in a scriptSig execution
+    # necessarily reaches them -- there are no jumps, and an
+    # earlier failure is invalid anyway -- whatever output is
+    # spent. Reproduced before the fix: OP_RETURN,
+    # OP_RESERVED, OP_VER, OP_RESERVED1 and OP_RESERVED2 in
+    # the open, and OP_RETURN after a balanced conditional,
+    # each verified as included with an honest branch. Inside
+    # a conditional the same opcode may sit in the branch that
+    # never executes, so presence there still verifies; its
+    # bytes inside a push payload are data; and an output
+    # script is not executed at creation.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        # Splice the scriptSig: version(4) + input count(1) +
+        # outpoint(36), then the script length varint (0 here).
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "necessarily executes a failure opcode")
+
+    # Every executed-only failure opcode rejects in the open,
+    # named, and after a balanced conditional closes back to
+    # depth zero.
+    failure = {0x50: "OP_RESERVED", 0x62: "OP_VER",
+               0x6A: "OP_RETURN", 0x89: "OP_RESERVED1",
+               0x8A: "OP_RESERVED2"}
+    for opcode, name in failure.items():
+        for script_sig in (bytes([opcode]),
+                           b"\x51\x63\x68" + bytes([opcode]),
+                           b"\x00\x63\x63\x68\x68"
+                           + bytes([opcode])):
+            ok, why = verdict(with_scriptsig(script_sig))
+            assert not ok and "scriptSig" in why \
+                and name in why \
+                and "outside any conditional" in why, why
+    embed_refuses(with_scriptsig(b"\x6a"))
+    embed_refuses(with_scriptsig(b"\x51\x63\x68\x50"))
+    # Inside a conditional the same opcodes may be unexecuted
+    # and still verify, including in an OP_ELSE branch and
+    # nested two levels deep.
+    for opcode in failure:
+        for script_sig in (b"\x00\x63" + bytes([opcode])
+                           + b"\x68",
+                           b"\x51\x63\x51\x67" + bytes([opcode])
+                           + b"\x68",
+                           b"\x00\x63\x63" + bytes([opcode])
+                           + b"\x68\x68"):
+            ok, why = verdict(with_scriptsig(script_sig))
+            assert ok, why
+    # The same bytes inside a push payload are data, not
+    # opcodes, and in the change output's scriptPubKey --
+    # not executed at creation -- they still verify.
+    ok, why = verdict(with_scriptsig(
+        b"\x05\x50\x62\x6a\x89\x8a"))
+    assert ok, why
+    for change in (b"\x51\x6a", b"\x50", b"\x62", b"\x89",
+                   b"\x8a", b"\x51\x63\x68\x6a"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why

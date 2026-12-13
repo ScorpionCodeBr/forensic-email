@@ -2538,6 +2538,31 @@ _OP_IF = 0x63
 _OP_NOTIF = 0x64
 _OP_ELSE = 0x67
 _OP_ENDIF = 0x68
+# Round 48: the opcodes round 46 left alone -- the reserved
+# forms and OP_RETURN, which fail only when executed -- are
+# decidable after all when they sit at conditional depth zero.
+# Execution of a scriptSig starts outside every conditional and
+# there are no jumps, so an opcode at depth zero is reached
+# executed whenever every earlier opcode succeeded, and if an
+# earlier opcode failed the input is invalid anyway: either way
+# no block contains it, whatever output is spent. Inside a
+# conditional (depth > 0) the same opcode may sit in the branch
+# that never executes, so presence there still proves nothing
+# and is not rejected; whether that branch executes depends on
+# stack values this check does not track. Bytes inside a push
+# payload are data, and the change output's scriptPubKey is not
+# executed at creation, so the same shapes there still verify.
+# A scriptSig is never a tapscript (a taproot spend's scriptSig
+# must be empty; the tapscript lives in the witness), so the
+# OP_SUCCESS reading these bytes carry there never applies to
+# this position. Reproduced before the fix: scriptSigs carrying
+# OP_RETURN, OP_RESERVED, OP_VER, OP_RESERVED1 or OP_RESERVED2
+# in the open, or OP_RETURN after a balanced conditional, each
+# verified as included with an honest branch.
+_EXECUTED_FAILURE_OPCODES = {
+    0x50: "OP_RESERVED", 0x62: "OP_VER", 0x6A: "OP_RETURN",
+    0x89: "OP_RESERVED1", 0x8A: "OP_RESERVED2",
+}
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2592,6 +2617,11 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     a level even inside an unexecuted branch, OP_ELSE and
     OP_ENDIF need an open level (repeated OP_ELSE merely
     toggles it), and no level may still be open at the end.
+    Round 48 adds the executed-only failure opcodes at
+    conditional depth zero -- OP_RESERVED, OP_VER, OP_RETURN,
+    OP_RESERVED1, OP_RESERVED2 -- where execution necessarily
+    reaches them (or an earlier opcode already failed); at
+    depth above zero they may be unexecuted and still pass.
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
@@ -2635,6 +2665,13 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         f"{_ALWAYS_FAILING_OPCODES[opcode]} "
                         f"(0x{opcode:02x}), which fails script "
                         "execution even in an unexecuted branch")
+            if (conditional_depth == 0
+                    and opcode in _EXECUTED_FAILURE_OPCODES):
+                return (f"carries "
+                        f"{_EXECUTED_FAILURE_OPCODES[opcode]} "
+                        f"(0x{opcode:02x}) outside any "
+                        "conditional, where it is necessarily "
+                        "executed and fails script execution")
             if opcode in (_OP_IF, _OP_NOTIF):
                 conditional_depth += 1
             elif opcode in (_OP_ELSE, _OP_ENDIF):
@@ -3069,6 +3106,17 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     in no block. Repeated OP_ELSE at one level only toggles
     it and still verifies, as do conditional bytes inside a
     push payload or in an output script.
+
+    Round 48 adds the executed-only failure opcodes at
+    conditional depth zero: OP_RESERVED, OP_VER, OP_RETURN,
+    OP_RESERVED1 and OP_RESERVED2 fail only when executed
+    (round 46), but outside every conditional execution
+    necessarily reaches them -- or an earlier opcode already
+    failed -- so each in the open, and OP_RETURN after a
+    balanced conditional, reproduced as verifying before the
+    fix, is in no block. Inside a conditional the same opcode
+    may be unexecuted and still verifies, as do its bytes in
+    a push payload or an output script.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3162,6 +3210,9 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # joins them too: an unbalanced conditional (lone OP_ELSE
     # / OP_ENDIF, unclosed OP_IF / OP_NOTIF) fails whatever
     # the stack holds; repeated OP_ELSE only toggles a level.
+    # Round 48 joins them too: the reserved forms and
+    # OP_RETURN fail only when executed, but at conditional
+    # depth zero execution necessarily reaches them.
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(txin["script_sig"])
         if violation is not None:
@@ -3272,7 +3323,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41/42/43/44/45/46: nor a block containing an
+        # Rounds 39-48: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3280,7 +3331,9 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         # coinbase, transactions before the anchor; SegWit
         # before mainnet activation; legacy sigop cost past
         # the whole-block cap; scriptSig past the execution
-        # limits or carrying an opcode that fails by presence).
+        # limits, carrying an opcode that fails by presence,
+        # an unbalanced conditional, or a reserved form /
+        # OP_RETURN outside any conditional).
         # The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
@@ -3423,7 +3476,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41/42/43/44/45/46: inclusion is not intrinsic
+        # Rounds 39-48: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3431,8 +3484,10 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # count, coinbase, transactions before the anchor) and
         # a SegWit form before the pinned mainnet's activation
         # and a legacy sigop cost past the whole-block cap
-        # and a scriptSig past the execution limits or carrying
-        # an opcode that fails by presence
+        # and a scriptSig past the execution limits, carrying
+        # an opcode that fails by presence, carrying an
+        # unbalanced conditional, or carrying a reserved form
+        # / OP_RETURN outside any conditional
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
         # included before its fix.
@@ -3550,6 +3605,18 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     which fail script execution by presence alone, unexecuted
     branches included; reserved forms and OP_RETURN, which
     fail only when executed, are not refused on presence.
+
+    Round 47: intrinsic validity also requires the
+    scriptSig's conditionals to balance -- a lone OP_ELSE /
+    OP_ENDIF or a conditional still open at the end is an
+    unbalanced conditional in no block; repeated OP_ELSE at
+    one level only toggles it and still verifies.
+
+    Round 48: intrinsic validity also refuses the reserved
+    forms and OP_RETURN at conditional depth zero in the
+    scriptSig, where execution necessarily reaches them;
+    inside a conditional they may be unexecuted and still
+    verify.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
