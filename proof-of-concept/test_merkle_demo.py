@@ -4231,3 +4231,107 @@ def test_anchor_legacy_sigop_cost_must_fit_block_budget():
     truncated = b"\x4d\xff\xff" + b"\xac" * 20_001
     ok, why = verdict(with_change(truncated))
     assert ok, why
+
+
+def test_anchor_scriptsig_must_fit_execution_limits():
+    # Round 45: the anchor's input scriptSigs are executed at
+    # block validation, so the script execution limits bind
+    # them whatever output they spend -- 10,000 bytes, 201
+    # non-push operations, 520 bytes per pushed element, no
+    # truncated push. Reproduced before the fix: scriptSigs
+    # of 202 OP_NOP, a 521-byte push, 10,027 bytes of pushes
+    # and a truncated push each verified as included with an
+    # honest branch. Output scripts are not executed at
+    # creation, so the same shapes in the change script still
+    # verify (merely unspendable later).
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        if len(script_sig) < 253:
+            varint = bytes([len(script_sig)])
+        else:
+            varint = b"\xfd" + len(script_sig).to_bytes(2, "little")
+        # Splice the scriptSig: version(4) + input count(1) +
+        # outpoint(36), then the script length varint (0 here).
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an unexecutable anchor")
+
+    # Op count: 202 non-push operations reject, exactly 201
+    # verify, and operations in an unexecuted branch still
+    # count (OP_0 OP_IF <200 OP_NOP> OP_ENDIF is 202).
+    ok, why = verdict(with_scriptsig(b"\x61" * 202))
+    assert not ok and "scriptSig" in why and "201" in why, why
+    embed_refuses(with_scriptsig(b"\x61" * 202))
+    ok, why = verdict(with_scriptsig(b"\x61" * 201))
+    assert ok, why
+    ok, why = verdict(with_scriptsig(
+        b"\x00\x63" + b"\x61" * 200 + b"\x68"))
+    assert not ok and "scriptSig" in why, why
+    # Element size: a 521-byte push rejects (in an unexecuted
+    # branch too), exactly 520 verifies, and push payload
+    # bytes are not operations.
+    push = lambda n, fill=b"\x00": (  # noqa: E731
+        b"\x4d" + n.to_bytes(2, "little") + fill * n)
+    ok, why = verdict(with_scriptsig(push(521)))
+    assert not ok and "scriptSig" in why and "521" in why, why
+    ok, why = verdict(with_scriptsig(
+        b"\x00\x63" + push(521) + b"\x68"))
+    assert not ok and "scriptSig" in why, why
+    ok, why = verdict(with_scriptsig(push(520, b"\x61")))
+    assert ok, why
+    # Script size: exactly 10,000 bytes of pushes verifies,
+    # one byte more rejects.
+    sized = push(520) * 19 + b"\x3c" + b"\x00" * 60
+    assert len(sized) == 9_998
+    ok, why = verdict(with_scriptsig(sized + b"\x61" * 2))
+    assert ok, why
+    ok, why = verdict(with_scriptsig(sized + b"\x61" * 3))
+    assert not ok and "scriptSig" in why and "10001" in why, why
+    # A truncated push cannot be read by the interpreter.
+    ok, why = verdict(with_scriptsig(b"\x4b" + b"\x00" * 10))
+    assert not ok and "truncated" in why, why
+    # The change output's scriptPubKey is not executed at
+    # creation: the same shapes there still verify.
+    for change in (b"\x61" * 202, push(521), sized + b"\x61" * 3):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why

@@ -2460,6 +2460,30 @@ _MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
 # alone busts the whole block's sigop budget. Bytes inside a
 # data push are not opcodes and never count.
 _MAX_BLOCK_SIGOPS_COST = 80_000
+# Round 45: the anchor's own input scriptSigs are EXECUTED when
+# the block is validated, so the script execution limits bind
+# them whatever output they spend: at most 10,000 bytes
+# (MAX_SCRIPT_SIZE), at most 201 non-push operations
+# (MAX_OPS_PER_SCRIPT; every opcode above OP_16 counts, in
+# unexecuted branches too), and no pushed element over 520
+# bytes (MAX_SCRIPT_ELEMENT_SIZE, likewise checked whether or
+# not the branch executes); a truncated push cannot even be
+# read by the interpreter. A witness spend only tightens this
+# (its scriptSig must be empty, or the single push of the
+# nested witness program), so the limits are necessary in
+# every form. The change output's scriptPubKey is NOT executed
+# at creation -- an oversized or op-heavy one is merely
+# unspendable later -- so these limits are not applied to
+# outputs (round 44's legacy sigop term, which counts outputs
+# without executing them, is the separate rule there).
+# Reproduced before the fix: anchors whose scriptSig carries
+# 202 OP_NOP, a 521-byte push, 10,027 bytes of pushes, or a
+# truncated push each verified as included with an honest
+# branch, in blocks no consensus node accepts.
+_MAX_SCRIPT_SIZE = 10_000
+_MAX_OPS_PER_SCRIPT = 201
+_MAX_SCRIPT_ELEMENT_SIZE = 520
+_OP_16 = 0x60
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2497,6 +2521,52 @@ def _legacy_sigop_count(script: bytes) -> int:
         elif opcode in (_OP_CHECKMULTISIG, _OP_CHECKMULTISIGVERIFY):
             count += 20
     return count
+
+
+def _script_sig_limit_violation(script: bytes) -> str | None:
+    """Execution-limit violation in one input scriptSig (round 45).
+
+    Returns a description, or None within the limits: script
+    size, non-push operation count (opcodes above OP_16,
+    push payloads never counted), pushed element size, and
+    truncated pushes the interpreter cannot read.
+    """
+    if len(script) > _MAX_SCRIPT_SIZE:
+        return (f"is {len(script)} bytes, past the "
+                f"{_MAX_SCRIPT_SIZE}-byte script size limit")
+    ops = 0
+    pos = 0
+    while pos < len(script):
+        opcode = script[pos]
+        pos += 1
+        if 0x01 <= opcode <= 0x4B:  # direct push of `opcode` bytes
+            element = opcode
+            if pos + element > len(script):
+                return "carries a truncated data push"
+            pos += element
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                return "carries a truncated data push"
+            element = int.from_bytes(script[pos:pos + width],
+                                     "little")
+            pos += width
+            if pos + element > len(script):
+                return "carries a truncated data push"
+            pos += element
+        else:
+            element = None
+            if opcode > _OP_16:
+                ops += 1
+                if ops > _MAX_OPS_PER_SCRIPT:
+                    return (f"carries more than "
+                            f"{_MAX_OPS_PER_SCRIPT} non-push "
+                            "operations")
+        if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
+            return (f"pushes a {element}-byte element, past "
+                    f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
+                    "element size limit")
+    return None
 
 
 def _coinbase_min_scriptsig_len(height, chain_name=None) -> int:
@@ -2876,6 +2946,16 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     20,001 OP_CHECKSIG or 1,001 OP_CHECKMULTISIG in a change
     script (legacy costs 80,004 / 80,080) verified as included
     although either alone busts the whole block's budget.
+
+    Round 45 adds the scriptSig execution limits: an input
+    scriptSig over 10,000 bytes, over 201 non-push operations,
+    pushing an element over 520 bytes, or carrying a truncated
+    push fails execution whatever output it spends (a witness
+    spend only tightens the form), so no block contains it.
+    Reproduced before the fix: scriptSigs of 202 OP_NOP, a
+    521-byte push, 10,027 bytes of pushes and a truncated push
+    each verified as included. Output scripts are not executed
+    at creation and are not held to these limits.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -2959,6 +3039,18 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
                        "coinbase, the other transactions or any "
                        "P2SH/witness term is counted, so no "
                        "consensus node accepts it in any block")
+    # Round 45: the scriptSig execution limits. Each input
+    # scriptSig is executed at block validation, so size, op
+    # count, element size and truncated pushes are decidable
+    # from the bytes alone; output scripts, not executed at
+    # creation, are deliberately not held to them.
+    for txin in parsed["inputs"]:
+        violation = _script_sig_limit_violation(txin["script_sig"])
+        if violation is not None:
+            return False, (f"anchor transaction input scriptSig "
+                           f"{violation}, so script execution "
+                           "fails and no consensus node accepts "
+                           "it in any block")
     return True, ""
 
 
@@ -3062,14 +3154,15 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41/42/43/44: nor a block containing an
+        # Round 39/40/41/42/43/44/45: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
         # height/index/chain-aware overhead: header, count,
         # coinbase, transactions before the anchor; SegWit
         # before mainnet activation; legacy sigop cost past
-        # the whole-block cap). The constructor's own
+        # the whole-block cap; scriptSig past the execution
+        # limits). The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
             parsed_tx, height=height, index=index,
@@ -3211,7 +3304,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41/42/43/44: inclusion is not intrinsic
+        # Round 39/40/41/42/43/44/45: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3219,6 +3312,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # count, coinbase, transactions before the anchor) and
         # a SegWit form before the pinned mainnet's activation
         # and a legacy sigop cost past the whole-block cap
+        # and a scriptSig past the execution limits
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
         # included before its fix.
@@ -3323,6 +3417,13 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     CHECKMULTISIG forms a flat 20, costed x4) is a floor on
     the containing block's 80,000 cap, so an anchor busting it
     alone fits in no block, however light it weighs.
+
+    Round 45: intrinsic validity includes the scriptSig
+    execution limits -- 10,000 bytes, 201 non-push operations,
+    520 bytes per pushed element, no truncated push -- because
+    each input scriptSig is executed at block validation
+    whatever output it spends. Output scripts are not executed
+    at creation and are not held to these limits.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
