@@ -1877,3 +1877,87 @@ def test_issuance_window_rejects_tampered_header_list():
         assert not res["ok"], res
         assert "not one valid chain" in res["reason"]
         assert res["header_chain_checked"] is False
+
+
+# ---------------------------------------------------------------------------
+# Round 21 (2026-12-13): junk headers in the list, and malformed bundles.
+# Round 20 scoped the header-chain check to the relied-on range and
+# silently filtered everything else out, while the median windows were
+# read by list POSITION. Six junk headers (height 0, low times) inserted
+# just before h_F therefore shifted the freshness median window and
+# depressed F by 4200 s, verifying a backdated claim under the width
+# cap. Separately, malformed bundle fields (g_max as a string, a
+# missing height, ...) crashed the verifier with TypeError/KeyError
+# instead of rejecting.
+# ---------------------------------------------------------------------------
+
+def test_junk_headers_inserted_in_list_do_not_move_f():
+    import copy
+    from merkle_demo import median_time_past, verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    honest_f = median_time_past(chain, freshness["height"])
+    idx = next(i for i, h in enumerate(chain)
+               if h["height"] == freshness["height"])
+    junk = [{"height": 0, "hash": bytes([i + 1]) * 32,
+             "prev_hash": bytes(32), "merkle_root": bytes(32),
+             "time": s - 7200} for i in range(6)]
+    bad = chain[:idx] + junk + chain[idx:]
+    # The median itself is addressed by height now: junk entries,
+    # wherever they sit, cannot move it (before round 21 this read
+    # 4200 s low), and neither can list order.
+    assert median_time_past(bad, freshness["height"]) == honest_f
+    assert median_time_past(list(reversed(chain)),
+                            freshness["height"]) == honest_f
+    # And the issuance verifier rejects the doctored list outright:
+    # no entry is silently filtered out of scope any more.
+    forged = dict(freshness, time=honest_f - 4200)
+    res = verify_issuance_window(honest_f - 4200, forged, anchor, bad)
+    assert not res["ok"] and "not one valid chain" in res["reason"]
+    # A single non-header entry anywhere in the list also rejects,
+    # as does a list that starts after h_F - 10 (relied-on headers
+    # missing) — cleanly, with a reason, not a crash.
+    for doctored in (chain[:idx] + [{"height": "junk"}] + chain[idx:],
+                     chain[idx - 5:]):
+        res = verify_issuance_window(s, freshness, anchor,
+                                     copy.deepcopy(doctored))
+        assert not res["ok"], res
+
+
+def test_malformed_bundle_fields_reject_instead_of_crashing():
+    from merkle_demo import verify_issued_message, verify_issuance_window
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    cases = [
+        (s, dict(freshness, g_max="999"), anchor),
+        (s, dict(freshness, height="900020"), anchor),
+        (s, dict(freshness, height=float(freshness["height"])), anchor),
+        (s, dict(freshness, time=True), anchor),
+        (s, {k: v for k, v in freshness.items() if k != "height"}, anchor),
+        (s, {k: v for k, v in freshness.items() if k != "block_hash"},
+         anchor),
+        (s, freshness, dict(anchor, block_height="900026")),
+        (s, freshness, dict(anchor, block_time=None)),
+        ("soon", freshness, anchor),
+        (s, None, anchor),
+        (s, freshness, None),
+    ]
+    for claimed, fr, an in cases:
+        res = verify_issuance_window(claimed, fr, an, chain)
+        assert not res["ok"] and res["reason"], (claimed, fr, an, res)
+    # Truthy is not True: external as a string must not pass.
+    res = verify_issuance_window(s, freshness,
+                                 dict(anchor, external="false"), chain)
+    assert not res["ok"] and "external" in res["reason"]
+    # The full bundle verifier likewise: short root, string is_left
+    # (bool("false") is True — coercion must not decide a branch).
+    import copy
+    short_root = copy.deepcopy(anchor)
+    short_root["root"] = "abcd"
+    res = verify_issued_message(leaf, proof, short_root, freshness, s,
+                                chain)
+    assert not res["ok"]
+    string_left = copy.deepcopy(anchor)
+    for step in string_left["inclusion"]["branch"]:
+        step["is_left"] = "false"
+    res = verify_issued_message(leaf, proof, string_left, freshness, s,
+                                chain)
+    assert not res["ok"] and "malformed" in res["reason"]

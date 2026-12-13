@@ -210,12 +210,33 @@ def merkle_proof(leaves: list[bytes], index: int) -> list[dict]:
     return proof
 
 
+def _is_int(value) -> bool:
+    """True for a real int — not bool (a subclass) and not float/str.
+
+    Bundle fields are untrusted input (round 21): a height or time
+    arriving as ``"900020"``, ``900020.0`` or ``True`` must be
+    rejected as malformed, never coerced by Python's equality rules
+    and never allowed to crash the verifier with a TypeError.
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def verify_proof(leaf: bytes, proof: list[dict], root: bytes) -> bool:
+    if not isinstance(leaf, bytes) or not isinstance(root, bytes):
+        return False
+    if not isinstance(proof, list):
+        return False
     h = leaf_hash(leaf)
     for step in proof:
-        sibling = step["sibling"]
+        if not isinstance(step, dict):
+            return False
+        sibling = step.get("sibling")
+        if not isinstance(sibling, bytes) or len(sibling) != 32:
+            return False
+        if not isinstance(step.get("is_left"), bool):
+            return False
         h = node_hash(sibling, h) if step["is_left"] else node_hash(h, sibling)
-    return h == root
+    return hmac.compare_digest(h, root)
 
 
 # ---------------------------------------------------------------------------
@@ -285,9 +306,14 @@ def verify_anchored_message(leaf: bytes, proof: list[dict], anchor: dict) -> boo
     An anchor on a non-external (provider-operated) chain fails
     verification even if the Merkle proof is valid.
     """
-    if not anchor.get("external", False):
+    if not isinstance(anchor, dict) or anchor.get("external") is not True:
         return False
-    root = bytes.fromhex(anchor["root"])
+    try:
+        root = bytes.fromhex(anchor["root"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if len(root) != 32:
+        return False
     return verify_proof(leaf, proof, root)
 
 
@@ -403,8 +429,8 @@ W_MAX_PER_GAP_BLOCK_SECONDS = 600
 
 def window_width_cap(gap: int) -> int:
     """Published maximum issuance-window width W_max, in seconds."""
-    if gap < 0:
-        raise ValueError("anchor gap must be >= 0")
+    if not _is_int(gap) or gap < 0:
+        raise ValueError("anchor gap must be an integer >= 0")
     return W_MAX_BASE_SECONDS + W_MAX_PER_GAP_BLOCK_SECONDS * gap
 
 
@@ -454,8 +480,10 @@ def anchor_time(chain: list[dict], height: int,
     reference window does not widen: the delay compensates the MTP
     lag.
     """
-    if confirmations < 0:
-        raise ValueError("confirmation delay K_A must be >= 0")
+    if not _is_int(confirmations) or confirmations < 0:
+        raise ValueError("confirmation delay K_A must be an integer >= 0")
+    if not _is_int(height):
+        raise ValueError("anchor height must be an integer")
     return median_time_past(chain, height + confirmations)
 
 
@@ -503,8 +531,11 @@ def simulated_chain(start_height: int, start_time: int, count: int,
 
 
 def header_at(chain: list[dict], height: int) -> dict | None:
+    if not _is_int(height) or not isinstance(chain, list):
+        return None
     for header in chain:
-        if header["height"] == height:
+        if (isinstance(header, dict) and _is_int(header.get("height"))
+                and header["height"] == height):
             return header
     return None
 
@@ -529,13 +560,36 @@ def median_time_past(chain: list[dict], height: int) -> int:
     `mediantime` from headers must use this definition, or its A
     would not be the A the spec's math assumes.
     """
-    idx = next((i for i, h in enumerate(chain) if h["height"] == height), None)
-    if idx is None:
-        raise ValueError(f"height {height} not in chain")
-    if idx < 10:
-        raise ValueError(f"need 10 prior blocks for MTP at height {height}, have {idx}")
-    times = sorted(h["time"] for h in chain[idx - 10:idx + 1])
-    return times[5]  # 6th of 11, sorted
+    # Addressed by HEIGHT, never by list position (round 21). Until
+    # this round the window was the 11 list entries ending at the
+    # position of `height`, so junk headers inserted into the list
+    # (height 0, outside the relied-on scope, so round 20's scoped
+    # chain check filtered them out) shifted the window and
+    # depressed F by 4200 s in the reproduction — backdating under
+    # the width cap with no miner cooperation. The median is over
+    # heights height-10..height; every one must be present exactly
+    # once with an integer time, wherever it sits in the list.
+    if not _is_int(height) or not isinstance(chain, list):
+        raise ValueError(f"height {height!r} not in chain")
+    by_height: dict[int, dict] = {}
+    for header in chain:
+        if (isinstance(header, dict) and _is_int(header.get("height"))
+                and height - 10 <= header["height"] <= height):
+            if header["height"] in by_height:
+                raise ValueError(
+                    f"duplicate header at height {header['height']}")
+            by_height[header["height"]] = header
+    times = []
+    for h in range(height - 10, height + 1):
+        header = by_height.get(h)
+        if header is None:
+            raise ValueError(
+                f"need blocks {height - 10}..{height} for MTP at "
+                f"height {height}; block {h} is missing")
+        if not _is_int(header.get("time")):
+            raise ValueError(f"header at height {h} has a non-integer time")
+        times.append(header["time"])
+    return sorted(times)[5]  # 6th of 11, sorted
 
 
 def previous_median_time_past(chain: list[dict], height: int) -> int:
@@ -582,11 +636,22 @@ def chain_time_valid(chain: list[dict]) -> bool:
     have produced; a test that demonstrates a failure on an invalid
     chain proves nothing about the real residual.
     """
+    if not isinstance(chain, list):
+        return False
+    heights = {h["height"] for h in chain
+               if isinstance(h, dict) and _is_int(h.get("height"))}
     for header in chain:
-        idx = next(i for i, h in enumerate(chain) if h["height"] == header["height"])
-        if idx < 11:
+        if not isinstance(header, dict) or not _is_int(header.get("height")):
+            return False
+        height = header["height"]
+        # Only blocks whose 11 predecessors (by height, round 21)
+        # are all present can be checked.
+        if any(height - k not in heights for k in range(1, 12)):
             continue
-        if not block_time_valid(chain, header["height"]):
+        try:
+            if not block_time_valid(chain, height):
+                return False
+        except ValueError:
             return False
     return True
 
@@ -620,6 +685,20 @@ def verify_header_chain(chain: list[dict],
     through h_A + K_A, leaving a counterfactual tail that no
     verifier reads.
 
+    Round 21: scoping must not silently filter. The round-20
+    implementation selected the scoped headers by height and
+    ignored everything else in the list, while the median windows
+    were read by list position — so junk headers inserted between
+    relied-on headers (height 0, filtered out of scope) shifted
+    the freshness median and depressed F by 4200 s, verifying a
+    backdated claim under the width cap. Now every entry in the
+    supplied list must be a header with an integer height, heights
+    must strictly ascend through the whole list (an out-of-scope
+    header may sit before or after the relied-on range, never
+    inside it), the relied-on range must be covered from
+    `from_height`, and medians are addressed by height
+    (median_time_past), not by position.
+
     Honest limit: this proves internal consistency only. It does
     NOT prove proof-of-work, difficulty, most-work, or which chain
     this is — a fabricated but self-consistent list passes, exactly
@@ -629,27 +708,45 @@ def verify_header_chain(chain: list[dict],
     corruption of, a header list, not inventing one wholesale.
     Returns (ok, reason).
     """
-    if not chain:
+    if not isinstance(chain, list) or not chain:
         return False, "supplied header list is empty"
-    scoped = [(i, h) for i, h in enumerate(chain)
-              if isinstance(h.get("height"), int)
-              and not isinstance(h.get("height"), bool)
-              and (from_height is None or h["height"] >= from_height)
+    if ((from_height is not None and not _is_int(from_height))
+            or (through_height is not None and not _is_int(through_height))):
+        return False, "relied-on range bounds are not integer heights"
+    # Whole list first (round 21): no entry may be silently skipped.
+    for i, header in enumerate(chain):
+        if not isinstance(header, dict) or not _is_int(header.get("height")):
+            return False, (f"entry at position {i} in the supplied "
+                           "header list is not a header with an "
+                           "integer height")
+        if i and header["height"] <= chain[i - 1]["height"]:
+            return False, (f"header heights do not strictly ascend "
+                           f"through the supplied list: "
+                           f"{chain[i - 1]['height']} followed by "
+                           f"{header['height']} (inserted, duplicated "
+                           "or reordered block)")
+    scoped = [h for h in chain
+              if (from_height is None or h["height"] >= from_height)
               and (through_height is None or h["height"] <= through_height)]
     if not scoped:
         return False, "supplied headers do not cover the relied-on range"
-    for pos, (i, header) in enumerate(scoped):
-        height, time = header.get("height"), header.get("time")
-        if (not isinstance(height, int) or isinstance(height, bool)
-                or not isinstance(time, int) or isinstance(time, bool)):
-            return False, f"header at position {i} has a non-integer height or time"
+    if from_height is not None and scoped[0]["height"] != from_height:
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range from height {from_height} (first "
+                       f"relied-on header supplied is "
+                       f"{scoped[0]['height']})")
+    by_height = {h["height"]: h for h in chain}
+    for pos, header in enumerate(scoped):
+        height, time = header["height"], header.get("time")
+        if not _is_int(time):
+            return False, f"header at height {height} has a non-integer time"
         for field in ("hash", "prev_hash", "merkle_root"):
             value = header.get(field)
             if not isinstance(value, bytes) or len(value) != 32:
                 return False, (f"header at height {height} carries no "
                                f"32-byte {field}")
         if pos:
-            prev = scoped[pos - 1][1]
+            prev = scoped[pos - 1]
             if height != prev["height"] + 1:
                 return False, (f"header heights are not consecutive: "
                                f"{prev['height']} followed by {height} "
@@ -658,8 +755,10 @@ def verify_header_chain(chain: list[dict],
                 return False, (f"header at height {height} does not link "
                                "to its predecessor: prev_hash does not "
                                "equal the previous header's hash")
-        if i >= 11:
-            median = sorted(h["time"] for h in chain[i - 11:i])[5]
+        predecessors = [by_height.get(height - k) for k in range(11, 0, -1)]
+        if all(p is not None and _is_int(p.get("time"))
+               for p in predecessors):
+            median = sorted(p["time"] for p in predecessors)[5]
             if time <= median:
                 return False, (f"header at height {height} violates "
                                "BIP 113: its time does not exceed the "
@@ -1306,9 +1405,20 @@ def tx_merkle_branch(txids: list[bytes], index: int) -> list[dict]:
 
 def verify_tx_branch(txid: bytes, branch: list[dict],
                      header_merkle_root: bytes) -> bool:
+    if (not isinstance(txid, bytes) or len(txid) != 32
+            or not isinstance(header_merkle_root, bytes)
+            or len(header_merkle_root) != 32
+            or not isinstance(branch, list)):
+        return False
     h = txid
     for step in branch:
-        sibling = step["sibling"]
+        if not isinstance(step, dict):
+            return False
+        sibling = step.get("sibling")
+        if not isinstance(sibling, bytes) or len(sibling) != 32:
+            return False
+        if not isinstance(step.get("is_left"), bool):
+            return False
         h = _dsha256(sibling + h) if step["is_left"] else _dsha256(h + sibling)
     return hmac.compare_digest(h, header_merkle_root)
 
@@ -1373,7 +1483,9 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict]) -> tuple[bool, str]
     in the header at h_A, and the stated block time must equal that
     header's time. Returns (ok, reason).
     """
-    h_a = anchor.get("block_height", 0)
+    if not isinstance(anchor, dict) or not _is_int(anchor.get("block_height")):
+        return False, "anchor record is malformed (no integer block height)"
+    h_a = anchor["block_height"]
     header = header_at(chain, h_a)
     if header is None:
         return False, f"anchor block {h_a} is not in the supplied headers"
@@ -1385,14 +1497,23 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict]) -> tuple[bool, str]
         return False, ("anchor record carries no transaction inclusion "
                        "proof; the root and height are unchecked bundle "
                        "assertions")
+    if not isinstance(inclusion, dict):
+        return False, "anchor inclusion proof is malformed"
     try:
         tx = bytes.fromhex(inclusion["tx"])
         root = bytes.fromhex(anchor["root"])
+        if not isinstance(inclusion["branch"], list) or any(
+                not isinstance(step, dict)
+                or not isinstance(step.get("is_left"), bool)
+                for step in inclusion["branch"]):
+            return False, "anchor inclusion proof is malformed"
         branch = [{"sibling": bytes.fromhex(step["sibling"]),
-                   "is_left": bool(step["is_left"])}
+                   "is_left": step["is_left"]}
                   for step in inclusion["branch"]]
         claimed_txid = bytes.fromhex(inclusion["txid"])
     except (KeyError, TypeError, ValueError):
+        return False, "anchor inclusion proof is malformed"
+    if len(root) != 32 or len(claimed_txid) != 32:
         return False, "anchor inclusion proof is malformed"
     if tx != anchor_transaction(root):
         return False, ("anchor transaction does not commit to the "
@@ -1500,11 +1621,21 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
          G_max (blocks, not seconds) cannot.
     A bundle that fails here may still verify as a basic timestamp
     (S <= A); the issuance-window claim is what is rejected.
+
+    Round 21: the bundle is untrusted input, so malformed fields
+    reject with a reason instead of raising — a verifier that
+    crashes on `g_max: "999"` or a missing height has no defined
+    verdict for exactly the bundles an attacker controls. Heights,
+    times and G_max must be integers (not bool/float/str, which
+    Python equality would silently coerce), and `external` must be
+    the boolean True, not a truthy string. Verifier configuration
+    (`k_a`, `published_g_max`) still raises on nonsense: that is
+    the verifier's own error, not the bundle's.
     """
-    if k_a < 0:
-        raise ValueError("confirmation delay K_A must be >= 0")
-    if published_g_max < 0:
-        raise ValueError("published G_max must be >= 0")
+    if not _is_int(k_a) or k_a < 0:
+        raise ValueError("confirmation delay K_A must be an integer >= 0")
+    if not _is_int(published_g_max) or published_g_max < 0:
+        raise ValueError("published G_max must be an integer >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
@@ -1512,6 +1643,29 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
+    malformed = None
+    if not _is_int(claimed_send_time):
+        malformed = "claimed send time is not an integer"
+    elif not isinstance(freshness, dict) or not isinstance(anchor, dict):
+        malformed = "freshness and anchor records must be objects"
+    elif not _is_int(freshness.get("height")):
+        malformed = "freshness height is not an integer"
+    elif not _is_int(freshness.get("time")):
+        malformed = "freshness time is not an integer"
+    elif ("block_time" in freshness
+            and not _is_int(freshness["block_time"])):
+        malformed = "freshness block time is not an integer"
+    elif ("g_max" in freshness and not _is_int(freshness["g_max"])):
+        malformed = "bundle G_max is not an integer"
+    elif not _is_int(anchor.get("block_height")):
+        malformed = "anchor block height is not an integer"
+    elif not _is_int(anchor.get("block_time")):
+        malformed = "anchor block time is not an integer"
+    elif chain is not None and not isinstance(chain, list):
+        malformed = "supplied headers are not a list"
+    if malformed:
+        result["reason"] = f"malformed bundle: {malformed}"
+        return result
     h_f = freshness["height"]
     # The bundle may publish a stricter G_max, never a wider one
     # than the chain's published value the verifier already knows.
@@ -1530,7 +1684,7 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
             return result
         result["header_chain_checked"] = True
         header = header_at(chain, h_f)
-        if header is None or header["hash"].hex() != freshness["block_hash"]:
+        if header is None or header["hash"].hex() != freshness.get("block_hash"):
             result["reason"] = ("freshness block hash is not a real block hash "
                                 f"at height {h_f} on the supplied chain")
             return result
@@ -1553,11 +1707,11 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if freshness.get("chain") != anchor.get("chain"):
         result["reason"] = "freshness and anchor are on different chains"
         return result
-    if not anchor.get("external", False):
+    if anchor.get("external") is not True:
         result["reason"] = "anchor is not on an external public chain"
         return result
 
-    h_a = anchor.get("block_height", 0)
+    h_a = anchor["block_height"]
     gap = h_a - h_f
     result["gap_blocks"] = gap
     if gap < 0:
@@ -1885,6 +2039,30 @@ def main() -> None:
     res_hdr = verify_issuance_window(claimed_send, freshness, anchor8,
                                      tampered_chain)
     print(f"  tampered header list:        {'✓ VERIFIED (BUG)' if res_hdr['ok'] else '✗ correctly rejected: ' + res_hdr['reason']}")
+
+    # Attack 7 — junk headers inserted into the list (round 21):
+    # six fake entries (height 0, low times) slipped in just before
+    # h_F. Round 20's scoped chain check filtered them out as
+    # out-of-scope while the freshness median was read by list
+    # position, so they shifted the median window and depressed F
+    # by 4200 s — a backdated claim verified under the width cap.
+    # Medians are now addressed by height and no list entry is
+    # silently skipped, so the insertion rejects.
+    junk_chain = list(chain)
+    idx_f = next(i for i, h in enumerate(junk_chain)
+                 if h["height"] == h_f)
+    junk = [{"height": 0, "hash": bytes([i + 1]) * 32,
+             "prev_hash": bytes(32), "merkle_root": bytes(32),
+             "time": claimed_send - 7200} for i in range(6)]
+    junk_chain[idx_f:idx_f] = junk
+    res_junk = verify_issuance_window(claimed_send, freshness, anchor8,
+                                      junk_chain)
+    print(f"  junk headers in the list:    {'✓ VERIFIED (BUG)' if res_junk['ok'] else '✗ correctly rejected: ' + res_junk['reason']}")
+    # And a malformed bundle (round 21) rejects with a reason
+    # instead of crashing the verifier.
+    res_malformed = verify_issuance_window(
+        claimed_send, dict(freshness, g_max="999"), anchor8, chain)
+    print(f"  malformed bundle (g_max str):{'✓ VERIFIED (BUG)' if res_malformed['ok'] else '✗ correctly rejected: ' + res_malformed['reason']}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours
