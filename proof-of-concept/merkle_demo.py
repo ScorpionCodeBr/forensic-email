@@ -2823,6 +2823,30 @@ _OP_DEPTH = 0x74
 # OP_ADD, and dummy / 0 signatures / 2 keys then
 # OP_CHECKMULTISIG each verified as included with an
 # honest branch.
+# Round 55: a conditional whose top element is known has a
+# decidable branch too, so the known-contents tracking no
+# longer stops at the first OP_IF / OP_NOTIF. The execution
+# state of each conditional level is tracked the way the
+# interpreter tracks it (a level opened inside an unexecuted
+# branch is itself unexecuted and pops nothing, OP_ELSE
+# toggles its level, OP_ENDIF closes it), with a level
+# unknown only when the element it tests is unknown -- a
+# hash or signature result, or contents past a
+# CHECKMULTISIG form. Inside a branch that necessarily
+# executes, the round-48/52 executed-failure and undefined
+# opcodes and the round-54 known-value failures reject
+# exactly as they do at depth zero, and the exact known
+# depth prices underflow there (OP_1 OP_IF OP_DROP OP_ENDIF:
+# the OP_IF spent the only element). Inside a branch that
+# necessarily does not execute, nothing is applied -- the
+# same shapes still verify -- and inside a branch whose
+# execution is unknown, no claim is made either way.
+# Reproduced before the fix: scriptSigs carrying OP_1 OP_IF
+# OP_RETURN OP_ENDIF, OP_0 OP_IF OP_1 OP_ELSE OP_RETURN
+# OP_ENDIF, OP_0 OP_NOTIF OP_RETURN OP_ENDIF, OP_1 OP_IF
+# OP_0 OP_VERIFY OP_ENDIF, OP_1 OP_IF OP_DROP OP_ENDIF, and
+# OP_1 OP_IF OP_1 OP_IF 0xBA OP_ENDIF OP_ENDIF each verified
+# as included with an honest branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -2888,18 +2912,20 @@ def _numeric_operand_violation(name: str, opcode: int,
 
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list):
-    """Apply one depth-zero opcode to the known stacks.
+    """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
     results (hash, signature) as None; their lengths are
     the exact depths. Returns (violation, still_known):
     a description when the known values make execution
     fail necessarily, and False once depth or values stop
-    being decidable here (conditional, CHECKMULTISIG form,
-    OP_IFDUP on an unknown top). Assumes round 53's
-    ceiling check already passed, so the minimum-depth
-    forms find their elements except where OP_IFDUP on a
-    known false top made the exact depth smaller.
+    being decidable here (CHECKMULTISIG form, OP_IFDUP on
+    an unknown top; conditionals are the caller's round-55
+    execution-state tracking and never reach this step).
+    Assumes the caller's minimum-depth check already
+    passed, so the minimum-depth forms find their elements
+    except where OP_IFDUP on a known false top made the
+    exact depth smaller.
     """
     if pushed is not None:
         main.append(pushed)
@@ -3231,9 +3257,19 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     script-number limit, OP_IFDUP on a known false top
     leaving the exact depth short, OP_CHECKMULTISIG with
     known counts out of range or needing more elements
-    than are there -- rejects; tracking stops at the
-    first conditional, CHECKMULTISIG form, or OP_IFDUP on
-    an unknown top.
+    than are there -- rejects; tracking stops at a
+    CHECKMULTISIG form or OP_IFDUP on an unknown top.
+    Round 55 tracks each conditional level's execution
+    state the way the interpreter does -- a level opened
+    inside an unexecuted branch is unexecuted and pops
+    nothing, OP_ELSE toggles its level, OP_ENDIF closes
+    it, and a level is unknown only when the element it
+    tests is unknown -- so inside a branch that
+    necessarily executes, the executed-failure and
+    undefined opcodes and the known-value failures reject
+    as at depth zero and the exact known depth prices
+    underflow, while a necessarily unexecuted or unknown
+    branch claims nothing either way.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
@@ -3253,11 +3289,24 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     # for a hash/signature result) until decidability ends.
     known_main: list | None = []
     known_alt: list = []
+    # Round 55: execution state per conditional level --
+    # True / False when the branch necessarily executes /
+    # does not, None when the tested element is unknown.
+    exec_stack: list = []
     pos = 0
     while pos < len(script):
         opcode = script[pos]
         pos += 1
         depth_before = conditional_depth
+        # Round 55: whether this opcode necessarily executes
+        # (True), necessarily does not (False), or depends
+        # on an unknown tested element (None).
+        if any(level is False for level in exec_stack):
+            state_before = False
+        elif any(level is None for level in exec_stack):
+            state_before = None
+        else:
+            state_before = True
         stack_delta = 0
         stack_reset = False
         pushed = None
@@ -3300,14 +3349,20 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         f"{_ALWAYS_FAILING_OPCODES[opcode]} "
                         f"(0x{opcode:02x}), which fails script "
                         "execution even in an unexecuted branch")
-            if (conditional_depth == 0
+            # Rounds 48/52, extended by round 55 from depth
+            # zero to any branch that necessarily executes.
+            where = ("outside any conditional, where it is "
+                     "necessarily executed"
+                     if depth_before == 0 else
+                     "inside a conditional branch that "
+                     "necessarily executes")
+            if (state_before is True
                     and opcode in _EXECUTED_FAILURE_OPCODES):
                 return (f"carries "
                         f"{_EXECUTED_FAILURE_OPCODES[opcode]} "
-                        f"(0x{opcode:02x}) outside any "
-                        "conditional, where it is necessarily "
-                        "executed and fails script execution")
-            if (conditional_depth == 0
+                        f"(0x{opcode:02x}) {where} and fails "
+                        "script execution")
+            if (state_before is True
                     and opcode >= _FIRST_UNDEFINED_OPCODE):
                 # Round 52: no legacy meaning at or above
                 # 0xBA in a scriptSig (never a tapscript).
@@ -3315,12 +3370,41 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         0xFF: "OP_INVALIDOPCODE"}.get(
                             opcode, "an unassigned opcode")
                 return (f"carries {name} "
-                        f"(0x{opcode:02x}) outside any "
-                        "conditional, where it is necessarily "
-                        "executed and fails script execution "
-                        "as an undefined opcode")
+                        f"(0x{opcode:02x}) {where} and fails "
+                        "script execution as an undefined "
+                        "opcode")
             if opcode in (_OP_IF, _OP_NOTIF):
                 conditional_depth += 1
+                # Round 55: open the level the way the
+                # interpreter does. Inside an unexecuted
+                # branch the level is unexecuted and pops
+                # nothing; inside an unknown branch, or
+                # testing an unknown element, the level is
+                # unknown; otherwise the known top decides.
+                if state_before is False:
+                    exec_stack.append(False)
+                elif state_before is None or known_main is None:
+                    exec_stack.append(None)
+                elif not known_main:
+                    name = ("OP_IF" if opcode == _OP_IF
+                            else "OP_NOTIF")
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) needing at "
+                            "least 1 element on the main "
+                            "stack, but exactly 0 can be "
+                            "there, a guaranteed stack "
+                            "underflow that fails script "
+                            "execution")
+                else:
+                    top = known_main.pop()
+                    if top is None:
+                        exec_stack.append(None)
+                        known_main = None
+                    else:
+                        branch = _cast_to_bool(top)
+                        if opcode == _OP_NOTIF:
+                            branch = not branch
+                        exec_stack.append(branch)
             elif opcode in (_OP_ELSE, _OP_ENDIF):
                 if conditional_depth == 0:
                     name = ("OP_ELSE" if opcode == _OP_ELSE
@@ -3330,8 +3414,12 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                             "OP_IF / OP_NOTIF, an unbalanced "
                             "conditional that fails script "
                             "execution")
-                if opcode == _OP_ENDIF:
+                if opcode == _OP_ELSE:
+                    if exec_stack[-1] is not None:
+                        exec_stack[-1] = not exec_stack[-1]
+                else:
                     conditional_depth -= 1
+                    exec_stack.pop()
             if depth_before == 0:
                 # Round 49: guaranteed combined stack depth.
                 # OP_0 / OP_1NEGATE / OP_1..OP_16 push and
@@ -3409,30 +3497,46 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
             # Anything else here (the NOP forms,
             # OP_CODESEPARATOR, the timelock peeks) needs
             # nothing charged and moves no ceiling.
-        if known_main is not None and depth_before == 0:
-            # Round 54: exact known contents. The exact depth
-            # can be below round 53's ceiling only through
-            # OP_IFDUP on a known false top, so re-check the
+        if (known_main is not None
+                and opcode not in (_OP_IF, _OP_NOTIF,
+                                   _OP_ELSE, _OP_ENDIF)):
+            # Rounds 54-55: exact known contents, applied
+            # only where execution is necessary. A
+            # necessarily unexecuted branch changes nothing;
+            # an unknown branch ends decidability. The exact
+            # depth can be below round 53's ceiling through
+            # OP_IFDUP on a known false top or an OP_IF that
+            # spent its tested element, so re-check the
             # minimum against it before applying the opcode.
-            if opcode in _OPCODE_MIN_MAIN_STACK:
-                name, needed = _OPCODE_MIN_MAIN_STACK[opcode]
-                if len(known_main) < needed:
-                    return (f"carries {name} "
-                            f"(0x{opcode:02x}) needing at "
-                            f"least {needed} element"
-                            f"{'s' if needed > 1 else ''} on "
-                            "the main stack, but exactly "
-                            f"{len(known_main)} can be there "
-                            "(OP_IFDUP on a known false top "
-                            "adds nothing), a guaranteed "
-                            "stack underflow that fails "
-                            "script execution")
-            violation, still_known = _known_stack_step(
-                opcode, pushed, known_main, known_alt)
-            if violation:
-                return violation
-            if not still_known:
+            if state_before is None:
                 known_main = None
+            elif state_before is True:
+                if opcode in _OPCODE_MIN_MAIN_STACK:
+                    name, needed = _OPCODE_MIN_MAIN_STACK[opcode]
+                    if len(known_main) < needed:
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) needing at "
+                                f"least {needed} element"
+                                f"{'s' if needed > 1 else ''} "
+                                "on the main stack, but "
+                                f"exactly {len(known_main)} "
+                                "can be there, a guaranteed "
+                                "stack underflow that fails "
+                                "script execution")
+                if (opcode == _OP_FROMALTSTACK
+                        and not known_alt):
+                    return (f"carries "
+                            f"{_OP_FROMALTSTACK_NAME} "
+                            f"(0x{opcode:02x}) with an empty "
+                            "alt stack, a guaranteed stack "
+                            "underflow that fails script "
+                            "execution")
+                violation, still_known = _known_stack_step(
+                    opcode, pushed, known_main, known_alt)
+                if violation:
+                    return violation
+                if not still_known:
+                    known_main = None
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
@@ -4148,7 +4252,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-54: nor a block containing an
+        # Rounds 39-55: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4158,8 +4262,9 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         # the whole-block cap; scriptSig past the execution
         # limits, carrying an opcode that fails by presence,
         # an unbalanced conditional, a reserved form /
-        # OP_RETURN outside any conditional, an undefined
-        # opcode (0xBA and above) outside any conditional,
+        # OP_RETURN or an undefined opcode (0xBA and above)
+        # outside any conditional or inside a branch that
+        # necessarily executes (round 55),
         # or a guaranteed combined stack depth past 1,000
         # elements).
         # The constructor's own
@@ -4304,7 +4409,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-54: inclusion is not intrinsic
+        # Rounds 39-55: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -4315,9 +4420,10 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # and a scriptSig past the execution limits, carrying
         # an opcode that fails by presence, carrying an
         # unbalanced conditional, carrying a reserved form
-        # / OP_RETURN outside any conditional, carrying an
-        # undefined opcode (0xBA and above) outside any
-        # conditional, or necessarily leaving more than
+        # / OP_RETURN or an undefined opcode (0xBA and
+        # above) outside any conditional or inside a branch
+        # that necessarily executes (round 55), or
+        # necessarily leaving more than
         # 1,000 elements on the combined
         # main and alt stacks
         # are decidable from the bytes, the claimed height/index

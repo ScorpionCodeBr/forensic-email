@@ -5236,13 +5236,15 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
                        b"\x00\x00\x00\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
-    # After a conditional or a CHECKMULTISIG form the depth
-    # is undecidable here and no underflow is claimed; the
-    # timelock peeks need nothing where their check is not
-    # enabled. (OP_IFDUP on a known false top was in this
-    # list until round 54 made the exact depth decidable;
-    # it rejects there now.)
-    for script_sig in (push + b"\x63\x75\x68",
+    # After an unknown conditional or a CHECKMULTISIG form
+    # the depth is undecidable here and no underflow is
+    # claimed; the timelock peeks need nothing where their
+    # check is not enabled. (OP_IFDUP on a known false top
+    # was in this list until round 54 made the exact depth
+    # decidable, and OP_1 OP_IF OP_DROP OP_ENDIF until
+    # round 55 made the known branch decidable; both reject
+    # in their rounds now.)
+    for script_sig in (push + b"\xa8\x63\x75\x68",
                        b"\x00\x00\x00\xae\x75",
                        b"\xb1", b"\xb2"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5279,9 +5281,10 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # OP_CHECKMULTISIG each verified as included with an
     # honest branch. Hash and signature results stay unknown
     # placeholders, the timelock peeks stay uncharged
-    # (era-dependent), tracking stops at a conditional or
-    # CHECKMULTISIG form, and an output script is not
-    # executed at creation, so those shapes still verify.
+    # (era-dependent), tracking stops at a CHECKMULTISIG
+    # form (round 55 carries it through known conditionals),
+    # and an output script is not executed at creation, so
+    # those shapes still verify.
     from merkle_demo import (anchor_root,
                              build_op_return_anchor_transaction,
                              embed_anchor, header_at,
@@ -5372,11 +5375,13 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # Unknown results, era-dependent peeks and shapes past
     # the decidable prefix still verify: a hash result
     # under OP_VERIFY, a 6-byte timelock peek operand, and
-    # known-false shapes inside or after a conditional or a
-    # CHECKMULTISIG form.
+    # known-false shapes inside an unknown branch or after
+    # a CHECKMULTISIG form. (OP_1 OP_IF OP_0 OP_VERIFY
+    # OP_ENDIF was in this list until round 55 made the
+    # known branch decidable; it rejects there now.)
     for script_sig in (b"\x51\xa8\x69",
                        b"\x06\x01\x02\x03\x04\x05\x06\xb1",
-                       b"\x51\x63\x00\x69\x68",
+                       b"\x51\xa8\x63\x00\x69\x68",
                        b"\x00\x00\x00\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
@@ -5387,6 +5392,123 @@ def test_anchor_scriptsig_known_stack_values_reject():
     assert ok, why
     for change in (b"\x00\x69", b"\x51\x52\x88",
                    b"\x00\x00\x52\xae"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_known_conditional_branch_rejects():
+    # Round 55: a conditional whose top element is known
+    # has a decidable branch, so the execution state of
+    # each level is tracked the way the interpreter tracks
+    # it -- a level opened inside an unexecuted branch is
+    # unexecuted and pops nothing, OP_ELSE toggles its
+    # level, OP_ENDIF closes it, a level is unknown only
+    # when the element it tests is unknown. Inside a
+    # branch that necessarily executes, the executed-
+    # failure and undefined opcodes and the known-value
+    # failures reject as at depth zero, and the exact
+    # known depth prices underflow there. Reproduced
+    # before the fix: OP_1 OP_IF OP_RETURN OP_ENDIF, OP_0
+    # OP_IF OP_1 OP_ELSE OP_RETURN OP_ENDIF, OP_0 OP_NOTIF
+    # OP_RETURN OP_ENDIF, OP_1 OP_IF OP_0 OP_VERIFY
+    # OP_ENDIF, OP_1 OP_IF OP_DROP OP_ENDIF, and OP_1 OP_IF
+    # OP_1 OP_IF 0xBA OP_ENDIF OP_ENDIF each verified as
+    # included with an honest branch. A necessarily
+    # unexecuted or unknown branch claims nothing, and an
+    # output script is not executed at creation, so those
+    # shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "fails in a known conditional branch")
+
+    named = {
+        b"\x51\x63\x6a\x68": "OP_RETURN",          # taken branch
+        b"\x00\x63\x51\x67\x6a\x68": "OP_RETURN",  # ELSE taken
+        b"\x00\x64\x6a\x68": "OP_RETURN",          # OP_NOTIF
+        b"\x51\x63\x00\x69\x68": "OP_VERIFY",      # known false
+        b"\x51\x63\x75\x68": "OP_DROP",            # OP_IF spent it
+        b"\x51\x63\x6c\x68": "OP_FROMALTSTACK",    # alt empty
+        # Undefined opcode in a nested taken branch.
+        b"\x51\x63\x51\x63\xba\x68\x68": "OP_CHECKSIGADD",
+        # Known contents survive the conditional: the ELSE
+        # value 3 is not the 2 the OP_EQUALVERIFY claims.
+        b"\x00\x63\x52\x67\x53\x68\x52\x88": "OP_EQUALVERIFY",
+        # Bad CHECKMULTISIG counts inside a taken branch.
+        b"\x51\x63\x00\x00\x52\xae\x68": "OP_CHECKMULTISIG",
+        # A repeated OP_ELSE toggles the level back to
+        # executed, so the second OP_RETURN runs.
+        b"\x51\x63\x51\x67\x6a\x67\x6a\x68": "OP_RETURN",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x51\x63\x6a\x68"))
+    embed_refuses(with_scriptsig(b"\x51\x63\x75\x68"))
+    # Necessarily unexecuted and unknown branches still
+    # verify, including a nested conditional opened inside
+    # an unexecuted branch (it pops nothing, and its
+    # OP_ELSE cannot revive it past the outer level), the
+    # ELSE value that does match, and a drop with an
+    # element below the tested one.
+    for script_sig in (b"\x00\x63\x6a\x67\x51\x68",
+                       b"\x51\x63\x51\x67\x6a\x68",
+                       b"\x00\x63\x63\x67\x6a\x68\x68",
+                       b"\x51\xa8\x63\x6a\x68",
+                       b"\x00\x63\x52\x67\x53\x68\x53\x88",
+                       b"\x52\x51\x63\x75\x68"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x04\x51\x63\x6a\x68"))
+    assert ok, why
+    for change in (b"\x51\x63\x6a\x68", b"\x51\x63\x75\x68"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
