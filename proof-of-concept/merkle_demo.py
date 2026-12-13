@@ -2513,6 +2513,31 @@ _DISABLED_OPCODES = {
 _ALWAYS_FAILING_OPCODES = {
     0x65: "OP_VERIF", 0x66: "OP_VERNOTIF",
 }
+# Round 47: conditional structure is likewise decidable from
+# the scriptSig bytes alone. The interpreter tracks every
+# OP_IF / OP_NOTIF on its conditional stack -- an OP_IF inside
+# an unexecuted branch still opens a level there -- so an
+# OP_ELSE or OP_ENDIF with no open conditional, and a script
+# that ends with a conditional still open, fail as an
+# unbalanced conditional whatever output is spent and whatever
+# the stack holds. Repeated OP_ELSE at one level is NOT
+# unbalanced (the interpreter toggles the level each time),
+# so only the depth is judged, never the else count. Bytes
+# inside a data push are not opcodes, and the change output's
+# scriptPubKey is not executed at creation, so the same shapes
+# there still verify (rounds 45-46's line). A witness spend
+# only tightens the form -- its scriptSig must be empty or the
+# single nested-program push -- so the refusal is necessary in
+# every form. Reproduced before the fix: scriptSigs carrying
+# a lone OP_ENDIF, a lone OP_ELSE, an unclosed OP_IF, an
+# unclosed OP_NOTIF, a nested conditional closed once, or an
+# extra OP_ENDIF after a balanced pair each verified as
+# included with an honest branch, in blocks whose validation
+# fails on that input.
+_OP_IF = 0x63
+_OP_NOTIF = 0x64
+_OP_ELSE = 0x67
+_OP_ENDIF = 0x68
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2563,11 +2588,16 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     fifteen disabled forms and OP_VERIF / OP_VERNOTIF, in
     unexecuted branches too -- checked in interpreter order
     (operation count first, then the disabled refusal).
+    Round 47 adds conditional balance: OP_IF / OP_NOTIF open
+    a level even inside an unexecuted branch, OP_ELSE and
+    OP_ENDIF need an open level (repeated OP_ELSE merely
+    toggles it), and no level may still be open at the end.
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
                 f"{_MAX_SCRIPT_SIZE}-byte script size limit")
     ops = 0
+    conditional_depth = 0
     pos = 0
     while pos < len(script):
         opcode = script[pos]
@@ -2605,10 +2635,29 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         f"{_ALWAYS_FAILING_OPCODES[opcode]} "
                         f"(0x{opcode:02x}), which fails script "
                         "execution even in an unexecuted branch")
+            if opcode in (_OP_IF, _OP_NOTIF):
+                conditional_depth += 1
+            elif opcode in (_OP_ELSE, _OP_ENDIF):
+                if conditional_depth == 0:
+                    name = ("OP_ELSE" if opcode == _OP_ELSE
+                            else "OP_ENDIF")
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) with no open "
+                            "OP_IF / OP_NOTIF, an unbalanced "
+                            "conditional that fails script "
+                            "execution")
+                if opcode == _OP_ENDIF:
+                    conditional_depth -= 1
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
                     "element size limit")
+    if conditional_depth:
+        return (f"ends with {conditional_depth} conditional"
+                f"{'s' if conditional_depth > 1 else ''} still "
+                "open (OP_IF / OP_NOTIF without its OP_ENDIF), "
+                "an unbalanced conditional that fails script "
+                "execution")
     return None
 
 
@@ -3010,6 +3059,16 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     fail only when executed, so their presence is not rejected;
     neither are disabled bytes inside a push payload or in an
     output script, which is not executed at creation.
+
+    Round 47 adds conditional balance in the scriptSig: the
+    interpreter tracks OP_IF / OP_NOTIF on its conditional
+    stack even inside an unexecuted branch, so a lone OP_ELSE
+    or OP_ENDIF, an unclosed OP_IF / OP_NOTIF, a nested pair
+    closed once, or an extra OP_ENDIF -- each reproduced as
+    verifying before the fix -- is an unbalanced conditional
+    in no block. Repeated OP_ELSE at one level only toggles
+    it and still verifies, as do conditional bytes inside a
+    push payload or in an output script.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3099,7 +3158,10 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # from the bytes alone; output scripts, not executed at
     # creation, are deliberately not held to them. Round 46
     # joins them: disabled opcodes and OP_VERIF / OP_VERNOTIF
-    # fail by presence, unexecuted branches included.
+    # fail by presence, unexecuted branches included. Round 47
+    # joins them too: an unbalanced conditional (lone OP_ELSE
+    # / OP_ENDIF, unclosed OP_IF / OP_NOTIF) fails whatever
+    # the stack holds; repeated OP_ELSE only toggles a level.
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(txin["script_sig"])
         if violation is not None:
