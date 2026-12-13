@@ -849,6 +849,23 @@ def send_time_window_seconds(period_seconds: int = 600, confirmations: int = 6,
 
 G_MAX_REFERENCE = 6  # blocks; about 1 hour on Bitcoin (reference G_max)
 K_A_REFERENCE = 6    # confirmations past the anchor block before A is read
+# Maximum receipt-anchor delay D_max in seconds, adopted 2026-12-13
+# (round 31): a receipt claiming a receipt time must be anchored
+# promptly enough that its confirmation-delayed anchor bound minus
+# the claimed time does not exceed this published cap. Round 30
+# required the anchor but capped nothing, so a receipt signed and
+# anchored a year later claiming receipt ten minutes after sending
+# verified as "bounded" -- the bound was real and useless. The
+# reference 7 days is a deployment parameter, not a theorem: a
+# server receipt enters the next batch (reference period 10
+# minutes, Tier-3 cap 60) and normally anchors within hours, while
+# a client receipt may wait for a device to come back online and
+# anchor congestion may defer for days (ARCHITECTURE.md §5.7). The
+# cap bounds the backdating room a late signer keeps -- at most
+# D_max, stated -- it does not make the claimed time true inside
+# that room. The verifier knows its published value independently;
+# nothing in the bundle may widen it.
+RECEIPT_ANCHOR_DELAY_MAX_REFERENCE = 7 * 86400
 MAX_FUTURE_BLOCK_TIME = 7200  # seconds; Bitcoin Core's future-stamp bound
 # Maximum issuance-window width W_max in seconds, adopted 2026-12-12
 # (round 17) after round 16 priced it: W_max = 10800 + 600 * gap,
@@ -2901,6 +2918,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
                          expected_receipt_status: str = "delivered",
                          expected_signer_role: str | None = None,
                          receipt_proof=None, receipt_anchor=None,
+                         max_receipt_anchor_delay_seconds: int = (
+                             RECEIPT_ANCHOR_DELAY_MAX_REFERENCE),
                          k_a: int = K_A_REFERENCE,
                          published_g_max: int = G_MAX_REFERENCE,
                          pow_max_target: int | None = None,
@@ -2970,6 +2989,31 @@ def verify_issued_bundle(body, headers, attachments, salt,
     reads as delivery inside [F, A]: delivery can honestly happen
     after A, and only the anchor bounds when the signed receipt
     existed.
+
+    Round 31: that bound must also be prompt. Round 30 capped
+    nothing, so reproduced this round, a receipt signed and
+    anchored about a year after sending, claiming receipt ten
+    minutes after the claimed send, verified as "claimed receipt
+    time bounded by its anchor" -- true, and worthless: the
+    signer kept a year of backdating room. A claimed receipt time
+    now counts only if the confirmation-delayed anchor bound
+    minus the claimed time is at most
+    `max_receipt_anchor_delay_seconds`, the verifier's published
+    D_max (reference 7 days; a server receipt normally anchors
+    within hours, a client receipt may wait for a device, and
+    congestion may defer anchoring for days). Past the cap the
+    bundle rejects, as an unanchored claimed time does: the
+    presenter claimed a time the artifacts do not credit, and
+    returning ok with a not-checked flag is the round-18 trap.
+    A receipt claiming no time is unaffected -- it may anchor
+    whenever, as a signed status statement -- and a genuinely
+    late delivery anchored promptly after its claimed receipt
+    still verifies: the cap is on anchor delay after the claimed
+    receipt, not on delivery delay after sending. The measured
+    delay and the cap are reported
+    (`receipt_anchor_delay_seconds`,
+    `receipt_anchor_delay_cap_checked`) so the backdating room a
+    passing claim kept is stated, not implied to be zero.
     """
     if not isinstance(author_public_key, bytes) \
             or len(author_public_key) != 32:
@@ -2985,6 +3029,11 @@ def verify_issued_bundle(body, headers, attachments, salt,
             and expected_signer_role not in RECEIPT_SIGNER_ROLES:
         raise ValueError(
             f"unknown expected signer role: {expected_signer_role!r}")
+    if not _is_int(max_receipt_anchor_delay_seconds) \
+            or max_receipt_anchor_delay_seconds < 0:
+        raise ValueError(
+            "published receipt-anchor delay cap must be an "
+            "integer number of seconds >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
@@ -3001,6 +3050,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
               "receipt_anchor_checked": False,
               "receipt_claimed_time_checked": False,
               "receipt_anchor_height": None,
+              "receipt_anchor_delay_seconds": None,
+              "receipt_anchor_delay_cap_checked": False,
               "message_hash": None, "author_leaf": None}
     malformed = None
     if not isinstance(body, str):
@@ -3047,6 +3098,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
                     "receipt_anchor_checked",
                     "receipt_claimed_time_checked",
                     "receipt_anchor_height",
+                    "receipt_anchor_delay_seconds",
+                    "receipt_anchor_delay_cap_checked",
                     "message_hash", "author_leaf")})
     if not issued["ok"] or receipt is None:
         return issued
@@ -3170,6 +3223,24 @@ def verify_issued_bundle(body, headers, attachments, salt,
                                     "the confirmation-delayed receipt "
                                     "anchor bound: the signed receipt "
                                     "already existed by then")
+                return issued
+            # Round 31: promptness. Without a cap, a receipt
+            # signed and anchored a year later claiming receipt
+            # minutes after sending verified as bounded -- the
+            # signer kept the whole year as backdating room.
+            delay = bound - claimed_at
+            issued["receipt_anchor_delay_seconds"] = delay
+            issued["receipt_anchor_delay_cap_checked"] = True
+            if delay > max_receipt_anchor_delay_seconds:
+                issued["ok"] = False
+                issued["reason"] = (
+                    "claimed receipt time was anchored too late to "
+                    f"credit it: anchor delay {delay} s exceeds the "
+                    "published maximum "
+                    f"{max_receipt_anchor_delay_seconds} s; the "
+                    "signed receipt existed by its anchor bound, "
+                    "but nothing bounds how much earlier than that "
+                    "bound it was actually signed")
                 return issued
             issued["receipt_claimed_time_checked"] = True
     issued["receipt_checked"] = True
@@ -3409,6 +3480,19 @@ def main() -> None:
         receipt_proof=merkle_proof(receipt_leaves, 0),
         receipt_anchor=receipt_anchor, **receipt_args)
     print(f"  anchored receipt, bounded claim: {'✓ VERIFIED — ' + res_receipt['reason'] if res_receipt['ok'] and res_receipt['receipt_claimed_time_checked'] else '✗ FAILED: ' + res_receipt['reason']}")
+    # Round 31: the anchor must also be prompt. The same receipt
+    # under a published 1-hour delay cap rejects -- before this
+    # round nothing capped the delay, so a receipt anchored a
+    # year later claiming receipt minutes after sending verified
+    # as bounded (reference cap: 7 days).
+    res_late_receipt = verify_issued_bundle(
+        "Approve the budget.", messages[0][1], [], salt8, author_pub,
+        sig8, proof8, anchor8, freshness, claimed_send, chain,
+        receipt=honest_receipt,
+        receipt_proof=merkle_proof(receipt_leaves, 0),
+        receipt_anchor=receipt_anchor,
+        max_receipt_anchor_delay_seconds=3600, **receipt_args)
+    print(f"  receipt anchored past delay cap: {'✓ VERIFIED (BUG)' if res_late_receipt['ok'] else '✗ correctly rejected: ' + res_late_receipt['reason']}")
 
     # Attack 1 — the 2010 claim: a fabrication "from 2010", hashed and
     # anchored in 2026. The basic form calls it consistent (S <= A);

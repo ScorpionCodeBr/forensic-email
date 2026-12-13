@@ -2890,3 +2890,117 @@ def test_issued_bundle_receipt_time_must_be_anchored():
     res = _verify_bundle(setup, receipt=receipt, receipt_proof=proof,
                          receipt_anchor=anchor, **pinned)
     assert not res["ok"] and "receipt anchor" in res["reason"]
+
+
+def test_receipt_anchor_delay_cap():
+    # Round 31: round 30 required a claimed receipt time to be
+    # anchored but capped no delay. Reproduced before the fix: a
+    # receipt signed and anchored about a year after sending,
+    # claiming receipt ten minutes after the claimed send,
+    # verified as "claimed receipt time bounded by its anchor".
+    from merkle_demo import (RECEIPT_ANCHOR_DELAY_MAX_REFERENCE,
+                             anchor_time, author_keypair,
+                             author_sign_ed25519,
+                             delivery_receipt_ed25519, embed_anchor,
+                             freshness_record, receipt_hash,
+                             recipient_keypair, simulated_chain,
+                             verify_issued_bundle)
+    assert RECEIPT_ANCHOR_DELAY_MAX_REFERENCE == 7 * 86400
+    setup = _bundle_setup()
+    chain, h_f = setup["chain"], setup["h_f"]
+    pinned = dict(recipient_public_key=setup["recipient_pub"],
+                  expected_recipient="b@example.com",
+                  expected_signer_role="server")
+
+    def receipt_at(claimed_at):
+        return delivery_receipt_ed25519(
+            setup["recipient_seed"], setup["digest"], "b@example.com",
+            setup["leaf"], signer_role="server",
+            claimed_received_at=claimed_at)
+
+    def anchored(receipt, height):
+        leaves = [receipt_hash(receipt)] + [secrets.token_bytes(32)
+                                            for _ in range(3)]
+        anchor = embed_anchor(chain, height, merkle_root(leaves))
+        return merkle_proof(leaves, 0), anchor
+
+    # Boundary: delay exactly at the published cap verifies, one
+    # second past it rejects, and the measured delay is reported.
+    receipt = receipt_at(setup["claimed"] + 600)
+    proof, anchor = anchored(receipt, h_f + 11)
+    delay = anchor_time(chain, h_f + 11, 6) - (setup["claimed"] + 600)
+    assert delay > 0
+    res = _verify_bundle(
+        setup, receipt=receipt, receipt_proof=proof,
+        receipt_anchor=anchor,
+        max_receipt_anchor_delay_seconds=delay, **pinned)
+    assert res["ok"] and res["receipt_claimed_time_checked"], res
+    assert res["receipt_anchor_delay_seconds"] == delay
+    assert res["receipt_anchor_delay_cap_checked"]
+    res = _verify_bundle(
+        setup, receipt=receipt, receipt_proof=proof,
+        receipt_anchor=anchor,
+        max_receipt_anchor_delay_seconds=delay - 1, **pinned)
+    assert not res["ok"] and not res["receipt_checked"]
+    assert "anchored too late" in res["reason"]
+    assert res["receipt_anchor_delay_seconds"] == delay
+    # A genuinely late delivery anchored promptly after its
+    # claimed receipt still verifies under the reference cap:
+    # the cap is on anchor delay, not delivery delay.
+    late = receipt_at(anchor_time(chain, h_f + 11, 6) - 600)
+    proof, anchor = anchored(late, h_f + 11)
+    res = _verify_bundle(setup, receipt=late, receipt_proof=proof,
+                         receipt_anchor=anchor, **pinned)
+    assert res["ok"] and res["receipt_anchor_delay_seconds"] == 600
+    # A malformed published cap is verifier configuration: raise.
+    for bad_cap in (-1, "604800", 604800.0, True, None):
+        try:
+            _verify_bundle(setup, receipt=receipt,
+                           max_receipt_anchor_delay_seconds=bad_cap,
+                           **pinned)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted cap {bad_cap!r}")
+    # The reference cap itself, on a chain long enough to exceed
+    # it: anchored ~7.6 days after the claimed receipt rejects
+    # by default; a verifier publishing a wider cap accepts, and
+    # the delay it credited is reported either way.
+    long_chain = simulated_chain(900_000, 1_700_000_000, 1300)
+    freshness = freshness_record(long_chain, h_f)
+    salt = secrets.token_bytes(32)
+    author_seed, author_pub = author_keypair()
+    recipient_seed, recipient_pub = recipient_keypair()
+    digest = message_hash(setup["body"], setup["headers"], [], salt,
+                          bytes.fromhex(freshness["block_hash"]))
+    sig = author_sign_ed25519(author_seed, digest)
+    leaf = bind_signature(digest, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    msg_anchor = embed_anchor(long_chain, h_f + 6, merkle_root(leaves))
+    claimed = freshness["time"] + 3600
+    receipt = delivery_receipt_ed25519(
+        recipient_seed, digest, "b@example.com", leaf,
+        signer_role="server", claimed_received_at=claimed + 600)
+    r_leaves = [receipt_hash(receipt)] + [secrets.token_bytes(32)
+                                          for _ in range(3)]
+    r_anchor = embed_anchor(long_chain, h_f + 1100,
+                            merkle_root(r_leaves))
+    args = dict(receipt=receipt,
+                recipient_public_key=recipient_pub,
+                expected_recipient="b@example.com",
+                expected_signer_role="server",
+                receipt_proof=merkle_proof(r_leaves, 0),
+                receipt_anchor=r_anchor)
+    res = verify_issued_bundle(
+        setup["body"], setup["headers"], [], salt, author_pub, sig,
+        merkle_proof(leaves, 0), msg_anchor, freshness, claimed,
+        long_chain, **args)
+    assert not res["ok"] and "anchored too late" in res["reason"], res
+    assert res["receipt_anchor_delay_seconds"] > \
+        RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    res = verify_issued_bundle(
+        setup["body"], setup["headers"], [], salt, author_pub, sig,
+        merkle_proof(leaves, 0), msg_anchor, freshness, claimed,
+        long_chain, max_receipt_anchor_delay_seconds=30 * 86400,
+        **args)
+    assert res["ok"] and res["receipt_claimed_time_checked"], res
