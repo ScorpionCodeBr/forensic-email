@@ -3791,17 +3791,108 @@ def test_anchor_transaction_must_fit_block_weight_cap():
         else:
             raise AssertionError(
                 "embed_anchor built an anchor past the block cap")
-    # Just under the cap still verifies -- including a SegWit
-    # anchor of nearly 4 MB whose witness bytes weigh 1x. (The
-    # bound is the block cap itself, not cap-minus-coinbase; see
-    # the round-40 log for that stated remainder.)
-    under = legacy_padded(cap // 4 - 1)
-    assert parse_bitcoin_transaction(under)["weight"] == cap - 4
-    sw_under = segwit_padded(3_999_600)
-    assert len(sw_under) > 3_999_000
-    assert parse_bitcoin_transaction(sw_under)["weight"] < cap
+    # At cap-minus-overhead still verifies -- including a SegWit
+    # anchor of nearly 4 MB whose witness bytes weigh 1x. (Round
+    # 41 tightened round 40's bound from the cap itself to
+    # cap-minus-overhead; see the next test.)
+    under = legacy_padded((cap - 572) // 4)
+    assert parse_bitcoin_transaction(under)["weight"] == cap - 572
+    sw_witness = cap - 760 - (4 * len(small) + 8)
+    sw_under = segwit_padded(sw_witness)
+    assert len(sw_under) > 3_998_000
+    assert parse_bitcoin_transaction(sw_under)["weight"] == cap - 760
     for tx in (under, sw_under):
         chain, anchor = block_with(tx)
         ok, why = verify_anchor_inclusion(anchor, chain,
                                           require_real_tx=True)
         assert ok, why
+
+
+def test_anchor_weight_leaves_room_for_block_overhead():
+    # Round 41: round 40 bounded the anchor at the whole-block
+    # cap itself, but the block also carries its 80-byte header
+    # (320 WU), the transaction count (4 WU) and a coinbase
+    # (248 WU at absolute minimum; 436 WU with the BIP 141 witness
+    # commitment a SegWit anchor forces). Reproduced before the
+    # fix: a legacy anchor weighing 3,999,996 and a SegWit anchor
+    # weighing 3,999,984 verified as included with honest
+    # branches, although the smallest block containing either
+    # weighs past 4,000,000 WU.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    h_a = 900_026
+    cap = 4_000_000
+
+    def block_with(tx):
+        chain = simulated_chain(900_000, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, h_a)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, h_a, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=h_a)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return chain, anchor
+
+    def legacy_padded(target_len):
+        pad = target_len
+        for _ in range(3):  # script-length varint width settles
+            tx = build_op_return_anchor_transaction(
+                root, prev, change_value=1000,
+                change_script=b"\x51" * pad)
+            if len(tx) == target_len:
+                return tx
+            pad += target_len - len(tx)
+        raise AssertionError("could not pad to target length")
+
+    small = build_op_return_anchor_transaction(root, prev)
+
+    def segwit_weighted(target_weight):
+        # weight = 3 * stripped + total; stripped is the legacy
+        # form, total adds marker/flag, stack count, the 5-byte
+        # witness-length varint and the witness item itself.
+        witness_len = target_weight - (4 * len(small) + 8)
+        item = b"\x51" * witness_len
+        tx = (small[:4] + b"\x00\x01" + small[4:-4] + b"\x01"
+              + b"\xfe" + witness_len.to_bytes(4, "little") + item
+              + small[-4:])
+        assert parse_bitcoin_transaction(tx)["weight"] == target_weight
+        return tx
+
+    # One legacy byte past cap-minus-overhead, the reproduced
+    # cap-4 legacy anchor, a SegWit anchor one unit past its
+    # (larger) overhead bound, and a SegWit anchor at the legacy
+    # bound -- which fits only if the witness commitment is
+    # forgotten -- all reject, and the constructor refuses each.
+    over = [legacy_padded((cap - 572) // 4 + 1),
+            legacy_padded(cap // 4 - 1),
+            segwit_weighted(cap - 759),
+            segwit_weighted(cap - 572)]
+    assert parse_bitcoin_transaction(over[0])["weight"] == cap - 568
+    assert parse_bitcoin_transaction(over[1])["weight"] == cap - 4
+    for tx in over:
+        chain, anchor = block_with(tx)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert not ok and "weight" in why, why
+        try:
+            embed_anchor(simulated_chain(900_000, 1_700_000_000, 40),
+                         h_a, root, tx_bytes=tx)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                "embed_anchor built an anchor leaving no room "
+                "for the block overhead")
