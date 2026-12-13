@@ -3794,13 +3794,15 @@ def test_anchor_transaction_must_fit_block_weight_cap():
     # At cap-minus-overhead still verifies -- including a SegWit
     # anchor of nearly 4 MB whose witness bytes weigh 1x. (Round
     # 41 tightened round 40's bound from the cap itself to
-    # cap-minus-overhead; see the next test.)
-    under = legacy_padded((cap - 572) // 4)
-    assert parse_bitcoin_transaction(under)["weight"] == cap - 572
-    sw_witness = cap - 760 - (4 * len(small) + 8)
+    # cap-minus-overhead and round 42 made the overhead height-
+    # aware: at h_a = 900,026 the BIP 34 coinbase floor makes it
+    # 580 legacy / 768 SegWit, not 572/760; see the next tests.)
+    under = legacy_padded((cap - 580) // 4)
+    assert parse_bitcoin_transaction(under)["weight"] == cap - 580
+    sw_witness = cap - 768 - (4 * len(small) + 8)
     sw_under = segwit_padded(sw_witness)
     assert len(sw_under) > 3_998_000
-    assert parse_bitcoin_transaction(sw_under)["weight"] == cap - 760
+    assert parse_bitcoin_transaction(sw_under)["weight"] == cap - 768
     for tx in (under, sw_under):
         chain, anchor = block_with(tx)
         ok, why = verify_anchor_inclusion(anchor, chain,
@@ -3876,11 +3878,14 @@ def test_anchor_weight_leaves_room_for_block_overhead():
     # (larger) overhead bound, and a SegWit anchor at the legacy
     # bound -- which fits only if the witness commitment is
     # forgotten -- all reject, and the constructor refuses each.
-    over = [legacy_padded((cap - 572) // 4 + 1),
+    # (Overhead at h_a = 900,026 is 580/768 since round 42 priced
+    # the BIP 34 coinbase height push; round 41's era floors were
+    # 572/760.)
+    over = [legacy_padded((cap - 580) // 4 + 1),
             legacy_padded(cap // 4 - 1),
-            segwit_weighted(cap - 759),
-            segwit_weighted(cap - 572)]
-    assert parse_bitcoin_transaction(over[0])["weight"] == cap - 568
+            segwit_weighted(cap - 767),
+            segwit_weighted(cap - 580)]
+    assert parse_bitcoin_transaction(over[0])["weight"] == cap - 576
     assert parse_bitcoin_transaction(over[1])["weight"] == cap - 4
     for tx in over:
         chain, anchor = block_with(tx)
@@ -3896,3 +3901,110 @@ def test_anchor_weight_leaves_room_for_block_overhead():
             raise AssertionError(
                 "embed_anchor built an anchor leaving no room "
                 "for the block overhead")
+
+
+def test_anchor_overhead_is_height_and_index_aware():
+    # Round 42: round 41's overhead floors were era-independent
+    # minima (2-byte coinbase scriptSig, 1-byte transaction
+    # count, no other transactions), so the bound was sound but
+    # not tight where the anchor actually sits. Reproduced before
+    # the fix: a legacy anchor weighing 3,999,428 -- exactly round
+    # 41's cap-minus-572 -- at height 900,026 verified as included
+    # although BIP 34 forces a 4-byte height push into the
+    # coinbase scriptSig there (overhead 580, smallest containing
+    # block 8 WU past the cap), and a legacy anchor weighing
+    # 3,999,420 at index 252 verified although the 251
+    # transactions before it weigh at least 240 WU each and the
+    # transaction count needs a 3-byte CompactSize. Now the
+    # overhead is priced from the claimed height and index on
+    # both anchor paths, and the constructor refuses each.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    cap = 4_000_000
+    h_a = 900_026
+
+    def legacy_padded(target_len):
+        pad = target_len
+        for _ in range(3):
+            tx = build_op_return_anchor_transaction(
+                root, prev, change_value=1000,
+                change_script=b"\x51" * pad)
+            if len(tx) == target_len:
+                return tx
+            pad += target_len - len(tx)
+        raise AssertionError("could not pad to target length")
+
+    def legacy_weighted(target_weight):
+        tx = legacy_padded(target_weight // 4)
+        assert parse_bitcoin_transaction(tx)["weight"] == target_weight
+        return tx
+
+    def block_with(tx, height=h_a, index=1):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        txids = ([coinbase]
+                 + [secrets.token_bytes(32) for _ in range(index - 1)]
+                 + [txid])
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root(txids)
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": index,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(txids, index)]}
+        return chain, anchor
+
+    def rejects(tx, height=h_a, index=1):
+        chain, anchor = block_with(tx, height=height, index=index)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert not ok and "weight" in why, why
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root,
+                other_txids=[secrets.token_bytes(32)
+                             for _ in range(index - 1)],
+                index=index, tx_bytes=tx)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                "embed_anchor built an anchor leaving no room "
+                "for the height/index-aware overhead")
+
+    def verifies(tx, height=h_a, index=1):
+        chain, anchor = block_with(tx, height=height, index=index)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert ok, why
+
+    # Height: round 41's bound (cap - 572) rejects at a modern
+    # height, exactly cap - 580 verifies there, and the same
+    # cap - 572 anchor still verifies below the BIP 34
+    # enforcement height, where the 2-byte scriptSig floor is
+    # the real one.
+    rejects(legacy_weighted(cap - 572))
+    verifies(legacy_weighted(cap - 580))
+    verifies(legacy_weighted(cap - 572), height=200_026)
+    rejects(legacy_weighted(cap - 568), height=200_026)
+    # Index: one transaction between coinbase and anchor costs at
+    # least 240 WU of overhead -- cap - 816 verifies at index 1
+    # and rejects at index 2, where exactly cap - 820 verifies.
+    verifies(legacy_weighted(cap - 816), index=1)
+    rejects(legacy_weighted(cap - 816), index=2)
+    verifies(legacy_weighted(cap - 820), index=2)
+    # Deep index: at index 252 the reproduced cap - 580 anchor
+    # rejects -- 251 preceding transactions and the widened
+    # transaction count leave it no room.
+    rejects(legacy_weighted(cap - 580), index=252)

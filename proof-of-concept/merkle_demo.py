@@ -2384,11 +2384,76 @@ _MAX_BLOCK_WEIGHT = 4_000_000  # BIP 141: whole-block weight cap (WU)
 # smallest such coinbase is 100 stripped bytes (as above, but its
 # one output is the 38-byte commitment script) plus marker/flag and
 # the 32-byte witness reserved value, weight 3 x 100 + 136 = 436 WU.
-# These are era-independent floors: rules that only raise them
-# (BIP 34 height push at modern heights, minimum transaction size)
-# make the bound looser, never unsound.
-_MIN_BLOCK_OVERHEAD_WU = 320 + 4 + 248        # legacy anchor: 572
-_MIN_BLOCK_OVERHEAD_SEGWIT_WU = 320 + 4 + 436  # SegWit anchor: 760
+#
+# Round 42 closes round 41's stated remainder -- those floors were
+# era-independent minima, so the bound was sound but not tight at
+# modern heights, and it ignored the anchor's own position:
+# - BIP 34 (enforced from height 227,931): the coinbase scriptSig
+#   must begin with the block height as a minimally encoded
+#   serialized CScript number -- a length byte plus the height in
+#   little-endian including a sign bit, 4 bytes in total at every
+#   height from 227,931 to 2^23 - 1 -- so the 2-byte scriptSig
+#   floor no longer exists there and the coinbase floor rises by
+#   8 WU (legacy 256, with witness commitment 444).
+# - An anchor at index i means the block holds at least i + 1
+#   transactions: the transaction-count CompactSize widens past
+#   252 transactions (3 bytes, then 5, then 9), and the i - 1
+#   transactions between coinbase and anchor each weigh at least
+#   240 WU (the smallest transaction shape -- one input, one
+#   output, empty scripts -- is 60 stripped bytes; legacy weighs
+#   4x that and a SegWit form weighs more, never less).
+# Reproduced before the fix: a legacy anchor weighing 3,999,428
+# (exactly round 41's cap-minus-572) at height 900,026, and one
+# weighing 3,999,420 at index 252, each verified as included with
+# an honest branch although the smallest block that could contain
+# either weighs past the cap. Below the BIP 34 height the 2-byte
+# floor still applies -- a chain enforcing BIP 34 from genesis
+# (Signet) at low heights, pre-SegWit era rules, and any other
+# floor-raising rule only make this bound looser, never unsound:
+# stated remainders, not a claim of block validity.
+_BIP34_ENFORCEMENT_HEIGHT = 227_931
+_MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
+
+
+def _coinbase_min_scriptsig_len(height) -> int:
+    """Smallest coinbase scriptSig at `height` (rounds 41-42)."""
+    if not _is_int(height) or height < _BIP34_ENFORCEMENT_HEIGHT:
+        return 2  # the era-independent 2-byte minimum
+    # BIP 34 height push: length byte + minimally encoded
+    # little-endian CScript number, sign bit included.
+    number_bytes = (height.bit_length() + 8) // 8
+    return max(2, 1 + number_bytes)
+
+
+def _compact_size_width(value: int) -> int:
+    """Canonical CompactSize width in bytes for `value`."""
+    if value < 253:
+        return 1
+    if value <= 0xFFFF:
+        return 3
+    if value <= 0xFFFFFFFF:
+        return 5
+    return 9
+
+
+def _min_block_overhead_wu(segwit: bool, height, index: int) -> int:
+    """Minimum weight sharing the block with the anchor (round 42).
+
+    Header (320) + transaction count (4 per CompactSize byte, for
+    at least index + 1 transactions) + coinbase floor for the
+    height and anchor form + 240 WU for each transaction between
+    coinbase and anchor.
+    """
+    scriptsig = _coinbase_min_scriptsig_len(height)
+    if segwit:
+        # Stripped coinbase carrying the 38-byte witness-commitment
+        # output, plus marker/flag, stack count, item length and
+        # the 32-byte witness reserved value: 4 x stripped + 36.
+        coinbase = 4 * (98 + scriptsig) + 36
+    else:
+        coinbase = 4 * (60 + scriptsig)
+    return (320 + 4 * _compact_size_width(index + 1) + coinbase
+            + _MIN_TX_WEIGHT_WU * max(0, index - 1))
 
 
 def _read_varint(raw: bytes, pos: int) -> tuple[int, int] | None:
@@ -2649,7 +2714,8 @@ def _anchor_tx_final_at(parsed: dict, height: int,
                    "node accepts it in that block")
 
 
-def _anchor_tx_intrinsically_valid(parsed: dict) -> tuple[bool, str]:
+def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
+                                   index: int = 1) -> tuple[bool, str]:
     """Intrinsic (context-free) validity of a real anchor tx (round 39).
 
     Some consensus validity rules are decidable from the transaction
@@ -2677,17 +2743,24 @@ def _anchor_tx_intrinsically_valid(parsed: dict) -> tuple[bool, str]:
     cap-minus-overhead. The block's base size includes the header
     and the transaction count, and the coinbase sharing the block
     has an absolute minimum weight (more, with the witness
-    commitment, when the anchor itself is SegWit -- see the
-    _MIN_BLOCK_OVERHEAD constants). Reproduced before the fix: a
-    legacy anchor weighing 3,999,996 and a SegWit anchor weighing
-    3,999,984, each with an honest branch, verified as included
-    although the smallest block that could contain either weighs
-    past the cap. An anchor exactly at cap-minus-overhead still
-    verifies: the floors are era-independent minima, so the bound
-    is sound but not tight for a modern-height block (BIP 34 and
-    minimum-size rules raise the real coinbase floor), a stated
-    remainder, not a claim of block validity.
-    What stays
+    commitment, when the anchor itself is SegWit). Reproduced
+    before the fix: a legacy anchor weighing 3,999,996 and a
+    SegWit anchor weighing 3,999,984, each with an honest branch,
+    verified as included although the smallest block that could
+    contain either weighs past the cap.
+
+    Round 42 makes the overhead height- and index-aware, closing
+    round 41's remainder: from the BIP 34 enforcement height the
+    coinbase scriptSig must start with the height push (4 bytes
+    at modern heights, not the 2-byte era floor), an anchor at
+    index i forces at least i + 1 transactions (a wider
+    transaction-count CompactSize past 252, and at least 240 WU
+    for each transaction between coinbase and anchor). Reproduced
+    before the fix: a legacy anchor at exactly round 41's bound
+    (3,999,428) at height 900,026, and one weighing 3,999,420 at
+    index 252, verified as included in blocks that must weigh
+    past the cap. An anchor exactly at the height/index-aware
+    cap-minus-overhead still verifies. What stays
     unchecked needs context this verifier does not have: input
     existence and value, signatures, relative locktimes (BIP 68),
     coinbase maturity, script validity.
@@ -2707,18 +2780,25 @@ def _anchor_tx_intrinsically_valid(parsed: dict) -> tuple[bool, str]:
                            "consensus node accepts it in any block")
         seen.add(outpoint)
     weight = parsed.get("weight")
-    overhead = (_MIN_BLOCK_OVERHEAD_SEGWIT_WU if parsed.get("segwit")
-                else _MIN_BLOCK_OVERHEAD_WU)
+    if not _is_int(index) or index < 1:
+        return False, ("anchor transaction index is not a positive "
+                       "integer, so the block overhead it must "
+                       "share the weight cap with is uncheckable")
+    overhead = _min_block_overhead_wu(bool(parsed.get("segwit")),
+                                      height, index)
     if not _is_int(weight) or weight > _MAX_BLOCK_WEIGHT - overhead:
         return False, (f"anchor transaction weighs {weight} weight "
                        f"units; a whole block is at most "
-                       f"{_MAX_BLOCK_WEIGHT} (BIP 141) and must also "
+                       f"{_MAX_BLOCK_WEIGHT} (BIP 141) and at "
+                       f"height {height}, index {index} must also "
                        f"carry at least {overhead} weight units of "
-                       "header, transaction count and coinbase"
+                       "header, transaction count, coinbase"
                        + (" with its witness commitment"
                           if parsed.get("segwit") else "")
-                       + ", so no consensus node accepts it in any "
-                       "block")
+                       + (" and the transactions before the anchor"
+                          if index > 1 else "")
+                       + ", so no consensus node accepts it in "
+                       "that block")
     total = sum(output["value"] for output in parsed["outputs"])
     if total > _MAX_MONEY_SAT:
         return False, (f"anchor transaction outputs sum to {total} "
@@ -2802,6 +2882,18 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
     header = header_at(chain, height)
     if header is None:
         raise ValueError(f"height {height} not in chain")
+    coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
+    others = [coinbase] + list(other_txids or [])
+    # Round 37: index 0 is the coinbase slot. The first transaction
+    # in a block is always the coinbase, and an anchor transaction
+    # is never a coinbase (anchor_transaction_root rejects one), so
+    # an honest anchor sits at index >= 1; constructing one at
+    # index 0 models a block no consensus node accepts. Validated
+    # before the transaction checks: round 42's overhead bound is
+    # index-aware and needs a real index to price.
+    if not _is_int(index) or not (1 <= index <= len(others)):
+        raise ValueError("anchor tx index out of range (index 0 is "
+                         "the coinbase slot)")
     if tx_bytes is None:
         tx = anchor_transaction(root)
         anchor_txid = tx_id(tx)
@@ -2816,11 +2908,14 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41: nor a block containing an intrinsically
-        # invalid transaction (duplicate input, output sum past
-        # the money cap, null outpoint, weight leaving no room
-        # under the whole-block cap for header, count, coinbase).
-        valid, why = _anchor_tx_intrinsically_valid(parsed_tx)
+        # Round 39/40/41/42: nor a block containing an
+        # intrinsically invalid transaction (duplicate input,
+        # output sum past the money cap, null outpoint, weight
+        # leaving no room under the whole-block cap for the
+        # height/index-aware overhead: header, count, coinbase,
+        # transactions before the anchor).
+        valid, why = _anchor_tx_intrinsically_valid(
+            parsed_tx, height=height, index=index)
         if not valid:
             raise ValueError(why)
         # Round 38: the honest constructor does not model a block
@@ -2828,16 +2923,6 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         final, why = _anchor_tx_final_at(parsed_tx, height, chain)
         if not final:
             raise ValueError(why)
-    coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
-    others = [coinbase] + list(other_txids or [])
-    # Round 37: index 0 is the coinbase slot. The first transaction
-    # in a block is always the coinbase, and an anchor transaction
-    # is never a coinbase (anchor_transaction_root rejects one), so
-    # an honest anchor sits at index >= 1; constructing one at
-    # index 0 models a block no consensus node accepts.
-    if not (1 <= index <= len(others)):
-        raise ValueError("anchor tx index out of range (index 0 is "
-                         "the coinbase slot)")
     txids = others[:index] + [anchor_txid] + others[index:]
     header["merkle_root"] = tx_merkle_root(txids)
     idx = next(i for i, h in enumerate(chain) if h["height"] == height)
@@ -2957,13 +3042,16 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41: inclusion is not intrinsic validity
+        # Round 39/40/41/42: inclusion is not intrinsic validity
         # either. Duplicate inputs, an output sum past the money
         # cap, a null outpoint and a weight leaving no room under
-        # the whole-block cap for the header, transaction count
-        # and coinbase are decidable from the bytes alone, and each
-        # verified as included before its fix.
-        valid, why = _anchor_tx_intrinsically_valid(parsed)
+        # the whole-block cap for the height/index-aware overhead
+        # (header, transaction count, coinbase, transactions
+        # before the anchor) are decidable from the bytes, the
+        # claimed height and the claimed index, and each verified
+        # as included before its fix.
+        valid, why = _anchor_tx_intrinsically_valid(
+            parsed, height=h_a, index=index)
         if not valid:
             return False, why, False
         # Round 38: inclusion is not finality. Reproduced before
@@ -3038,6 +3126,14 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     an anchor weighing 4,000,000 weight units or more (BIP 141)
     fits in no block, which must also contain a coinbase. Byte
     length is not weight: legacy bytes weigh 4x, witness bytes 1x.
+
+    Rounds 41-42: the bound is cap-minus-overhead, and the
+    overhead is height- and index-aware -- header, transaction
+    count (wider past 252 transactions), coinbase (BIP 34 height
+    push from height 227,931; witness commitment when the anchor
+    is SegWit) and at least 240 weight units per transaction
+    between coinbase and anchor. An anchor leaving no room for
+    that overhead rejects however honest its branch is.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx)
