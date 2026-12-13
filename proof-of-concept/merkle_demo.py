@@ -2440,6 +2440,63 @@ _MAX_BLOCK_WEIGHT = 4_000_000  # BIP 141: whole-block weight cap (WU)
 _BIP34_ENFORCEMENT_HEIGHT = 227_931
 _SEGWIT_ACTIVATION_HEIGHT = 481_824  # mainnet, BIPs 141/143/144
 _MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
+# Round 44: a block's signature-operation cost is capped too --
+# 80,000 weighted units (MAX_BLOCK_SIGOPS_COST; before SegWit the
+# same bound read as 20,000 legacy sigops). The legacy term is
+# decidable from the anchor's own bytes: OP_CHECKSIG /
+# OP_CHECKSIGVERIFY in any input scriptSig or output scriptPubKey
+# count 1 each, OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY count a
+# flat 20 (the legacy count is not the accurate per-key count --
+# that applies to P2SH redeem and witness scripts), and each
+# legacy sigop costs 4. The P2SH and witness terms read the
+# outputs the inputs spend, which the bundle does not carry, and
+# the coinbase and other transactions only add, so the legacy
+# term alone is a floor on the block's cost: past the cap, no
+# block contains the anchor, in any era. Reproduced before the
+# fix: an anchor whose change script carries 20,001 OP_CHECKSIG
+# bytes (legacy cost 80,004) and one carrying 1,001
+# OP_CHECKMULTISIG bytes (20,020 sigops, cost 80,080) each
+# verified as included with an honest branch, although either
+# alone busts the whole block's sigop budget. Bytes inside a
+# data push are not opcodes and never count.
+_MAX_BLOCK_SIGOPS_COST = 80_000
+_OP_CHECKSIG = 0xAC
+_OP_CHECKSIGVERIFY = 0xAD
+_OP_CHECKMULTISIG = 0xAE
+_OP_CHECKMULTISIGVERIFY = 0xAF
+
+
+def _legacy_sigop_count(script: bytes) -> int:
+    """Legacy sigop count of one script (round 44).
+
+    Walks opcodes, skipping push payloads (direct pushes and
+    OP_PUSHDATA1/2/4); a truncated push ends the count there,
+    as a script parser that cannot read further opcodes does.
+    CHECKSIG/CHECKSIGVERIFY count 1, CHECKMULTISIG and its
+    VERIFY form count the flat legacy 20.
+    """
+    count = 0
+    pos = 0
+    while pos < len(script):
+        opcode = script[pos]
+        pos += 1
+        if 0x01 <= opcode <= 0x4B:  # direct push of `opcode` bytes
+            pos += opcode
+            if pos > len(script):
+                break
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                break
+            pos += width + int.from_bytes(
+                script[pos:pos + width], "little")
+            if pos > len(script):
+                break
+        elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
+            count += 1
+        elif opcode in (_OP_CHECKMULTISIG, _OP_CHECKMULTISIGVERIFY):
+            count += 20
+    return count
 
 
 def _coinbase_min_scriptsig_len(height, chain_name=None) -> int:
@@ -2808,7 +2865,18 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     not. Reproduced before the fix: a SegWit anchor at mainnet
     height 481,823 and a legacy anchor weighing cap - 572 at
     Signet height 100,026 (overhead there is 768, not 572) each
-    verified as included. What stays unchecked needs context
+    verified as included.
+
+    Round 44 adds the block sigop budget: the anchor's legacy
+    sigop term (CHECKSIG forms 1, CHECKMULTISIG forms a flat
+    20, in its own scriptSigs/scriptPubKeys, costed x4) is a
+    floor on the containing block's 80,000 sigop-cost cap --
+    P2SH/witness terms, the coinbase and other transactions
+    only add. Reproduced before the fix: anchors carrying
+    20,001 OP_CHECKSIG or 1,001 OP_CHECKMULTISIG in a change
+    script (legacy costs 80,004 / 80,080) verified as included
+    although either alone busts the whole block's budget.
+    What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
     script validity, Signet's block-signing solution.
@@ -2869,6 +2937,28 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
                        f"satoshis, past the money cap "
                        f"({_MAX_MONEY_SAT}), so no consensus node "
                        "accepts it in any block")
+    # Round 44: the block sigop budget. The legacy term alone --
+    # CHECKSIG forms at 1 and CHECKMULTISIG forms at a flat 20
+    # in the anchor's own scriptSigs and scriptPubKeys, costed
+    # x4 -- is a floor on the containing block's cost (P2SH,
+    # witness, coinbase and other transactions only add), so an
+    # anchor whose legacy term alone passes 80,000 fits in no
+    # block, however light it weighs.
+    legacy_sigops = (
+        sum(_legacy_sigop_count(txin["script_sig"])
+            for txin in parsed["inputs"])
+        + sum(_legacy_sigop_count(output["script_pubkey"])
+              for output in parsed["outputs"]))
+    if 4 * legacy_sigops > _MAX_BLOCK_SIGOPS_COST:
+        return False, (f"anchor transaction carries "
+                       f"{legacy_sigops} legacy signature "
+                       f"operations in its own scripts, a sigop "
+                       f"cost of {4 * legacy_sigops} past the "
+                       f"whole-block cap of "
+                       f"{_MAX_BLOCK_SIGOPS_COST} before the "
+                       "coinbase, the other transactions or any "
+                       "P2SH/witness term is counted, so no "
+                       "consensus node accepts it in any block")
     return True, ""
 
 
@@ -2972,13 +3062,14 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41/42/43: nor a block containing an
+        # Round 39/40/41/42/43/44: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
         # height/index/chain-aware overhead: header, count,
         # coinbase, transactions before the anchor; SegWit
-        # before mainnet activation). The constructor's own
+        # before mainnet activation; legacy sigop cost past
+        # the whole-block cap). The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
             parsed_tx, height=height, index=index,
@@ -3120,13 +3211,14 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41/42/43: inclusion is not intrinsic
+        # Round 39/40/41/42/43/44: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
         # height/index/chain-aware overhead (header, transaction
         # count, coinbase, transactions before the anchor) and
         # a SegWit form before the pinned mainnet's activation
+        # and a legacy sigop cost past the whole-block cap
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
         # included before its fix.
@@ -3225,6 +3317,12 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     BIP 141 witness commitment BIP 325 requires in every block.
     Unpinned, only the era-independent rules apply -- identity
     unchecked means era unchecked, reported as such upstream.
+
+    Round 44: intrinsic validity includes the block sigop
+    budget -- the anchor's legacy sigop term (its own scripts,
+    CHECKMULTISIG forms a flat 20, costed x4) is a floor on
+    the containing block's 80,000 cap, so an anchor busting it
+    alone fits in no block, however light it weighs.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,

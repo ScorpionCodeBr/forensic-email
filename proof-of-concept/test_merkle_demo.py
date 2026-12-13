@@ -4133,3 +4133,101 @@ def test_anchor_era_rules_follow_the_pinned_chain():
     ok, why = verdict(legacy_weighted(cap - 760), 100, "signet",
                       label="signet")
     assert ok, why
+
+
+def test_anchor_legacy_sigop_cost_must_fit_block_budget():
+    # Round 44: weight was capped (rounds 40-43) but the block
+    # sigop budget was never read. A block's signature-operation
+    # cost is at most 80,000 weighted units; the legacy term --
+    # OP_CHECKSIG/VERIFY at 1 and OP_CHECKMULTISIG/VERIFY at a
+    # flat 20 in the anchor's own scriptSigs/scriptPubKeys,
+    # costed x4 -- is a floor on that cost (P2SH/witness terms,
+    # coinbase and other transactions only add). Reproduced
+    # before the fix: an anchor whose change script carries
+    # 20,001 OP_CHECKSIG bytes (legacy cost 80,004) and one
+    # carrying 1,001 OP_CHECKMULTISIG bytes (cost 80,080) each
+    # verified as included with an honest branch, although
+    # either alone busts the whole block's budget.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_change(script):
+        return build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=script)
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built a sigop-busting anchor")
+
+    # One sigop past the budget rejects, exactly at it verifies
+    # (20,000 legacy sigops x4 = 80,000, the whole cap), and
+    # the constructor refuses the excess.
+    ok, why = verdict(with_change(b"\xac" * 20_001))
+    assert not ok and "sigop" in why and "80004" in why, why
+    embed_refuses(with_change(b"\xac" * 20_001))
+    ok, why = verdict(with_change(b"\xac" * 20_000))
+    assert ok, why
+    # CHECKMULTISIG counts a flat 20 in the legacy term, even
+    # after OP_1 (the accurate per-key count is for P2SH redeem
+    # and witness scripts): 1,001 of them bust the budget,
+    # 1,000 exactly fill it.
+    ok, why = verdict(with_change(b"\x51\xae" * 1_001))
+    assert not ok and "sigop" in why, why
+    ok, why = verdict(with_change(b"\xae" * 1_000))
+    assert ok, why
+    # ScriptSig sigops count too: an anchor spending with a
+    # scriptSig of 20,001 OP_CHECKSIGVERIFY busts the budget
+    # even with a clean change script.
+    tx = bytearray(with_change(b"\x51"))
+    # Splice the scriptSig: version(4) + input count(1) +
+    # outpoint(36), then script length varint (0 here).
+    script_sig = b"\xad" * 20_001
+    spliced = (bytes(tx[:41]) + b"\xfd"
+               + len(script_sig).to_bytes(2, "little")
+               + script_sig + bytes(tx[42:]))
+    assert parse_bitcoin_transaction(spliced) is not None
+    ok, why = verdict(spliced)
+    assert not ok and "sigop" in why, why
+    # Bytes inside a data push are not opcodes: 20,001
+    # OP_CHECKSIG bytes carried as push payload count zero,
+    # and a truncated push ends the count where a script
+    # parser stops reading opcodes.
+    pushed = b"\x4d" + (20_001).to_bytes(2, "little") \
+        + b"\xac" * 20_001
+    ok, why = verdict(with_change(pushed))
+    assert ok, why
+    truncated = b"\x4d\xff\xff" + b"\xac" * 20_001
+    ok, why = verdict(with_change(truncated))
+    assert ok, why
