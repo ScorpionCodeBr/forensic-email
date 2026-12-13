@@ -315,13 +315,43 @@ def author_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
     return seed, ed25519_public_key(seed)
 
 
+# Round 28: the author signature is domain-separated. Until now it
+# signed the bare digest H, so a signature the author produced in
+# ANY other context over the same 32 bytes -- signing a document
+# hash, answering a hash challenge, another protocol reusing the
+# key -- verified here as a forensic author signature over H
+# (reproduced this round): authorship attested by an act that never
+# meant authorship, with no forgery. The signed payload now names
+# this protocol, this role and version, and the intended public
+# key, exactly as the receipt payload names its role (round 27).
+# A raw-digest signature is a downgrade and rejects; there is no
+# legacy author-signature form to fall back to. Domain separation
+# does not stop an author who is tricked into signing THIS payload
+# (that is a user-interface / key-custody problem), and it does not
+# bind the key to a person -- identity binding remains deployment.
+def _author_payload(public_key: bytes, digest: bytes) -> bytes:
+    return b"FE-AUTHOR-1\x00" + public_key + digest
+
+
 def author_sign_ed25519(seed: bytes, digest: bytes) -> bytes:
-    return ed25519_sign(seed, digest)
+    if not isinstance(digest, bytes) or len(digest) != 32:
+        raise ValueError("author signature digest must be 32 bytes")
+    return ed25519_sign(seed, _author_payload(ed25519_public_key(seed),
+                                              digest))
 
 
 def author_verify_ed25519(public_key: bytes, digest: bytes,
                           signature: bytes) -> bool:
-    return ed25519_verify(public_key, digest, signature)
+    """Strict author-signature verification; malformed input is
+    False, never a raise. Only the domain-separated payload
+    verifies -- a signature over the bare digest, however genuine
+    in its original context, is not an author signature here."""
+    if not isinstance(public_key, bytes) or len(public_key) != 32 \
+            or not isinstance(digest, bytes) or len(digest) != 32 \
+            or not isinstance(signature, bytes) or len(signature) != 64:
+        return False
+    return ed25519_verify(public_key,
+                          _author_payload(public_key, digest), signature)
 
 
 # Legacy HMAC stand-in (pre-round-25 measurements). Symmetric: the
@@ -2944,6 +2974,12 @@ def main() -> None:
                             secrets.token_bytes(32))
     forged_sig = author_sign_ed25519(author_pub, forged_h)
     print(f"  verifier forgery:    {'✓ VERIFIED (BUG)' if author_verify_ed25519(author_pub, forged_h, forged_sig) else '✗ correctly rejected — public key alone cannot sign as the author'}")
+    # Round 28: a genuine signature over the BARE digest -- e.g. the
+    # author signing a document hash in another context with the
+    # same key -- must not verify as a forensic author signature.
+    # The signed payload is domain-separated (FE-AUTHOR-1).
+    foreign_sig = ed25519_sign(author_seed, bundles[target][1])
+    print(f"  foreign raw-hash sig:{' ✓ VERIFIED (BUG)' if author_verify_ed25519(author_pub, bundles[target][1], foreign_sig) else ' ✗ correctly rejected — a bare-digest signature from another context is not authorship here'}")
     # Round 26: same for delivery — the sender holding only the
     # recipient's public key cannot mint a receipt for a message
     # that never arrived; under the HMAC stand-in it could.

@@ -2411,11 +2411,17 @@ def test_ed25519_verifier_cannot_forge_unlike_hmac():
 
 def test_ed25519_strict_verification_rejects_malleable_and_small_order():
     from merkle_demo import (author_keypair, author_sign_ed25519,
+                             author_verify_ed25519, ed25519_sign,
                              ed25519_verify)
     seed, pub = author_keypair(bytes(range(32)))
     h, _, _ = _msg()
-    sig = author_sign_ed25519(seed, h)
+    # Strictness is a property of the raw verifier, so sign raw
+    # here; the author signature itself is domain-separated since
+    # round 28 and deliberately does NOT verify over the bare h.
+    sig = ed25519_sign(seed, h)
     assert ed25519_verify(pub, h, sig)
+    assert author_verify_ed25519(pub, h, author_sign_ed25519(seed, h))
+    assert not ed25519_verify(pub, h, author_sign_ed25519(seed, h))
     # Malleable twin: S + L satisfies the lax equation, not ours.
     order_l = 2 ** 252 + 27742317777372353535851937790883648493
     s = int.from_bytes(sig[32:], "little")
@@ -2627,3 +2633,40 @@ def test_delivery_receipt_signer_role_cannot_be_inflated():
             raise AssertionError(f"receipt built with {kwargs}")
     assert not verify_delivery_receipt(server_receipt, pub,
                                        expected_signer_role="read")
+
+
+def test_author_signature_is_domain_separated():
+    # Round 28: the author signature used to sign the bare digest
+    # H, so a genuine signature produced in any other context over
+    # the same 32 bytes (a document-hash signing, a hash challenge,
+    # another protocol reusing the key) verified as a forensic
+    # author signature -- authorship attested by an act that never
+    # meant authorship, with no forgery. The signed payload now
+    # names the protocol, role, version and intended public key.
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             author_verify_ed25519, ed25519_sign)
+    h, _, _ = _msg()
+    seed, pub = author_keypair()
+    sig = author_sign_ed25519(seed, h)
+    assert author_verify_ed25519(pub, h, sig)
+    # The transplant: raw-digest signature under the real key.
+    assert not author_verify_ed25519(pub, h, ed25519_sign(seed, h))
+    # A signature over a neighbouring domain does not cross over.
+    assert not author_verify_ed25519(
+        pub, h, ed25519_sign(seed, b"FE-RECEIPT-3\x00" + pub + h))
+    # Wrong key / wrong digest still reject, and malformed shapes
+    # reject with False, never raise; a non-32-byte digest never
+    # constructs (the payload layout is fixed-width by design).
+    _other_seed, other_pub = author_keypair()
+    assert not author_verify_ed25519(other_pub, h, sig)
+    for bad in [(pub, b"short", sig), (pub, h, b"short"),
+                (b"short", h, sig), (None, h, sig), (pub, None, sig),
+                (pub, h, None), (pub, h.hex(), sig)]:
+        assert not author_verify_ed25519(*bad)
+    for bad_digest in [b"short", h + b"x", h.hex(), None]:
+        try:
+            author_sign_ed25519(seed, bad_digest)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"signed {bad_digest!r}")
