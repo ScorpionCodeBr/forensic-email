@@ -5221,7 +5221,10 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     # Exactly enough depth still verifies, including the
     # alt-stack round trip, OP_IFDUP's possible duplicate,
     # OP_DEPTH's push, and a three-element CHECKMULTISIG
-    # form (dummy and both counts present).
+    # form (dummy and both counts present, both counts
+    # zero -- round 54 reads the known counts, so three
+    # OP_1 no longer verifies: 1 signature and 1 key need
+    # five elements).
     for script_sig in (push + b"\x75",
                        push * 2 + b"\x93",
                        push * 3 + b"\xa5",
@@ -5229,20 +5232,19 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
                        push + b"\x6b\x6c",
                        push + b"\x73\x93",
                        b"\x74\x75",
-                       push * 3 + b"\xae",
-                       push * 3 + b"\xaf"):
+                       b"\x00\x00\x00\xae",
+                       b"\x00\x00\x00\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # After a conditional or a CHECKMULTISIG form the depth
     # is undecidable here and no underflow is claimed; the
     # timelock peeks need nothing where their check is not
-    # enabled; OP_IFDUP on a false top adds nothing, but the
-    # ceiling cannot see values, so that shape still
-    # verifies too.
+    # enabled. (OP_IFDUP on a known false top was in this
+    # list until round 54 made the exact depth decidable;
+    # it rejects there now.)
     for script_sig in (push + b"\x63\x75\x68",
-                       push * 3 + b"\xae\x75",
-                       b"\xb1", b"\xb2",
-                       b"\x00\x73\x93"):
+                       b"\x00\x00\x00\xae\x75",
+                       b"\xb1", b"\xb2"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5251,6 +5253,140 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     ok, why = verdict(with_scriptsig(b"\x03\x75\x93\x6c"))
     assert ok, why
     for change in (b"\x75", push + b"\x93", b"\x63\x68"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_known_stack_values_reject():
+    # Round 54: before the first conditional the stack
+    # contents are decidable too -- a scriptSig starts empty
+    # and pushes everything on it -- so failures that follow
+    # from the known values alone reject whatever output is
+    # spent: OP_VERIFY on a known false top, the VERIFY
+    # comparisons on known unequal operands, OP_PICK /
+    # OP_ROLL with a known index negative or past the
+    # elements below it, a numeric opcode on a known
+    # operand over the 4-byte script-number limit,
+    # OP_IFDUP on a known false top leaving the exact depth
+    # short, and OP_CHECKMULTISIG whose known counts are
+    # out of range or need more elements than are there.
+    # Reproduced before the fix: OP_0 OP_VERIFY, OP_1 OP_2
+    # OP_EQUALVERIFY, OP_1 OP_5 OP_PICK, a 5-byte push then
+    # OP_1ADD, OP_1 OP_1 OP_SUB OP_VERIFY, OP_0 OP_IFDUP
+    # OP_ADD, and dummy / 0 signatures / 2 keys then
+    # OP_CHECKMULTISIG each verified as included with an
+    # honest branch. Hash and signature results stay unknown
+    # placeholders, the timelock peeks stay uncharged
+    # (era-dependent), tracking stops at a conditional or
+    # CHECKMULTISIG form, and an output script is not
+    # executed at creation, so those shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "fails on its known stack values")
+
+    named = {
+        b"\x00\x69": "OP_VERIFY",              # known false
+        b"\x01\x80\x69": "OP_VERIFY",          # negative zero
+        b"\x51\x51\x94\x69": "OP_VERIFY",      # 1 - 1 computed
+        b"\x51\x52\x88": "OP_EQUALVERIFY",
+        b"\x51\x52\x9d": "OP_NUMEQUALVERIFY",
+        b"\x51\x55\x79": "OP_PICK",            # index past depth
+        b"\x51\x4f\x7a": "OP_ROLL",            # negative index
+        b"\x05\x01\x02\x03\x04\x05\x8b": "OP_1ADD",  # 5-byte num
+        # A 5-byte overflow result may sit on the stack, but
+        # no numeric opcode may consume it again.
+        b"\x04\xff\xff\xff\x7f\x51\x93\x8b": "OP_1ADD",
+        b"\x00\x73\x93": "OP_ADD",             # IFDUP false top
+        b"\x00\x00\x52\xae": "OP_CHECKMULTISIG",  # keys missing
+        b"\x51\x51\x52\x51\xae": "OP_CHECKMULTISIG",  # no dummy
+        b"\x00\x00\x01\x15\xae": "OP_CHECKMULTISIG",  # 21 keys
+        b"\x00\x00\x4f\xae": "OP_CHECKMULTISIG",      # -1 keys
+        # 2 signatures against 1 key.
+        b"\x00\x51\x51\x52\x51\x51\xae": "OP_CHECKMULTISIG",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x00\x69"))
+    embed_refuses(with_scriptsig(b"\x00\x00\x52\xae"))
+    # Known values that pass still verify, including a
+    # computed true top, an in-range pick, a 4-byte numeric
+    # operand, a 5-byte overflow result left unconsumed, and
+    # a well-formed 1-of-1 CHECKMULTISIG form.
+    for script_sig in (b"\x51\x69",
+                       b"\x52\x51\x94\x69",
+                       b"\x51\x51\x88",
+                       b"\x51\x00\x79\x69",
+                       b"\x04\x01\x02\x03\x04\x8b",
+                       b"\x04\xff\xff\xff\x7f\x51\x93",
+                       b"\x51\x73\x93",
+                       b"\x00\x00\x00\xae",
+                       b"\x00\x51\x51\x52\x51\xae"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # Unknown results, era-dependent peeks and shapes past
+    # the decidable prefix still verify: a hash result
+    # under OP_VERIFY, a 6-byte timelock peek operand, and
+    # known-false shapes inside or after a conditional or a
+    # CHECKMULTISIG form.
+    for script_sig in (b"\x51\xa8\x69",
+                       b"\x06\x01\x02\x03\x04\x05\x06\xb1",
+                       b"\x51\x63\x00\x69\x68",
+                       b"\x00\x00\x00\xae\x00\x69"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x02\x00\x69"))
+    assert ok, why
+    for change in (b"\x00\x69", b"\x51\x52\x88",
+                   b"\x00\x00\x52\xae"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)

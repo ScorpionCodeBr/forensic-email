@@ -2786,6 +2786,343 @@ _OPCODE_MIN_MAIN_STACK = {
 _OP_FROMALTSTACK_NAME = "OP_FROMALTSTACK"
 _OP_IFDUP = 0x73
 _OP_DEPTH = 0x74
+# Round 54: before the first conditional the stack CONTENTS
+# are decidable too, not only its depth. A scriptSig starts
+# empty and every element on it was pushed by the scriptSig
+# itself, so literal pushes (data pushes, OP_0, OP_1NEGATE,
+# OP_1..OP_16) and the deterministic stack, arithmetic and
+# logic forms give exact known values; only hash and
+# signature results are unknown placeholders (their depth
+# effect is still exact). Failures that follow from the
+# known values alone therefore reject whatever output is
+# spent: OP_VERIFY on a known false top, OP_EQUALVERIFY /
+# OP_NUMEQUALVERIFY on known unequal operands, OP_PICK /
+# OP_ROLL with a known index that is negative or past the
+# elements below it, a numeric opcode whose known operand
+# is over the 4-byte script-number limit (results may
+# overflow to 5 bytes, but no numeric opcode may consume
+# them again), OP_IFDUP on a known false top adding
+# nothing so a later opcode underflows at the exact depth
+# (round 53's ceiling could not see the value), and
+# OP_CHECKMULTISIG whose known key count is negative or
+# past 20, whose known signature count is negative or past
+# the key count, or whose counts need more elements --
+# keys, signatures, both counts and the dummy -- than the
+# exact depth holds (round 53 charged only three). The
+# timelock peeks stay uncharged (era-dependent, round 53),
+# the dummy element's emptiness is era-dependent too, and
+# tracking stops at the first conditional, CHECKMULTISIG
+# form, or OP_IFDUP on an unknown top, where depth or
+# branch execution stops being decidable here. Bytes inside
+# a push payload are data, and the change output's
+# scriptPubKey is not executed at creation, so the same
+# shapes there still verify. Reproduced before the fix:
+# scriptSigs carrying OP_0 OP_VERIFY, OP_1 OP_2
+# OP_EQUALVERIFY, OP_1 OP_5 OP_PICK, a 5-byte push then
+# OP_1ADD, OP_1 OP_1 OP_SUB OP_VERIFY, OP_0 OP_IFDUP
+# OP_ADD, and dummy / 0 signatures / 2 keys then
+# OP_CHECKMULTISIG each verified as included with an
+# honest branch.
+_MAX_SCRIPT_NUM_SIZE = 4
+_MAX_MULTISIG_KEYS = 20
+_UNARY_NUMERIC_OPCODES = {
+    0x8B: "OP_1ADD", 0x8C: "OP_1SUB", 0x8F: "OP_NEGATE",
+    0x90: "OP_ABS", 0x91: "OP_NOT", 0x92: "OP_0NOTEQUAL",
+}
+_BINARY_NUMERIC_OPCODES = {
+    0x93: "OP_ADD", 0x94: "OP_SUB", 0x9A: "OP_BOOLAND",
+    0x9B: "OP_BOOLOR", 0x9C: "OP_NUMEQUAL",
+    0x9D: "OP_NUMEQUALVERIFY", 0x9E: "OP_NUMNOTEQUAL",
+    0x9F: "OP_LESSTHAN", 0xA0: "OP_GREATERTHAN",
+    0xA1: "OP_LESSTHANOREQUAL",
+    0xA2: "OP_GREATERTHANOREQUAL", 0xA3: "OP_MIN",
+    0xA4: "OP_MAX",
+}
+_HASH_OPCODES = {0xA6, 0xA7, 0xA8, 0xA9, 0xAA}
+_OP_VERIFY = 0x69
+_OP_EQUAL = 0x87
+_OP_EQUALVERIFY = 0x88
+_OP_PICK = 0x79
+_OP_ROLL = 0x7A
+_OP_WITHIN = 0xA5
+
+
+def _script_num_decode(element: bytes) -> int:
+    """Signed-magnitude little-endian script number."""
+    if not element:
+        return 0
+    magnitude = int.from_bytes(
+        element[:-1] + bytes([element[-1] & 0x7F]), "little")
+    return -magnitude if element[-1] & 0x80 else magnitude
+
+
+def _script_num_encode(value: int) -> bytes:
+    """Minimal signed-magnitude little-endian encoding."""
+    if value == 0:
+        return b""
+    magnitude = abs(value)
+    encoded = magnitude.to_bytes(
+        (magnitude.bit_length() + 8) // 8, "little")
+    if encoded[-1] & 0x80:
+        encoded += b"\x00"
+    if value < 0:
+        encoded = encoded[:-1] + bytes([encoded[-1] | 0x80])
+    return encoded
+
+
+def _cast_to_bool(element: bytes) -> bool:
+    """False is any zero representation, negative zero too."""
+    return any(element[:-1]) or (
+        bool(element) and element[-1] not in (0x00, 0x80))
+
+
+def _numeric_operand_violation(name: str, opcode: int,
+                               element) -> str | None:
+    if element is not None and len(element) > _MAX_SCRIPT_NUM_SIZE:
+        return (f"carries {name} (0x{opcode:02x}) on a known "
+                f"{len(element)}-byte operand, past the "
+                f"{_MAX_SCRIPT_NUM_SIZE}-byte script-number "
+                "limit, which fails script execution")
+    return None
+
+
+def _known_stack_step(opcode: int, pushed, main: list,
+                      alt: list):
+    """Apply one depth-zero opcode to the known stacks.
+
+    `main` / `alt` hold known elements as bytes and unknown
+    results (hash, signature) as None; their lengths are
+    the exact depths. Returns (violation, still_known):
+    a description when the known values make execution
+    fail necessarily, and False once depth or values stop
+    being decidable here (conditional, CHECKMULTISIG form,
+    OP_IFDUP on an unknown top). Assumes round 53's
+    ceiling check already passed, so the minimum-depth
+    forms find their elements except where OP_IFDUP on a
+    known false top made the exact depth smaller.
+    """
+    if pushed is not None:
+        main.append(pushed)
+        return None, True
+    if opcode == 0x00:
+        main.append(b"")
+    elif opcode == 0x4F:
+        main.append(b"\x81")
+    elif 0x51 <= opcode <= _OP_16:
+        main.append(bytes([opcode - 0x50]))
+    elif opcode in (_OP_IF, _OP_NOTIF):
+        return None, False
+    elif opcode == _OP_VERIFY:
+        top = main.pop()
+        if top is not None and not _cast_to_bool(top):
+            return ("carries OP_VERIFY (0x69) on a known "
+                    "false top element, which fails script "
+                    "execution"), True
+    elif opcode == _OP_TOALTSTACK:
+        alt.append(main.pop())
+    elif opcode == _OP_FROMALTSTACK:
+        main.append(alt.pop())
+    elif opcode == 0x6D:  # OP_2DROP
+        del main[-2:]
+    elif opcode == 0x6E:  # OP_2DUP
+        main.extend(main[-2:])
+    elif opcode == 0x6F:  # OP_3DUP
+        main.extend(main[-3:])
+    elif opcode == 0x70:  # OP_2OVER
+        main.extend(main[-4:-2])
+    elif opcode == 0x71:  # OP_2ROT
+        main[-6:] = main[-4:] + main[-6:-4]
+    elif opcode == 0x72:  # OP_2SWAP
+        main[-4:] = main[-2:] + main[-4:-2]
+    elif opcode == _OP_IFDUP:
+        if main[-1] is None:
+            return None, False
+        if _cast_to_bool(main[-1]):
+            main.append(main[-1])
+    elif opcode == _OP_DEPTH:
+        main.append(_script_num_encode(len(main)))
+    elif opcode == _OP_DROP:
+        main.pop()
+    elif opcode == _OP_DUP:
+        main.append(main[-1])
+    elif opcode == 0x77:  # OP_NIP
+        del main[-2]
+    elif opcode == 0x78:  # OP_OVER
+        main.append(main[-2])
+    elif opcode in (_OP_PICK, _OP_ROLL):
+        name = "OP_PICK" if opcode == _OP_PICK else "OP_ROLL"
+        index_element = main.pop()
+        violation = _numeric_operand_violation(
+            name, opcode, index_element)
+        if violation:
+            return violation, True
+        if index_element is None:
+            # Depth stays exact; the copied/moved element
+            # is unknown, and OP_ROLL removes one element
+            # whose position is unknown, so only OP_PICK
+            # keeps tracking.
+            if opcode == _OP_PICK:
+                main.append(None)
+                return None, True
+            return None, False
+        index = _script_num_decode(index_element)
+        if index < 0 or index >= len(main):
+            return (f"carries {name} (0x{opcode:02x}) with a "
+                    f"known index {index}, but only "
+                    f"{len(main)} element"
+                    f"{'s' if len(main) != 1 else ''} below "
+                    "it, which fails script execution"), True
+        if opcode == _OP_PICK:
+            main.append(main[-1 - index])
+        else:
+            main.append(main.pop(-1 - index))
+    elif opcode == 0x7B:  # OP_ROT
+        main[-3:] = main[-2:] + main[-3:-2]
+    elif opcode == 0x7C:  # OP_SWAP
+        main[-2:] = main[-1:] + main[-2:-1]
+    elif opcode == 0x7D:  # OP_TUCK
+        main.insert(-2, main[-1])
+    elif opcode == 0x82:  # OP_SIZE
+        top = main[-1]
+        main.append(None if top is None
+                    else _script_num_encode(len(top)))
+    elif opcode in (_OP_EQUAL, _OP_EQUALVERIFY):
+        second, first = main.pop(), main.pop()
+        name = ("OP_EQUAL" if opcode == _OP_EQUAL
+                else "OP_EQUALVERIFY")
+        if first is not None and second is not None:
+            if opcode == _OP_EQUALVERIFY and first != second:
+                return (f"carries {name} (0x{opcode:02x}) on "
+                        "known unequal operands, which fails "
+                        "script execution"), True
+            if opcode == _OP_EQUAL:
+                main.append(b"\x01" if first == second else b"")
+        elif opcode == _OP_EQUAL:
+            main.append(None)
+    elif opcode in _UNARY_NUMERIC_OPCODES:
+        name = _UNARY_NUMERIC_OPCODES[opcode]
+        element = main.pop()
+        violation = _numeric_operand_violation(
+            name, opcode, element)
+        if violation:
+            return violation, True
+        if element is None:
+            main.append(None)
+        else:
+            value = _script_num_decode(element)
+            result = {0x8B: value + 1, 0x8C: value - 1,
+                      0x8F: -value, 0x90: abs(value),
+                      0x91: int(value == 0),
+                      0x92: int(value != 0)}[opcode]
+            main.append(_script_num_encode(result))
+    elif opcode in _BINARY_NUMERIC_OPCODES:
+        name = _BINARY_NUMERIC_OPCODES[opcode]
+        second, first = main.pop(), main.pop()
+        for element in (first, second):
+            violation = _numeric_operand_violation(
+                name, opcode, element)
+            if violation:
+                return violation, True
+        if first is None or second is None:
+            if opcode != 0x9D:  # not OP_NUMEQUALVERIFY
+                main.append(None)
+        else:
+            a = _script_num_decode(first)
+            b = _script_num_decode(second)
+            if opcode == 0x9D and a != b:
+                return (f"carries {name} (0x{opcode:02x}) on "
+                        f"known unequal operands {a} and {b}, "
+                        "which fails script execution"), True
+            if opcode != 0x9D:
+                result = {
+                    0x93: a + b, 0x94: a - b,
+                    0x9A: int(a != 0 and b != 0),
+                    0x9B: int(a != 0 or b != 0),
+                    0x9C: int(a == b), 0x9E: int(a != b),
+                    0x9F: int(a < b), 0xA0: int(a > b),
+                    0xA1: int(a <= b), 0xA2: int(a >= b),
+                    0xA3: min(a, b), 0xA4: max(a, b)}[opcode]
+                main.append(_script_num_encode(result))
+    elif opcode == _OP_WITHIN:
+        maximum, minimum, value = (main.pop(), main.pop(),
+                                   main.pop())
+        for element in (value, minimum, maximum):
+            violation = _numeric_operand_violation(
+                "OP_WITHIN", opcode, element)
+            if violation:
+                return violation, True
+        if None in (value, minimum, maximum):
+            main.append(None)
+        else:
+            x = _script_num_decode(value)
+            lo = _script_num_decode(minimum)
+            hi = _script_num_decode(maximum)
+            main.append(b"\x01" if lo <= x < hi else b"")
+    elif opcode in _HASH_OPCODES:
+        main[-1] = None
+    elif opcode == _OP_CHECKSIG:
+        del main[-2:]
+        main.append(None)
+    elif opcode == _OP_CHECKSIGVERIFY:
+        del main[-2:]
+    elif opcode in (_OP_CHECKMULTISIG,
+                    _OP_CHECKMULTISIGVERIFY):
+        name = ("OP_CHECKMULTISIG"
+                if opcode == _OP_CHECKMULTISIG
+                else "OP_CHECKMULTISIGVERIFY")
+        keys_element = main[-1]
+        violation = _numeric_operand_violation(
+            name, opcode, keys_element)
+        if violation:
+            return violation, True
+        if keys_element is not None:
+            keys = _script_num_decode(keys_element)
+            if keys < 0 or keys > _MAX_MULTISIG_KEYS:
+                return (f"carries {name} (0x{opcode:02x}) "
+                        f"with a known key count {keys}, "
+                        f"outside 0..{_MAX_MULTISIG_KEYS}, "
+                        "which fails script execution"), True
+            if len(main) < keys + 2:
+                return (f"carries {name} (0x{opcode:02x}) "
+                        f"with a known key count {keys}, "
+                        f"needing at least {keys + 2} "
+                        "elements for the keys and both "
+                        f"counts, but exactly {len(main)} "
+                        "can be there, a guaranteed stack "
+                        "underflow that fails script "
+                        "execution"), True
+            sigs_element = main[-2 - keys]
+            violation = _numeric_operand_violation(
+                name, opcode, sigs_element)
+            if violation:
+                return violation, True
+            if sigs_element is not None:
+                sigs = _script_num_decode(sigs_element)
+                if sigs < 0 or sigs > keys:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) with a known "
+                            f"signature count {sigs} against "
+                            f"a known key count {keys}, "
+                            "which fails script "
+                            "execution"), True
+                needed = keys + sigs + 3
+                if len(main) < needed:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) with known "
+                            f"counts of {sigs} signature"
+                            f"{'s' if sigs != 1 else ''} and "
+                            f"{keys} key"
+                            f"{'s' if keys != 1 else ''}, "
+                            f"needing {needed} elements "
+                            "including both counts and the "
+                            f"dummy, but exactly {len(main)} "
+                            "can be there, a guaranteed "
+                            "stack underflow that fails "
+                            "script execution"), True
+        return None, False
+    # Anything else here (the NOP forms, OP_CODESEPARATOR,
+    # the timelock peeks) leaves the known stacks unchanged.
+    return None, True
 
 
 def _legacy_sigop_count(script: bytes) -> int:
@@ -2880,7 +3217,23 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     timelock peeks are charged no minimum (no-ops where
     their check is not enabled). After a conditional or
     CHECKMULTISIG form the depth is undecidable here and
-    no underflow is claimed.
+    no underflow is claimed. Round 54 adds the known stack
+    contents: before the first conditional every element
+    was pushed by the scriptSig itself, so literal pushes
+    and the deterministic stack, arithmetic and logic
+    forms give exact values (hash and signature results
+    stay unknown placeholders at exact depth), and a
+    failure following from those values alone -- OP_VERIFY
+    on a known false top, a VERIFY comparison on known
+    unequal operands, OP_PICK / OP_ROLL with a known index
+    negative or past the elements below it, a numeric
+    opcode on a known operand over the 4-byte
+    script-number limit, OP_IFDUP on a known false top
+    leaving the exact depth short, OP_CHECKMULTISIG with
+    known counts out of range or needing more elements
+    than are there -- rejects; tracking stops at the
+    first conditional, CHECKMULTISIG form, or OP_IFDUP on
+    an unknown top.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
@@ -2896,6 +3249,10 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     main_stack_max = 0
     alt_stack_max = 0
     stack_depth_known = True
+    # Round 54: exact known stack contents (bytes, or None
+    # for a hash/signature result) until decidability ends.
+    known_main: list | None = []
+    known_alt: list = []
     pos = 0
     while pos < len(script):
         opcode = script[pos]
@@ -2903,10 +3260,12 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
         depth_before = conditional_depth
         stack_delta = 0
         stack_reset = False
+        pushed = None
         if 0x01 <= opcode <= 0x4B:  # direct push of `opcode` bytes
             element = opcode
             if pos + element > len(script):
                 return "carries a truncated data push"
+            pushed = script[pos:pos + element]
             pos += element
             if depth_before == 0:
                 stack_delta = 1
@@ -2919,6 +3278,7 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
             pos += width
             if pos + element > len(script):
                 return "carries a truncated data push"
+            pushed = script[pos:pos + element]
             pos += element
             if depth_before == 0:
                 stack_delta = 1
@@ -3049,6 +3409,30 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
             # Anything else here (the NOP forms,
             # OP_CODESEPARATOR, the timelock peeks) needs
             # nothing charged and moves no ceiling.
+        if known_main is not None and depth_before == 0:
+            # Round 54: exact known contents. The exact depth
+            # can be below round 53's ceiling only through
+            # OP_IFDUP on a known false top, so re-check the
+            # minimum against it before applying the opcode.
+            if opcode in _OPCODE_MIN_MAIN_STACK:
+                name, needed = _OPCODE_MIN_MAIN_STACK[opcode]
+                if len(known_main) < needed:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) needing at "
+                            f"least {needed} element"
+                            f"{'s' if needed > 1 else ''} on "
+                            "the main stack, but exactly "
+                            f"{len(known_main)} can be there "
+                            "(OP_IFDUP on a known false top "
+                            "adds nothing), a guaranteed "
+                            "stack underflow that fails "
+                            "script execution")
+            violation, still_known = _known_stack_step(
+                opcode, pushed, known_main, known_alt)
+            if violation:
+                return violation
+            if not still_known:
+                known_main = None
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
@@ -3536,7 +3920,21 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     before the fix -- or OP_FROMALTSTACK with an empty alt
     stack is in no block. After a conditional or
     CHECKMULTISIG form no underflow is claimed, and the
-    timelock peeks are charged no minimum.
+    timelock peeks are charged no minimum. Round 54 adds
+    the known stack contents before the first conditional:
+    every element was pushed by the scriptSig itself, so
+    OP_VERIFY on a known false top, a VERIFY comparison on
+    known unequal operands, OP_PICK / OP_ROLL with a known
+    index negative or past the elements below it, a
+    numeric opcode on a known operand over the 4-byte
+    script-number limit, OP_IFDUP on a known false top
+    leaving the exact depth short, and OP_CHECKMULTISIG
+    with known counts out of range or needing more
+    elements than are there -- each reproduced as
+    verifying before the fix -- are in no block either.
+    Hash and signature results stay unknown placeholders,
+    and tracking stops at the first conditional or
+    CHECKMULTISIG form.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3750,7 +4148,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-53: nor a block containing an
+        # Rounds 39-54: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3906,7 +4304,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-53: inclusion is not intrinsic
+        # Rounds 39-54: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -4073,7 +4471,14 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     CHECKMULTISIG form -- a guaranteed underflow from the
     empty initial stack -- or OP_FROMALTSTACK with an
     empty alt stack; after a conditional or CHECKMULTISIG
-    form no underflow is claimed.
+    form no underflow is claimed. Round 54: intrinsic
+    validity also refuses a scriptSig that fails on its
+    known stack contents before the first conditional --
+    OP_VERIFY on a known false top, known unequal VERIFY
+    operands, a known OP_PICK / OP_ROLL index out of
+    range, a numeric opcode on a known operand over the
+    4-byte script-number limit, or OP_CHECKMULTISIG with
+    known counts out of range or short of elements.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
