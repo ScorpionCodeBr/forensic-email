@@ -47,6 +47,12 @@ What it demonstrates (the mechanism, not a deployment):
      header's Merkle root) — before that, the anchor record's root
      and height were trusted bundle assertions, and inventing both
      backdated a fabrication without limit, no miner needed.
+     Round 23: that anchor transaction can now be a real raw
+     Bitcoin transaction, parsed strictly (legacy and SegWit,
+     txid over the stripped serialization), and the root counts
+     only in exactly one canonical OP_RETURN output — R elsewhere
+     in the bytes is a decoy. `require_real_anchor_tx=True` is the
+     production setting; the simulated stand-in then rejects.
 
 Run:
     python3 merkle_demo.py
@@ -1504,8 +1510,232 @@ def anchor_transaction(root: bytes) -> bytes:
 
 
 def tx_id(tx: bytes) -> bytes:
-    """Transaction id: double-SHA-256 of the (non-witness) tx bytes."""
+    """Transaction id: double-SHA-256 of the (non-witness) tx bytes.
+
+    For the simulated stand-in that is the whole byte string. For a
+    real SegWit transaction the witness is excluded (BIP 141) — use
+    parse_bitcoin_transaction, whose "txid" is computed that way;
+    hashing the full SegWit serialization gives the wtxid, which is
+    not what the block's transaction Merkle tree commits to.
+    """
     return _dsha256(tx)
+
+
+# --- Real anchor transactions (research round 23, 2026-12-13) -------
+# Round 19 left the anchor transaction itself a tagged stand-in. A
+# production verifier receives a real raw transaction and must parse
+# it: the root R counts only where the protocol puts it — exactly
+# one OP_RETURN output, value zero, script exactly
+# OP_RETURN <push-32 R>. R appearing anywhere else (scriptSig,
+# witness, another output's data) commits to nothing the anchor
+# rule recognises, and a second OP_RETURN output makes the
+# commitment ambiguous. The parser is strict on purpose: canonical
+# varints only, no trailing bytes, no truncated fields, output
+# values inside the money range, SegWit marker/flag per BIP 144
+# with the txid taken over the stripped serialization. Anything
+# else is malformed and rejects, never a best-effort read — the
+# bundle is untrusted input (round 21) at this layer too.
+
+_MAX_MONEY_SAT = 21_000_000 * 100_000_000
+_MAX_TX_BYTES = 4_000_000  # a block is at most 4 MWU; no tx is larger
+
+
+def _read_varint(raw: bytes, pos: int) -> tuple[int, int] | None:
+    """Canonical Bitcoin varint at pos -> (value, next_pos) or None."""
+    if pos >= len(raw):
+        return None
+    first = raw[pos]
+    if first < 0xFD:
+        return first, pos + 1
+    width = {0xFD: 2, 0xFE: 4, 0xFF: 8}[first]
+    if pos + 1 + width > len(raw):
+        return None
+    value = int.from_bytes(raw[pos + 1:pos + 1 + width], "little")
+    floor = {0xFD: 0xFD, 0xFE: 0x10000, 0xFF: 0x100000000}[first]
+    if value < floor:  # non-canonical: a shorter encoding exists
+        return None
+    return value, pos + 1 + width
+
+
+def parse_bitcoin_transaction(raw: bytes) -> dict | None:
+    """Parse a raw Bitcoin transaction (legacy or SegWit), strictly.
+
+    Returns {version, segwit, inputs, outputs, locktime, txid,
+    wtxid, is_coinbase} or None if the bytes are not exactly one
+    well-formed version-1/2 transaction. Inputs carry prev_txid
+    (internal byte order), vout, script_sig, sequence and witness
+    (list of byte strings, empty for legacy); outputs carry value
+    (satoshis) and script_pubkey. The txid is the double-SHA-256 of
+    the stripped (non-witness) serialization; the wtxid of the full
+    serialization. This checks serialization, not validity: no
+    signatures, no UTXO existence — inclusion in a block (the
+    Merkle branch) is what proves the network accepted it.
+    """
+    if not isinstance(raw, bytes) or not (10 <= len(raw) <= _MAX_TX_BYTES):
+        return None
+    version = int.from_bytes(raw[0:4], "little", signed=True)
+    if version not in (1, 2):
+        return None
+    pos = 4
+    segwit = raw[pos] == 0x00 and raw[pos + 1] != 0x00
+    if segwit:
+        if raw[pos + 1] != 0x01:  # BIP 144 flag; others are invalid
+            return None
+        pos += 2
+    read = _read_varint(raw, pos)
+    if read is None:
+        return None
+    input_count, pos = read
+    if input_count == 0:
+        return None
+    inputs = []
+    for _ in range(input_count):
+        if pos + 36 > len(raw):
+            return None
+        prev_txid = raw[pos:pos + 32]
+        vout = int.from_bytes(raw[pos + 32:pos + 36], "little")
+        pos += 36
+        read = _read_varint(raw, pos)
+        if read is None:
+            return None
+        script_len, pos = read
+        if pos + script_len + 4 > len(raw):
+            return None
+        script_sig = raw[pos:pos + script_len]
+        pos += script_len
+        sequence = int.from_bytes(raw[pos:pos + 4], "little")
+        pos += 4
+        inputs.append({"prev_txid": prev_txid, "vout": vout,
+                       "script_sig": script_sig, "sequence": sequence,
+                       "witness": []})
+    read = _read_varint(raw, pos)
+    if read is None:
+        return None
+    output_count, pos = read
+    if output_count == 0:
+        return None
+    outputs = []
+    for _ in range(output_count):
+        if pos + 8 > len(raw):
+            return None
+        value = int.from_bytes(raw[pos:pos + 8], "little", signed=True)
+        if not (0 <= value <= _MAX_MONEY_SAT):
+            return None
+        pos += 8
+        read = _read_varint(raw, pos)
+        if read is None:
+            return None
+        script_len, pos = read
+        if pos + script_len > len(raw):
+            return None
+        outputs.append({"value": value,
+                        "script_pubkey": raw[pos:pos + script_len]})
+        pos += script_len
+    witness_start = pos
+    if segwit:
+        for txin in inputs:
+            read = _read_varint(raw, pos)
+            if read is None:
+                return None
+            item_count, pos = read
+            for _ in range(item_count):
+                read = _read_varint(raw, pos)
+                if read is None:
+                    return None
+                item_len, pos = read
+                if pos + item_len > len(raw):
+                    return None
+                txin["witness"].append(raw[pos:pos + item_len])
+                pos += item_len
+        if all(not txin["witness"] for txin in inputs):
+            return None  # SegWit serialization carrying no witness
+    if pos + 4 != len(raw):  # locktime, then nothing: no trailing bytes
+        return None
+    locktime = int.from_bytes(raw[pos:pos + 4], "little")
+    is_coinbase = (len(inputs) == 1 and inputs[0]["prev_txid"] == bytes(32)
+                   and inputs[0]["vout"] == 0xFFFFFFFF)
+    if is_coinbase and not (2 <= len(inputs[0]["script_sig"]) <= 100):
+        return None
+    stripped = (raw[:4] + raw[6:witness_start] + raw[pos:pos + 4]
+                if segwit else raw)
+    return {"version": version, "segwit": segwit, "inputs": inputs,
+            "outputs": outputs, "locktime": locktime,
+            "txid": _dsha256(stripped), "wtxid": _dsha256(raw),
+            "is_coinbase": is_coinbase}
+
+
+def anchor_transaction_root(raw: bytes) -> bytes | None:
+    """The root a real anchor transaction commits to, or None.
+
+    Exactly one OP_RETURN output, value zero, script exactly
+    OP_RETURN <direct push of 32 bytes> — the canonical form. A
+    non-minimal push (OP_PUSHDATA1), a payload split over two
+    pushes, a second OP_RETURN output, a nonzero value, or R
+    sitting in the scriptSig/witness instead all return None: the
+    commitment must be unambiguous to every verifier, not merely
+    findable somewhere in the bytes. A coinbase transaction is
+    never an anchor (its OP_RETURN space is the miner's, e.g. the
+    witness commitment).
+    """
+    parsed = parse_bitcoin_transaction(raw)
+    if parsed is None or parsed["is_coinbase"]:
+        return None
+    op_returns = [o for o in parsed["outputs"]
+                  if o["script_pubkey"][:1] == b"\x6a"]
+    if len(op_returns) != 1:
+        return None
+    output = op_returns[0]
+    script = output["script_pubkey"]
+    if output["value"] != 0 or len(script) != 34 or script[1] != 0x20:
+        return None
+    return script[2:]
+
+
+def build_op_return_anchor_transaction(root: bytes, prev_txid: bytes,
+                                       prev_vout: int = 0,
+                                       sequence: int = 0xFFFFFFFD,
+                                       locktime: int = 0,
+                                       change_value: int = 0,
+                                       change_script: bytes = b"") -> bytes:
+    """Unsigned legacy anchor transaction carrying R in OP_RETURN.
+
+    One input (empty scriptSig — signing is the wallet's job, and
+    a SegWit input would move the signature into the witness
+    without changing the txid or the OP_RETURN output), the
+    OP_RETURN output first, and an optional change output. The
+    result parses under parse_bitcoin_transaction and
+    anchor_transaction_root returns root for it.
+    """
+    if len(root) != 32:
+        raise ValueError("anchor root must be 32 bytes")
+    if len(prev_txid) != 32 or prev_txid == bytes(32):
+        raise ValueError("previous txid must be 32 nonzero bytes")
+    if not _is_int(prev_vout) or not (0 <= prev_vout < 0xFFFFFFFF):
+        raise ValueError("previous vout out of range")
+    if change_value and not change_script:
+        raise ValueError("change value needs a change script")
+    if not (0 <= change_value <= _MAX_MONEY_SAT):
+        raise ValueError("change value out of range")
+
+    def varint(value: int) -> bytes:
+        if value < 0xFD:
+            return bytes([value])
+        if value <= 0xFFFF:
+            return b"\xfd" + value.to_bytes(2, "little")
+        return b"\xfe" + value.to_bytes(4, "little")
+
+    outputs = [(0, b"\x6a\x20" + root)]
+    if change_script:
+        outputs.append((change_value, change_script))
+    raw = (2).to_bytes(4, "little")
+    raw += varint(1) + prev_txid + prev_vout.to_bytes(4, "little")
+    raw += varint(0) + sequence.to_bytes(4, "little")
+    raw += varint(len(outputs))
+    for value, script in outputs:
+        raw += value.to_bytes(8, "little", signed=True)
+        raw += varint(len(script)) + script
+    raw += locktime.to_bytes(4, "little")
+    return raw
 
 
 def tx_merkle_root(txids: list[bytes]) -> bytes:
@@ -1562,7 +1792,8 @@ def verify_tx_branch(txid: bytes, branch: list[dict],
 
 def embed_anchor(chain: list[dict], height: int, root: bytes,
                  other_txids: list[bytes] | None = None, index: int = 1,
-                 chain_name: str = "bitcoin", external: bool = True) -> dict:
+                 chain_name: str = "bitcoin", external: bool = True,
+                 tx_bytes: bytes | None = None) -> dict:
     """Mine the anchor transaction into the simulated block `height`.
 
     Sets that header's Merkle root to the root of a tx tree holding
@@ -1581,12 +1812,24 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
     header = header_at(chain, height)
     if header is None:
         raise ValueError(f"height {height} not in chain")
-    tx = anchor_transaction(root)
+    if tx_bytes is None:
+        tx = anchor_transaction(root)
+        anchor_txid = tx_id(tx)
+    else:
+        # A real raw transaction (round 23): it must carry root in
+        # the canonical OP_RETURN form, and the tree commits to its
+        # txid — stripped serialization for SegWit, never the wtxid.
+        tx = tx_bytes
+        if anchor_transaction_root(tx) != root:
+            raise ValueError("anchor transaction does not carry the "
+                             "root in exactly one canonical OP_RETURN "
+                             "output")
+        anchor_txid = parse_bitcoin_transaction(tx)["txid"]
     coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
     others = [coinbase] + list(other_txids or [])
     if not (0 <= index <= len(others)):
         raise ValueError("anchor tx index out of range")
-    txids = others[:index] + [tx_id(tx)] + others[index:]
+    txids = others[:index] + [anchor_txid] + others[index:]
     header["merkle_root"] = tx_merkle_root(txids)
     idx = next(i for i, h in enumerate(chain) if h["height"] == height)
     prev = (chain[idx - 1]["hash"] if idx
@@ -1602,7 +1845,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                          external=external)
     anchor["inclusion"] = {
         "tx": tx.hex(),
-        "txid": tx_id(tx).hex(),
+        "txid": anchor_txid.hex(),
         "index": index,
         "branch": [{"sibling": step["sibling"].hex(),
                     "is_left": step["is_left"]}
@@ -1611,31 +1854,26 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
     return anchor
 
 
-def verify_anchor_inclusion(anchor: dict, chain: list[dict]) -> tuple[bool, str]:
-    """Check the anchor root really sits in the claimed block.
-
-    Every value is recomputed or read from the headers: the anchor
-    transaction must commit to the anchor's root, its txid must
-    match, the Merkle branch must lead to the Merkle root committed
-    in the header at h_A, and the stated block time must equal that
-    header's time. Returns (ok, reason).
-    """
+def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
+                                    require_real_tx: bool = False
+                                    ) -> tuple[bool, str, bool]:
+    """verify_anchor_inclusion, plus whether a real tx was checked."""
     if not isinstance(anchor, dict) or not _is_int(anchor.get("block_height")):
-        return False, "anchor record is malformed (no integer block height)"
+        return False, "anchor record is malformed (no integer block height)", False
     h_a = anchor["block_height"]
     header = header_at(chain, h_a)
     if header is None:
-        return False, f"anchor block {h_a} is not in the supplied headers"
+        return False, f"anchor block {h_a} is not in the supplied headers", False
     if anchor.get("block_time") != header["time"]:
         return False, ("anchor block time in the bundle does not match "
-                       "the header at h_A on the supplied chain")
+                       "the header at h_A on the supplied chain"), False
     inclusion = anchor.get("inclusion")
     if not inclusion:
         return False, ("anchor record carries no transaction inclusion "
                        "proof; the root and height are unchecked bundle "
-                       "assertions")
+                       "assertions"), False
     if not isinstance(inclusion, dict):
-        return False, "anchor inclusion proof is malformed"
+        return False, "anchor inclusion proof is malformed", False
     try:
         tx = bytes.fromhex(inclusion["tx"])
         root = bytes.fromhex(anchor["root"])
@@ -1643,29 +1881,91 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict]) -> tuple[bool, str]
                 not isinstance(step, dict)
                 or not isinstance(step.get("is_left"), bool)
                 for step in inclusion["branch"]):
-            return False, "anchor inclusion proof is malformed"
+            return False, "anchor inclusion proof is malformed", False
         branch = [{"sibling": bytes.fromhex(step["sibling"]),
                    "is_left": step["is_left"]}
                   for step in inclusion["branch"]]
         claimed_txid = bytes.fromhex(inclusion["txid"])
     except (KeyError, TypeError, ValueError):
-        return False, "anchor inclusion proof is malformed"
+        return False, "anchor inclusion proof is malformed", False
     if len(root) != 32 or len(claimed_txid) != 32:
-        return False, "anchor inclusion proof is malformed"
-    if tx != anchor_transaction(root):
-        return False, ("anchor transaction does not commit to the "
-                       "anchored root")
-    if not hmac.compare_digest(tx_id(tx), claimed_txid):
-        return False, "anchor txid does not match the anchor transaction"
+        return False, "anchor inclusion proof is malformed", False
+    # The stated index must be the position the branch describes:
+    # bit i of the index says whether the sibling at level i sits
+    # on the left. An index the branch does not describe is a
+    # bundle assertion about where in the block the anchor sits
+    # (index 0 would claim the coinbase slot) that nothing checked.
+    index = inclusion.get("index")
+    if (not _is_int(index) or index < 0
+            or index >> len(branch)
+            or any(step["is_left"] != bool(index >> level & 1)
+                   for level, step in enumerate(branch))):
+        return False, ("anchor inclusion index does not match the "
+                       "Merkle branch"), False
+    if tx == anchor_transaction(root):
+        if require_real_tx:
+            return False, ("anchor transaction is the simulated "
+                           "stand-in, not a real transaction carrying "
+                           "the root in an OP_RETURN output"), False
+        computed_txid, real_tx = tx_id(tx), False
+    else:
+        # A real raw transaction (round 23): parse it strictly and
+        # require the root in exactly one canonical OP_RETURN
+        # output. R anywhere else in the bytes — scriptSig,
+        # witness, a second OP_RETURN — is a decoy, not a
+        # commitment; and the txid is over the stripped
+        # serialization, so a SegWit anchor's wtxid never verifies
+        # against the header's transaction Merkle root.
+        parsed = parse_bitcoin_transaction(tx)
+        if parsed is None:
+            return False, ("anchor transaction does not commit to "
+                           "the anchored root: not a well-formed "
+                           "Bitcoin transaction"), False
+        carried = anchor_transaction_root(tx)
+        if carried is None or not hmac.compare_digest(carried, root):
+            return False, ("anchor transaction does not carry the "
+                           "anchored root in exactly one canonical "
+                           "OP_RETURN output"), False
+        computed_txid, real_tx = parsed["txid"], True
+    if not hmac.compare_digest(computed_txid, claimed_txid):
+        return False, "anchor txid does not match the anchor transaction", False
     header_root = header.get("merkle_root")
     if header_root is None:
         return False, ("supplied header at h_A carries no transaction "
-                       "Merkle root to check the branch against")
+                       "Merkle root to check the branch against"), False
     if not verify_tx_branch(claimed_txid, branch, header_root):
         return False, ("anchor transaction is not in the claimed block: "
                        "Merkle branch does not lead to the header's "
-                       "Merkle root at h_A")
-    return True, "anchor transaction included in block h_A"
+                       "Merkle root at h_A"), False
+    return True, "anchor transaction included in block h_A", real_tx
+
+
+def verify_anchor_inclusion(anchor: dict, chain: list[dict],
+                            require_real_tx: bool = False
+                            ) -> tuple[bool, str]:
+    """Check the anchor root really sits in the claimed block.
+
+    Every value is recomputed or read from the headers: the anchor
+    transaction must commit to the anchor's root, its txid must
+    match, the Merkle branch must lead to the Merkle root committed
+    in the header at h_A, and the stated block time must equal that
+    header's time. Returns (ok, reason).
+
+    The transaction may be the simulated stand-in
+    (anchor_transaction) or a real raw Bitcoin transaction, which
+    is parsed strictly and must carry the root in exactly one
+    canonical OP_RETURN output (round 23). With
+    `require_real_tx=True` — the production setting — the
+    stand-in rejects: a tagged byte string is not an anchor anyone
+    mined. Without it the stand-in still verifies, for the
+    simulated chain's measurements, exactly as
+    `require_anchor_inclusion=False` and an unset `pow_max_target`
+    keep their simulated meanings; a production verifier sets all
+    three.
+    """
+    ok, why, _ = _verify_anchor_inclusion_detail(
+        anchor, chain, require_real_tx=require_real_tx)
+    return ok, why
 
 
 
@@ -1792,6 +2092,7 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
+              "anchor_real_tx_checked": False,
               "header_chain_checked": False,
               "header_pow_checked": False,
               "anchor_time_delayed": False,
@@ -1961,7 +2262,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           k_a: int = K_A_REFERENCE,
                           published_g_max: int = G_MAX_REFERENCE,
                           require_anchor_inclusion: bool = True,
-                          pow_max_target: int | None = None) -> dict:
+                          pow_max_target: int | None = None,
+                          require_real_anchor_tx: bool = False) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
@@ -1979,10 +2281,16 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
     ever mined into those blocks, and embedding one would change
     their hashes). It must never be used on a real bundle: with it,
     h_A and the root are bundle assertions again.
+    `require_real_anchor_tx=True` is the production setting for the
+    anchor transaction itself (round 23): the simulated stand-in
+    rejects and only a real raw transaction carrying the root in
+    exactly one canonical OP_RETURN output verifies, reported as
+    `anchor_real_tx_checked`.
     """
     base = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
             "freshness_checked_against_chain": False,
             "anchor_checked_against_chain": False,
+            "anchor_real_tx_checked": False,
             "header_chain_checked": False,
             "header_pow_checked": False,
             "anchor_time_delayed": False,
@@ -1992,7 +2300,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
         base["reason"] = "message is not in the anchored batch"
         return base
     if require_anchor_inclusion and chain is not None:
-        included, why = verify_anchor_inclusion(anchor, chain)
+        included, why, real_tx = _verify_anchor_inclusion_detail(
+            anchor, chain, require_real_tx=require_real_anchor_tx)
         if not included:
             base["reason"] = why
             return base
@@ -2001,6 +2310,7 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
             published_g_max=published_g_max,
             pow_max_target=pow_max_target)
         result["anchor_checked_against_chain"] = True
+        result["anchor_real_tx_checked"] = real_tx
         return result
     return verify_issuance_window(claimed_send_time, freshness, anchor,
                                   chain, k_a=k_a,
@@ -2255,6 +2565,32 @@ def main() -> None:
         fake, compact_target(BITCOIN_POW_LIMIT_BITS))
     print(f"  easy-bits fabricated header (mined in {nonce + 1} hashes): "
           f"{'✓ VERIFIED (BUG)' if pow_ok else '✗ correctly rejected: ' + pow_why}")
+
+    # Real anchor transaction (round 23): a raw Bitcoin transaction
+    # carrying R in exactly one canonical OP_RETURN output verifies
+    # under the production setting; the simulated stand-in does
+    # not, and neither does a transaction with R only in its
+    # scriptSig while its OP_RETURN carries something else.
+    real_chain = simulated_chain(900_000, claimed_send - 20 * 600, 40)
+    real_tx = build_op_return_anchor_transaction(
+        root8, prev_txid=secrets.token_bytes(32))
+    real_anchor = embed_anchor(real_chain, h_a, root8, tx_bytes=real_tx)
+    res_real = verify_issued_message(
+        leaf8, proof8, real_anchor, freshness, claimed_send,
+        real_chain, require_real_anchor_tx=True)
+    print(f"  real OP_RETURN anchor tx:    "
+          f"{'✓ VERIFIED (anchor_real_tx_checked)' if res_real['ok'] and res_real['anchor_real_tx_checked'] else '✗ FAILED: ' + res_real['reason']}")
+    res_standin = verify_issued_message(
+        leaf8, proof8, anchor8, freshness, claimed_send, chain,
+        require_real_anchor_tx=True)
+    print(f"  stand-in under production setting: "
+          f"{'✓ VERIFIED (BUG)' if res_standin['ok'] else '✗ correctly rejected: ' + res_standin['reason']}")
+    decoy = bytearray(build_op_return_anchor_transaction(
+        secrets.token_bytes(32), prev_txid=secrets.token_bytes(32)))
+    decoy[42:42] = bytes([len(root8)]) + root8  # R into the scriptSig
+    decoy[41] = len(root8) + 1
+    print(f"  R only in scriptSig (decoy): "
+          f"{'carries root (BUG)' if anchor_transaction_root(bytes(decoy)) == root8 else '✗ correctly not an anchor for R'}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours

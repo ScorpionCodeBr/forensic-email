@@ -2029,3 +2029,173 @@ def test_easy_bits_fabrication_meets_own_target_but_not_the_ceiling():
     assert res["header_pow_checked"] is False
     res = verify_issuance_window(s, freshness, anchor, chain)
     assert res["ok"] and res["header_pow_checked"] is False
+
+
+# Round 23 (2026-12-13): real anchor transaction parsing. Round 19's
+# anchor tx was a tagged stand-in; production receives a raw Bitcoin
+# transaction. The root counts only in exactly one canonical
+# OP_RETURN output — R elsewhere in the bytes is a decoy — the txid
+# is over the stripped serialization for SegWit, malformed bytes
+# reject instead of crashing, and require_real_anchor_tx (the
+# production setting) rejects the stand-in.
+
+def test_real_transaction_parser_against_genesis_coinbase():
+    from merkle_demo import anchor_transaction_root, parse_bitcoin_transaction
+    # The genesis coinbase, a fixed public vector: parser and txid
+    # must reproduce it exactly (display txid is the byte-reversed
+    # internal hash).
+    raw = bytes.fromhex(
+        "01000000" + "01" + "00" * 32
+        + "ffffffff4d04ffff001d0104455468652054696d65732030332f4a"
+        "616e2f32303039204368616e63656c6c6f72206f6e206272696e6b206f6620"
+        "7365636f6e64206261696c6f757420666f722062616e6b73ffffffff0100f2"
+        "052a01000000434104678afdb0fe5548271967f1a67130b7105cd6a828e039"
+        "09a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba"
+        "0b8d578a4c702b6bf11d5fac00000000")
+    parsed = parse_bitcoin_transaction(raw)
+    assert parsed is not None
+    assert parsed["version"] == 1 and parsed["segwit"] is False
+    assert parsed["is_coinbase"] is True
+    assert parsed["outputs"][0]["value"] == 50 * 100_000_000
+    assert parsed["txid"][::-1].hex() == (
+        "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b")
+    assert parsed["wtxid"] == parsed["txid"]
+    # A coinbase is never an anchor, whatever it carries.
+    assert anchor_transaction_root(raw) is None
+
+
+def test_real_op_return_anchor_verifies_and_standin_rejects():
+    import copy
+    from merkle_demo import (anchor_transaction_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, parse_bitcoin_transaction,
+                             verify_anchor_inclusion, verify_issued_message)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    root = bytes.fromhex(anchor["root"])
+    # The production setting rejects the simulated stand-in.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain,
+                                require_real_anchor_tx=True)
+    assert not res["ok"] and "stand-in" in res["reason"]
+    assert res["anchor_real_tx_checked"] is False
+    # A real legacy anchor tx (with change) verifies end to end.
+    real_chain = _chain()
+    fresh2 = dict(freshness)
+    from merkle_demo import freshness_record
+    fresh2 = freshness_record(real_chain, 900_020)
+    # Same geometry as _honest_issuance, so S stays inside [F, A];
+    # only the anchor transaction changes.
+    tx = build_op_return_anchor_transaction(
+        root, prev_txid=secrets.token_bytes(32), prev_vout=1,
+        change_value=12345, change_script=b"\x00\x14" + bytes(20))
+    assert anchor_transaction_root(tx) == root
+    real_anchor = embed_anchor(real_chain, 900_026, root, tx_bytes=tx)
+    res = verify_issued_message(leaf, proof, real_anchor, fresh2, s,
+                                real_chain, require_real_anchor_tx=True)
+    assert res["ok"], res["reason"]
+    assert res["anchor_real_tx_checked"] is True
+    # SegWit form of the same transaction: witness added, txid
+    # unchanged (stripped serialization), wtxid different — and the
+    # wtxid must not verify against the header's Merkle root.
+    segwit_tx = (tx[:4] + b"\x00\x01" + tx[4:-4]
+                 + b"\x01\x20" + secrets.token_bytes(32) + tx[-4:])
+    parsed = parse_bitcoin_transaction(segwit_tx)
+    assert parsed["segwit"] is True
+    assert parsed["txid"] == parse_bitcoin_transaction(tx)["txid"]
+    assert parsed["wtxid"] != parsed["txid"]
+    assert anchor_transaction_root(segwit_tx) == root
+    sw_chain = _chain()
+    sw_anchor = embed_anchor(sw_chain, 900_026, root, tx_bytes=segwit_tx)
+    ok, _ = verify_anchor_inclusion(sw_anchor, sw_chain,
+                                    require_real_tx=True)
+    assert ok
+    wtxid_claim = copy.deepcopy(sw_anchor)
+    wtxid_claim["inclusion"]["txid"] = parsed["wtxid"].hex()
+    ok, why = verify_anchor_inclusion(wtxid_claim, sw_chain,
+                                      require_real_tx=True)
+    assert not ok and "txid" in why
+    # The stated index must be the position the branch describes.
+    index_lie = copy.deepcopy(sw_anchor)
+    index_lie["inclusion"]["index"] = 0  # claims the coinbase slot
+    ok, why = verify_anchor_inclusion(index_lie, sw_chain,
+                                      require_real_tx=True)
+    assert not ok and "index" in why
+
+
+def test_op_return_decoys_and_ambiguity_reject():
+    from merkle_demo import anchor_transaction_root
+    root = secrets.token_bytes(32)
+    other = secrets.token_bytes(32)
+
+    def tx(outputs, script_sig=b"", coinbase=False):
+        prev = bytes(32) if coinbase else secrets.token_bytes(32)
+        vout = 0xFFFFFFFF if coinbase else 0
+        raw = (2).to_bytes(4, "little") + b"\x01" + prev
+        raw += vout.to_bytes(4, "little")
+        raw += bytes([len(script_sig)]) + script_sig
+        raw += (0xFFFFFFFD).to_bytes(4, "little")
+        raw += bytes([len(outputs)])
+        for value, script in outputs:
+            raw += value.to_bytes(8, "little", signed=True)
+            raw += bytes([len(script)]) + script
+        return raw + (0).to_bytes(4, "little")
+
+    canonical = b"\x6a\x20" + root
+    assert anchor_transaction_root(tx([(0, canonical)])) == root
+    # R in the scriptSig, OP_RETURN carrying something else: the
+    # transaction commits to `other`, never to R — decoy rejected
+    # by comparison, exactly as the verifier does it.
+    assert anchor_transaction_root(
+        tx([(0, b"\x6a\x20" + other)], script_sig=root)) == other
+    # Two OP_RETURN outputs: ambiguous, even if one carries R.
+    assert anchor_transaction_root(
+        tx([(0, canonical), (0, b"\x6a\x20" + other)])) is None
+    # Non-minimal push, split pushes, nonzero value, OP_RETURN not
+    # the first opcode, coinbase: none is the canonical commitment.
+    assert anchor_transaction_root(
+        tx([(0, b"\x6a\x4c\x20" + root)])) is None
+    assert anchor_transaction_root(
+        tx([(0, b"\x6a\x10" + root[:16] + b"\x10" + root[16:])])) is None
+    assert anchor_transaction_root(tx([(1, canonical)])) is None
+    assert anchor_transaction_root(tx([(0, b"\x51" + canonical)])) is None
+    assert anchor_transaction_root(
+        tx([(0, canonical)], script_sig=b"\x04\x00\x00\x00\x00",
+           coinbase=True)) is None
+
+
+def test_malformed_anchor_transactions_reject_not_crash():
+    import copy
+    from merkle_demo import (build_op_return_anchor_transaction,
+                             parse_bitcoin_transaction,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    good = build_op_return_anchor_transaction(
+        root, prev_txid=secrets.token_bytes(32))
+    assert parse_bitcoin_transaction(good) is not None
+    malformed = [
+        good + b"\x00",                       # trailing byte
+        good[:-1],                            # truncated locktime
+        good[:4] + b"\xfd\x01\x00" + good[5:],  # non-canonical varint
+        good[:4] + b"\x00\x02" + good[4:],    # SegWit flag != 1
+        good[:4] + b"\x00\x01" + good[4:-4] + b"\x00" + good[-4:],
+        # ^ SegWit serialization with an empty witness
+        (3).to_bytes(4, "little") + good[4:],  # version 3
+        good[:41] + b"\xff" + good[42:],      # scriptSig length overrun
+    ]
+    # Zero outputs and out-of-range values, built by hand.
+    base = good[:42]  # through the empty scriptSig length
+    malformed.append(base + (0xFFFFFFFD).to_bytes(4, "little")
+                     + b"\x00" + (0).to_bytes(4, "little"))
+    for value in (-1, 21_000_000 * 100_000_000 + 1):
+        malformed.append(
+            base + (0xFFFFFFFD).to_bytes(4, "little") + b"\x01"
+            + value.to_bytes(8, "little", signed=True)
+            + b"\x22\x6a\x20" + root + (0).to_bytes(4, "little"))
+    for raw in malformed:
+        assert parse_bitcoin_transaction(raw) is None, raw.hex()
+    # In a bundle, garbage anchor bytes reject with a reason.
+    _, _, anchor, _, _, chain = _honest_issuance()
+    garbage = copy.deepcopy(anchor)
+    garbage["inclusion"]["tx"] = malformed[0].hex()
+    ok, why = verify_anchor_inclusion(garbage, chain,
+                                      require_real_tx=True)
+    assert not ok and "well-formed" in why
