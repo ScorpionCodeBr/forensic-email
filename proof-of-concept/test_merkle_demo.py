@@ -2199,3 +2199,161 @@ def test_malformed_anchor_transactions_reject_not_crash():
     ok, why = verify_anchor_inclusion(garbage, chain,
                                       require_real_tx=True)
     assert not ok and "well-formed" in why
+
+
+# ---------------------------------------------------------------------------
+# Round 24 (2026-12-13): chain identity pinned, not asserted.
+# Rounds 20-23 made a supplied header list internally consistent,
+# worked and anchored, but a wholly fabricated self-consistent
+# chain set in 2010 still verified as issuance, and the bundle's
+# chain name was only checked against itself, so both records could
+# be relabelled together. The verifier can now pin identity:
+# `checkpoint` (height, hash) from its own source, with continuity
+# of the supplied list from checkpoint to relied-on headers, and
+# `expected_chain`. Unpinned identity is reported unchecked.
+# ---------------------------------------------------------------------------
+
+def _fabricated_issuance():
+    """A self-consistent invented chain + bundle, relabelled."""
+    from merkle_demo import (embed_anchor, freshness_record,
+                             simulated_chain)
+    chain = simulated_chain(900_000, 1_700_000_000, 40, seed=b"attacker")
+    freshness = freshness_record(chain, 900_020, chain_name="signet")
+    anchor = embed_anchor(chain, 900_026, secrets.token_bytes(32))
+    anchor["chain"] = "signet"
+    return freshness, anchor, freshness["block_time"], chain
+
+
+def test_fabricated_chain_verifies_unpinned_and_rejects_pinned():
+    from merkle_demo import header_at, verify_issuance_window
+    _, _, anchor, freshness, s, chain = _honest_issuance()
+    checkpoint = (900_000, header_at(chain, 900_000)["hash"])
+    # Honest bundle passes pinned, flags report the checks ran.
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 checkpoint=checkpoint,
+                                 expected_chain="bitcoin")
+    assert res["ok"], res["reason"]
+    assert res["checkpoint_checked"] is True
+    assert res["chain_name_checked"] is True
+    # The fabricated 2010-style chain: unpinned it verifies (that is
+    # the hole), with identity honestly reported unchecked...
+    f_fresh, f_anchor, f_s, f_chain = _fabricated_issuance()
+    res = verify_issuance_window(f_s, f_fresh, f_anchor, f_chain)
+    assert res["ok"], res["reason"]
+    assert res["checkpoint_checked"] is False
+    assert res["chain_name_checked"] is False
+    # ...the verifier's checkpoint rejects it (different hash at
+    # the checkpoint height)...
+    res = verify_issuance_window(f_s, f_fresh, f_anchor, f_chain,
+                                 checkpoint=checkpoint)
+    assert not res["ok"] and "checkpoint" in res["reason"]
+    assert res["checkpoint_checked"] is False
+    # ...and so does the expected chain name alone (relabelled).
+    res = verify_issuance_window(f_s, f_fresh, f_anchor, f_chain,
+                                 expected_chain="bitcoin")
+    assert not res["ok"] and "expected" in res["reason"]
+
+
+def test_checkpoint_positions_coverage_and_continuity():
+    from merkle_demo import header_at, simulated_chain, \
+        verify_issuance_window
+    # Longer honest chain so a checkpoint after the relied-on range
+    # (a known tip) is coverable: relied-on is 900_010..900_032.
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    _, _, anchor, freshness, s, chain = _honest_issuance(chain=chain)
+    for height in (900_000, 900_020, 900_032, 900_060):
+        cp = (height, header_at(chain, height)["hash"])
+        res = verify_issuance_window(s, freshness, anchor, chain,
+                                     checkpoint=cp)
+        assert res["ok"] and res["checkpoint_checked"], (height,
+                                                          res["reason"])
+    # Hex form of the hash is accepted.
+    cp = (900_000, header_at(chain, 900_000)["hash"].hex())
+    assert verify_issuance_window(s, freshness, anchor, chain,
+                                  checkpoint=cp)["ok"]
+    # Checkpoint the supplied list does not reach: before its start
+    # or after its end, continuity is unproven and rejects.
+    trimmed = [h for h in chain if h["height"] >= 900_010]
+    cp = (900_000, header_at(chain, 900_000)["hash"])
+    res = verify_issuance_window(s, freshness, anchor, trimmed,
+                                 checkpoint=cp)
+    assert not res["ok"] and "do not cover" in res["reason"]
+    cp = (900_500, secrets.token_bytes(32))
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 checkpoint=cp)
+    assert not res["ok"] and "do not cover" in res["reason"]
+    # A gap between checkpoint and relied-on headers breaks
+    # continuity even though both ends are present.
+    gapped = [h for h in chain if h["height"] != 900_005]
+    cp = (900_000, header_at(chain, 900_000)["hash"])
+    res = verify_issuance_window(s, freshness, anchor, gapped,
+                                 checkpoint=cp)
+    assert not res["ok"] and "checkpoint" in res["reason"]
+    # Wrong hash at a covered height rejects.
+    cp = (900_020, secrets.token_bytes(32))
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 checkpoint=cp)
+    assert not res["ok"] and "does not hash" in res["reason"]
+
+
+def test_expected_chain_and_checkpoint_config_discipline():
+    from merkle_demo import header_at, verify_issuance_window
+    _, _, anchor, freshness, s, chain = _honest_issuance()
+    # Relabelling only one record already failed; relabelling both
+    # now fails against the verifier's expected name.
+    both = (dict(freshness, chain="signet"), dict(anchor, chain="signet"))
+    res = verify_issuance_window(s, both[0], both[1], chain,
+                                 expected_chain="bitcoin")
+    assert not res["ok"] and res["chain_name_checked"] is False
+    # Checkpoint configured but no headers supplied: demanded
+    # identity, unproven, rejects (window still reported).
+    cp = (900_000, header_at(chain, 900_000)["hash"])
+    res = verify_issuance_window(s, freshness, anchor, None,
+                                 checkpoint=cp)
+    assert not res["ok"] and "checkpoint" in res["reason"]
+    # Nonsense verifier configuration raises, never silently skips.
+    for bad in [("900000", bytes(32)), (900_000, b"short"),
+                (900_000, "zz" * 32), (900_000,), (-1, bytes(32)),
+                "900000"]:
+        try:
+            verify_issuance_window(s, freshness, anchor, chain,
+                                   checkpoint=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"checkpoint {bad!r} did not raise")
+    for bad in ["", 7, b"bitcoin"]:
+        try:
+            verify_issuance_window(s, freshness, anchor, chain,
+                                   expected_chain=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected_chain {bad!r} did not raise")
+
+
+def test_issued_message_pins_identity_and_config_contradiction():
+    from merkle_demo import header_at, verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    cp = (900_000, header_at(chain, 900_000)["hash"])
+    res = verify_issued_message(leaf, proof, anchor, freshness, s,
+                                chain, checkpoint=cp,
+                                expected_chain="bitcoin")
+    assert res["ok"] and res["checkpoint_checked"]
+    assert res["chain_name_checked"]
+    # A checkpoint from another chain rejects end to end.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s,
+                                chain,
+                                checkpoint=(900_000,
+                                            secrets.token_bytes(32)))
+    assert not res["ok"] and "checkpoint" in res["reason"]
+    # Production setting silently ignored before round 24:
+    # require_real_anchor_tx with the inclusion opt-out now raises.
+    try:
+        verify_issued_message(leaf, proof, anchor, freshness, s,
+                              chain, require_anchor_inclusion=False,
+                              require_real_anchor_tx=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("contradictory config did not raise")

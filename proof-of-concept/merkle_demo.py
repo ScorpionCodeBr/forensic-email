@@ -1998,17 +1998,46 @@ def freshness_record(chain: list[dict], height: int,
     }
 
 
+def _normalize_checkpoint(checkpoint) -> tuple[int, bytes]:
+    """Validate verifier-configured checkpoint; raise on nonsense.
+
+    A checkpoint is (height, block hash) the verifier knows from its
+    own source — its node's tip, a hardcoded genesis/checkpoint, an
+    independently fetched header — never from the bundle. The hash
+    may be 32 bytes or its 64-char hex form. Configuration errors
+    raise (round 21): a silently ignored checkpoint would read as
+    chain identity checked when nothing was.
+    """
+    if (not isinstance(checkpoint, (tuple, list))
+            or len(checkpoint) != 2):
+        raise ValueError("checkpoint must be a (height, block hash) pair")
+    height, block_hash = checkpoint
+    if not _is_int(height) or height < 0:
+        raise ValueError("checkpoint height must be an integer >= 0")
+    if isinstance(block_hash, str):
+        try:
+            block_hash = bytes.fromhex(block_hash)
+        except ValueError:
+            raise ValueError(
+                "checkpoint block hash is not valid hex") from None
+    if not isinstance(block_hash, bytes) or len(block_hash) != 32:
+        raise ValueError("checkpoint block hash must be 32 bytes")
+    return height, block_hash
+
+
 def verify_issuance_window(claimed_send_time: int, freshness: dict,
                            anchor: dict, chain: list[dict] | None = None,
                            k_a: int = K_A_REFERENCE,
                            published_g_max: int = G_MAX_REFERENCE,
-                           pow_max_target: int | None = None) -> dict:
+                           pow_max_target: int | None = None,
+                           checkpoint=None,
+                           expected_chain: str | None = None) -> dict:
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
     "freshness_checked_against_chain", "anchor_checked_against_chain",
-    "header_chain_checked", "header_pow_checked",
-    "anchor_time_delayed", "window_width",
+    "header_chain_checked", "header_pow_checked", "checkpoint_checked",
+    "chain_name_checked", "anchor_time_delayed", "window_width",
     "window_width_cap", "window_width_cap_checked"}. This is the
     window arithmetic given
     h_A; whether the root really sits in block h_A is the inclusion
@@ -2081,6 +2110,29 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     the boolean True, not a truthy string. Verifier configuration
     (`k_a`, `published_g_max`) still raises on nonsense: that is
     the verifier's own error, not the bundle's.
+
+    Round 24: chain identity can be pinned instead of asserted.
+    Rounds 20-23 made a supplied header list internally consistent,
+    worked and anchored — but a wholly fabricated, self-consistent
+    chain set in 2010 still verified, because nothing tied the list
+    to the chain the verifier meant, and the bundle's chain name
+    was only checked against itself (freshness vs anchor), so a
+    bundle could relabel the chain freely. `checkpoint` is a
+    (height, block hash) pair from the verifier's own source: the
+    supplied headers must cover the whole span from the checkpoint
+    to the relied-on range (or from the relied-on range to a later
+    checkpoint, e.g. a known tip) as one consecutive linked chain,
+    and the header at the checkpoint height must hash to the
+    checkpoint hash — so the relied-on headers are ancestors or
+    descendants of a block the verifier already trusts, not a list
+    invented wholesale. `expected_chain` pins the chain name both
+    records must carry. Without them, identity is reported
+    unchecked (`checkpoint_checked` / `chain_name_checked` False),
+    never assumed — the same discipline as `header_pow_checked`
+    and `anchor_real_tx_checked`. A checkpoint still does not prove
+    most-work: it proves continuity with one known block, which is
+    exactly what a verifier reading headers from its own node gets
+    for free and a verifier handed a list must demand explicitly.
     """
     if not _is_int(k_a) or k_a < 0:
         raise ValueError("confirmation delay K_A must be an integer >= 0")
@@ -2089,12 +2141,19 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if pow_max_target is not None and (not _is_int(pow_max_target)
                                        or pow_max_target <= 0):
         raise ValueError("PoW target ceiling must be a positive integer")
+    checkpoint_pair = (_normalize_checkpoint(checkpoint)
+                       if checkpoint is not None else None)
+    if expected_chain is not None and (not isinstance(expected_chain, str)
+                                       or not expected_chain):
+        raise ValueError("expected chain must be a non-empty string")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
               "anchor_real_tx_checked": False,
               "header_chain_checked": False,
               "header_pow_checked": False,
+              "checkpoint_checked": False,
+              "chain_name_checked": False,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
@@ -2147,6 +2206,44 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                                     f"{pow_why}")
                 return result
             result["header_pow_checked"] = True
+        if checkpoint_pair is not None:
+            # Round 24: continuity with a block the verifier already
+            # trusts. The supplied list must cover the entire span
+            # between the checkpoint and the relied-on range as one
+            # consecutive linked chain — a checkpoint the list does
+            # not reach, a gap between checkpoint and relied-on
+            # headers, or a different hash at the checkpoint height
+            # all reject. Without this, a fabricated self-consistent
+            # list (rounds 20-23 check consistency, work and anchor,
+            # not identity) verifies as any chain at any date.
+            cp_height, cp_hash = checkpoint_pair
+            span_from = min(cp_height, h_f - 10)
+            span_through = max(cp_height, relied_through)
+            if (header_at(chain, span_from) is None
+                    or header_at(chain, span_through) is None):
+                result["reason"] = (
+                    f"supplied headers do not cover the span from "
+                    f"the verifier checkpoint at height {cp_height} "
+                    f"to the relied-on headers ({span_from}.."
+                    f"{span_through}); chain identity is unproven")
+                return result
+            span_ok, span_why = verify_header_chain(
+                chain, from_height=span_from,
+                through_height=span_through)
+            if not span_ok:
+                result["reason"] = (
+                    "supplied headers are not one chain from the "
+                    f"verifier checkpoint: {span_why}")
+                return result
+            cp_header = header_at(chain, cp_height)
+            if not hmac.compare_digest(cp_header["hash"], cp_hash):
+                result["reason"] = (
+                    f"header at the verifier checkpoint height "
+                    f"{cp_height} does not hash to the checkpoint "
+                    "hash; the supplied headers are not the chain "
+                    "the verifier meant to check")
+                return result
+            result["checkpoint_checked"] = True
         header = header_at(chain, h_f)
         if header is None or header["hash"].hex() != freshness.get("block_hash"):
             result["reason"] = ("freshness block hash is not a real block hash "
@@ -2171,6 +2268,17 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if freshness.get("chain") != anchor.get("chain"):
         result["reason"] = "freshness and anchor are on different chains"
         return result
+    if expected_chain is not None:
+        # Round 24: matching each other is not matching the chain
+        # the verifier meant — both records can be relabelled
+        # together. Pin the name from verifier configuration.
+        if freshness.get("chain") != expected_chain:
+            result["reason"] = (
+                f"bundle names chain {freshness.get('chain')!r}, "
+                f"not the chain the verifier expected "
+                f"({expected_chain!r})")
+            return result
+        result["chain_name_checked"] = True
     if anchor.get("external") is not True:
         result["reason"] = "anchor is not on an external public chain"
         return result
@@ -2232,6 +2340,13 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if claimed_send_time > a_time:
         result["reason"] = "claimed send time is after the anchor time A"
         return result
+    if checkpoint_pair is not None and not result["checkpoint_checked"]:
+        # A checkpoint was configured but no headers were supplied
+        # to check it against: identity was demanded and not proven.
+        result["reason"] = ("a verifier checkpoint was configured but "
+                            "no chain headers were supplied to check "
+                            "continuity against it")
+        return result
     if not result["anchor_time_delayed"]:
         # No headers: B_F, F and the delayed A are all unchecked, so
         # the issuance claim cannot verify — only the basic
@@ -2263,7 +2378,9 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           published_g_max: int = G_MAX_REFERENCE,
                           require_anchor_inclusion: bool = True,
                           pow_max_target: int | None = None,
-                          require_real_anchor_tx: bool = False) -> dict:
+                          require_real_anchor_tx: bool = False,
+                          checkpoint=None,
+                          expected_chain: str | None = None) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
@@ -2285,14 +2402,26 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
     anchor transaction itself (round 23): the simulated stand-in
     rejects and only a real raw transaction carrying the root in
     exactly one canonical OP_RETURN output verifies, reported as
-    `anchor_real_tx_checked`.
+    `anchor_real_tx_checked`. Combining it with
+    `require_anchor_inclusion=False` is contradictory verifier
+    configuration and raises (round 24): before that, the
+    production setting was silently ignored on exactly the path
+    where the anchor is unchecked. `checkpoint` / `expected_chain`
+    pin chain identity (round 24, see verify_issuance_window).
     """
+    if require_real_anchor_tx and not require_anchor_inclusion:
+        raise ValueError(
+            "require_real_anchor_tx cannot be combined with "
+            "require_anchor_inclusion=False: the real-transaction "
+            "check would silently not run")
     base = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
             "freshness_checked_against_chain": False,
             "anchor_checked_against_chain": False,
             "anchor_real_tx_checked": False,
             "header_chain_checked": False,
             "header_pow_checked": False,
+            "checkpoint_checked": False,
+            "chain_name_checked": False,
             "anchor_time_delayed": False,
             "window_width": None, "window_width_cap": None,
             "window_width_cap_checked": False}
@@ -2308,14 +2437,17 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
         result = verify_issuance_window(
             claimed_send_time, freshness, anchor, chain, k_a=k_a,
             published_g_max=published_g_max,
-            pow_max_target=pow_max_target)
+            pow_max_target=pow_max_target, checkpoint=checkpoint,
+            expected_chain=expected_chain)
         result["anchor_checked_against_chain"] = True
         result["anchor_real_tx_checked"] = real_tx
         return result
     return verify_issuance_window(claimed_send_time, freshness, anchor,
                                   chain, k_a=k_a,
                                   published_g_max=published_g_max,
-                                  pow_max_target=pow_max_target)
+                                  pow_max_target=pow_max_target,
+                                  checkpoint=checkpoint,
+                                  expected_chain=expected_chain)
 
 
 # ---------------------------------------------------------------------------
@@ -2591,6 +2723,35 @@ def main() -> None:
     decoy[41] = len(root8) + 1
     print(f"  R only in scriptSig (decoy): "
           f"{'carries root (BUG)' if anchor_transaction_root(bytes(decoy)) == root8 else '✗ correctly not an anchor for R'}")
+
+    # Attack 9 — fabricated chain, relabelled (round 24): a wholly
+    # invented, self-consistent header list set at the claimed date
+    # and labelled with another chain's name. Rounds 20-23 check
+    # consistency, work and the anchor, not identity, so unpinned
+    # it verifies (identity reported unchecked, never assumed);
+    # the verifier's checkpoint and expected chain name reject it,
+    # and the honest bundle passes both.
+    fake_chain = simulated_chain(900_000, claimed_send - 20 * 600, 40,
+                                 seed=b"attacker")
+    fake_freshness = freshness_record(fake_chain, h_f,
+                                      chain_name="signet")
+    fake_anchor = embed_anchor(fake_chain, h_a, root8)
+    fake_anchor["chain"] = "signet"
+    res_fake = verify_issuance_window(claimed_send, fake_freshness,
+                                      fake_anchor, fake_chain)
+    print(f"  fabricated chain, unpinned:  "
+          f"{'verifies, identity unchecked (checkpoint_checked=False)' if res_fake['ok'] and not res_fake['checkpoint_checked'] else '✗ FAILED: ' + res_fake['reason']}")
+    checkpoint = (900_000, chain[0]["hash"])
+    res_fake_cp = verify_issuance_window(
+        claimed_send, fake_freshness, fake_anchor, fake_chain,
+        checkpoint=checkpoint, expected_chain="bitcoin")
+    print(f"  fabricated chain, pinned:    "
+          f"{'✓ VERIFIED (BUG)' if res_fake_cp['ok'] else '✗ correctly rejected: ' + res_fake_cp['reason']}")
+    res_pinned = verify_issued_message(
+        leaf8, proof8, anchor8, freshness, claimed_send, chain,
+        checkpoint=checkpoint, expected_chain="bitcoin")
+    print(f"  honest bundle, pinned:       "
+          f"{'✓ VERIFIED (checkpoint + chain name checked)' if res_pinned['ok'] and res_pinned['checkpoint_checked'] and res_pinned['chain_name_checked'] else '✗ FAILED: ' + res_pinned['reason']}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours
