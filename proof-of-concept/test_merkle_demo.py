@@ -2456,3 +2456,120 @@ def test_ed25519_signature_bound_leaf_end_to_end():
     late_h, _, _ = _msg("Backdated approval.")
     late_leaf = bind_signature(h, author_sign_ed25519(seed, late_h))
     assert not verify_proof(late_leaf, merkle_proof(leaves, 1), root)
+
+
+def _receipt_setup(status="delivered", claimed=1765281600):
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             delivery_receipt_ed25519, recipient_keypair)
+    author_seed, _author_pub = author_keypair()
+    recipient_seed, recipient_pub = recipient_keypair()
+    h, _, _ = _msg()
+    leaf = bind_signature(h, author_sign_ed25519(author_seed, h))
+    receipt = delivery_receipt_ed25519(recipient_seed, h, "b@example.com",
+                                       leaf, status=status,
+                                       claimed_received_at=claimed)
+    return h, leaf, recipient_seed, recipient_pub, receipt
+
+
+def test_delivery_receipt_ed25519_verifies_and_binds():
+    from merkle_demo import verify_delivery_receipt
+    h, leaf, _seed, pub, receipt = _receipt_setup()
+    assert verify_delivery_receipt(receipt, pub, expected_digest=h,
+                                   expected_author_leaf=leaf,
+                                   expected_recipient="b@example.com",
+                                   expected_status="delivered")
+    # Non-delivery is its own signed statement, not an absent receipt.
+    h2, leaf2, _s2, pub2, bounce = _receipt_setup(status="non-delivered")
+    assert verify_delivery_receipt(bounce, pub2, expected_digest=h2,
+                                   expected_author_leaf=leaf2,
+                                   expected_status="non-delivered")
+    # Flipping the status or the claimed time breaks the signature:
+    # a bounce cannot be edited into a delivery.
+    for field, value in [("status", "delivered"),
+                         ("claimed_received_at", 1765281600 - 86400),
+                         ("recipient", "c@example.com")]:
+        tampered = dict(bounce, **{field: value})
+        assert not verify_delivery_receipt(tampered, pub2)
+
+
+def test_delivery_receipt_verifier_cannot_forge_unlike_hmac():
+    # The round-26 point: under the HMAC stand-in, whoever held the
+    # key to verify a receipt could mint one for a message that
+    # never arrived — the exact fabrication Pillar C exists to
+    # prevent. With Ed25519 the sender/verifier holds only the
+    # recipient's public key, and the legacy version-1 form is a
+    # downgrade the verifier rejects outright.
+    import hmac as hmac_mod
+    import json
+    from merkle_demo import (delivery_receipt_ed25519,
+                             verify_delivery_receipt)
+    h, leaf, _seed, pub, receipt = _receipt_setup()
+    shared = secrets.token_bytes(32)
+    legacy = delivery_receipt(shared, h, "b@example.com")
+    payload = json.dumps({k: v for k, v in legacy.items()
+                          if k != "signature"}, sort_keys=True).encode()
+    assert hmac_mod.compare_digest(
+        legacy["signature"],
+        hmac_mod.new(shared, payload, hashlib.sha256).hexdigest())
+    assert not verify_delivery_receipt(legacy, pub, expected_digest=h)
+    forged = delivery_receipt_ed25519(pub, h, "b@example.com", leaf)
+    assert not verify_delivery_receipt(forged, pub, expected_digest=h,
+                                       expected_author_leaf=leaf)
+    assert verify_delivery_receipt(receipt, pub, expected_digest=h)
+
+
+def test_delivery_receipt_transplant_and_self_signed_key_reject():
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             delivery_receipt_ed25519, recipient_keypair,
+                             verify_delivery_receipt)
+    h, leaf, _seed, pub, receipt = _receipt_setup()
+    # Same H, different author signature: the receipt attests the
+    # authored form it names, not any form of the same content.
+    other_seed, _other_pub = author_keypair()
+    other_leaf = bind_signature(h, author_sign_ed25519(other_seed, h))
+    assert not verify_delivery_receipt(receipt, pub, expected_digest=h,
+                                       expected_author_leaf=other_leaf)
+    other_h, _, _ = _msg("A different message.")
+    assert not verify_delivery_receipt(receipt, pub,
+                                       expected_digest=other_h)
+    assert not verify_delivery_receipt(
+        receipt, pub, expected_recipient="c@example.com")
+    assert not verify_delivery_receipt(receipt, pub,
+                                       expected_status="non-delivered")
+    # Self-signed key: an attacker mints a keypair and signs a
+    # receipt naming the real recipient. The key inside the receipt
+    # is never trusted — only the verifier's pinned key counts.
+    attacker_seed, _attacker_pub = recipient_keypair()
+    fake = delivery_receipt_ed25519(attacker_seed, h, "b@example.com", leaf)
+    assert not verify_delivery_receipt(fake, pub, expected_digest=h,
+                                       expected_author_leaf=leaf,
+                                       expected_recipient="b@example.com")
+
+
+def test_delivery_receipt_malformed_rejects_and_leaf_binds_signature():
+    from merkle_demo import receipt_hash, verify_delivery_receipt
+    h, leaf, _seed, pub, receipt = _receipt_setup()
+    assert verify_delivery_receipt(receipt, pub)
+    bad = [None, "receipt", {}, dict(receipt, version=1),
+           dict(receipt, version=True), dict(receipt, extra="field"),
+           {k: v for k, v in receipt.items() if k != "signature"},
+           dict(receipt, status="read"),
+           dict(receipt, message_hash=receipt["message_hash"].upper()),
+           dict(receipt, signature=receipt["signature"][:-2]),
+           dict(receipt, claimed_received_at="2026-12-09"),
+           dict(receipt, claimed_received_at=True),
+           dict(receipt, recipient="")]
+    for candidate in bad:
+        assert not verify_delivery_receipt(candidate, pub)
+    assert not verify_delivery_receipt(receipt, None)
+    # The anchoring leaf binds payload + signature (round-3 logic):
+    # a later-minted receipt over the same fields is a different
+    # leaf and binds to no earlier anchor.
+    leaves = [receipt_hash(receipt)] + [secrets.token_bytes(32)
+                                        for _ in range(7)]
+    root = merkle_root(leaves)
+    assert verify_proof(receipt_hash(receipt), merkle_proof(leaves, 0), root)
+    _h, _l, _s, _p, other = _receipt_setup(claimed=1765281601)
+    assert receipt_hash(other) != receipt_hash(receipt)
+    assert not verify_proof(receipt_hash(other), merkle_proof(leaves, 0),
+                            root)

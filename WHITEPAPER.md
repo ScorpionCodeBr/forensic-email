@@ -140,7 +140,7 @@ where `salt` is a fresh 256-bit random value generated per message, and `canonic
 
 **Design:**
 
-- The receipt signs `H` (the message hash), the recipient's identity, and a timestamp from the recipient's clock (or, better, from a trusted time source).
+- The receipt signs `H` (the message hash), the signature-bound author leaf `SHA-256(H || sig)` — so it cannot be transplanted onto a different author signature over the same `H` — the recipient's identity, the delivery status (`delivered` or `non-delivered`, so a signed bounce cannot be flipped into a delivery), and a timestamp from the recipient's clock (or, better, from a trusted time source). That timestamp is the recipient's assertion; signing it does not make it true, and only anchoring the receipt bounds when the signed receipt existed. The signature must be asymmetric (the proof-of-concept uses Ed25519 since research round 26): a symmetric receipt lets whoever can verify it forge delivery that never happened, and the verifier must pin the recipient's public key from its own source, because a receipt carrying its own key proves nothing about whose key it is.
 - The receipt is returned to the sender and stored alongside the message in both mailboxes.
 - The receipt is itself hashed and included in the Merkle batch for anchoring (Pillar D), so the *fact of delivery* is also time-anchored.
 - A **signed non-delivery receipt** is equally required: if a message is rejected, bounced, quarantined, or suppressed, the recipient's server must sign a statement to that effect. A provider cannot silently suppress a message and later claim it was never sent, nor claim a message was delivered when it was not.

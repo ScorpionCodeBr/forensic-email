@@ -21,8 +21,10 @@ What it demonstrates (the mechanism, not a deployment):
      The pure-Python implementation is NOT constant-time and must
      not guard a production secret against a timing adversary; a
      deployment uses a hardware key / audited library. The legacy
-     HMAC helpers remain, labelled, for the old measurements; the
-     delivery receipt (§4) is still an HMAC stand-in.
+     HMAC helpers remain, labelled, for the old measurements. The
+     delivery receipt (§4) is real Ed25519 since round 26, for the
+     same reason: a symmetric receipt lets whoever can verify it
+     forge delivery that never happened.
   3. A Merkle tree over a batch of signature-bound message leaves
      plus receipt hashes. A message leaf is SHA-256(H || sig): the
      anchor then proves the *signature* existed no later than the
@@ -429,10 +431,187 @@ def verify_proof(leaf: bytes, proof: list[dict], root: bytes) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 4. Delivery receipt (stand-in signature, same caveat as above)
+# 4. Delivery receipt: real Ed25519 (round 26)
 # ---------------------------------------------------------------------------
+# Until round 25 the receipt was an HMAC stand-in with NO verifier:
+# the demo hashed it into the batch and nothing ever checked it.
+# The symmetry flaw is worse here than for the author signature.
+# A delivery receipt is precisely the artifact a sender (or a
+# server operator acting at someone's behest) would forge — proof
+# that a message arrived when it did not — and under HMAC whoever
+# holds the key to verify it holds the key to mint it. The legacy
+# constructor stays, labelled, for the old measurements; the
+# verifier below rejects version-1 receipts outright, so there is
+# no downgrade path back to the symmetric form.
+#
+# The signed payload is a canonical binary encoding, not JSON:
+# domain-separated, fixed-width hashes, a length-prefixed recipient
+# string (no field-boundary ambiguity), and the status as one byte
+# so a signed non-delivery receipt (WHITEPAPER.md Pillar C) cannot
+# be flipped into a delivery receipt. It binds BOTH the message
+# hash H and the signature-bound author leaf SHA-256(H || sig): a
+# receipt over H alone could be transplanted onto a different
+# author signature over the same H, attesting delivery of an
+# authored form the recipient never saw. `claimed_received_at` is
+# the recipient's own clock assertion — signing it does not make
+# it true; only anchoring the receipt hash bounds when the receipt
+# existed, exactly as with the author leaf (round 3).
+
+RECEIPT_STATUSES = {"delivered": 1, "non-delivered": 2}
+_RECEIPT_FIELDS = {"type", "version", "status", "message_hash",
+                   "author_leaf", "recipient", "recipient_public_key",
+                   "claimed_received_at", "signature"}
+
+
+def recipient_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
+    """(seed, public_key) for the receiving party. The seed never
+    leaves the recipient; verifiers pin the public key from their
+    own source — a receipt carrying its own key proves nothing
+    about whose key it is (identity binding is deployment)."""
+    if seed is None:
+        seed = secrets.token_bytes(32)
+    return seed, ed25519_public_key(seed)
+
+
+def _receipt_payload(status: str, digest: bytes, author_leaf: bytes,
+                     recipient: str, public_key: bytes,
+                     claimed_received_at) -> bytes:
+    recipient_bytes = recipient.encode("utf-8")
+    if claimed_received_at is None:
+        claimed = b"\x00"
+    else:
+        claimed = b"\x01" + claimed_received_at.to_bytes(8, "big")
+    return (b"FE-RECEIPT-2\x00" + bytes([RECEIPT_STATUSES[status]])
+            + digest + author_leaf + public_key
+            + len(recipient_bytes).to_bytes(4, "big") + recipient_bytes
+            + claimed)
+
+
+def delivery_receipt_ed25519(recipient_seed: bytes, digest: bytes,
+                             recipient: str, author_leaf: bytes,
+                             status: str = "delivered",
+                             claimed_received_at: int | None = None) -> dict:
+    """Signed receipt (version 2) over H and the author leaf."""
+    if status not in RECEIPT_STATUSES:
+        raise ValueError(f"unknown receipt status: {status!r}")
+    if not isinstance(digest, bytes) or len(digest) != 32 \
+            or not isinstance(author_leaf, bytes) or len(author_leaf) != 32:
+        raise ValueError("digest and author_leaf must be 32 bytes")
+    if not isinstance(recipient, str) or not recipient:
+        raise ValueError("recipient must be a non-empty string")
+    if claimed_received_at is not None and (
+            not _is_int(claimed_received_at)
+            or not 0 <= claimed_received_at < 2 ** 64):
+        raise ValueError("claimed_received_at must be a Unix time or None")
+    public_key = ed25519_public_key(recipient_seed)
+    payload = _receipt_payload(status, digest, author_leaf, recipient,
+                               public_key, claimed_received_at)
+    return {
+        "type": "forensic-delivery-receipt",
+        "version": 2,
+        "status": status,
+        "message_hash": digest.hex(),
+        "author_leaf": author_leaf.hex(),
+        "recipient": recipient,
+        "recipient_public_key": public_key.hex(),
+        "claimed_received_at": claimed_received_at,
+        "signature": ed25519_sign(recipient_seed, payload).hex(),
+    }
+
+
+def _canonical_hex(value, nbytes: int):
+    """Bytes for exact-length lowercase hex, else None. Uppercase or
+    padded forms are a second encoding of the same receipt and
+    reject: one canonical form, as with strict Ed25519 (round 25)."""
+    if not isinstance(value, str) or len(value) != 2 * nbytes:
+        return None
+    try:
+        raw = bytes.fromhex(value)
+    except ValueError:
+        return None
+    return raw if raw.hex() == value else None
+
+
+def verify_delivery_receipt(receipt, expected_public_key: bytes,
+                            expected_digest: bytes | None = None,
+                            expected_author_leaf: bytes | None = None,
+                            expected_recipient: str | None = None,
+                            expected_status: str | None = None) -> bool:
+    """Strict receipt verification; malformed input is False, never
+    a raise. `expected_public_key` is required and must come from
+    the verifier's own source: the key inside the receipt is only
+    checked against it, never trusted — otherwise anyone could
+    mint a keypair, sign a receipt naming any recipient, and pass.
+    The expected_* bindings, when given, are what stop a genuine
+    receipt being transplanted onto another message, author
+    signature, recipient or status."""
+    if not isinstance(receipt, dict) or set(receipt) != _RECEIPT_FIELDS:
+        return False
+    if receipt["type"] != "forensic-delivery-receipt" \
+            or not _is_int(receipt["version"]) or receipt["version"] != 2:
+        return False  # version 1 (HMAC) is a downgrade, not a receipt
+    status = receipt["status"]
+    if status not in RECEIPT_STATUSES:
+        return False
+    digest = _canonical_hex(receipt["message_hash"], 32)
+    author_leaf = _canonical_hex(receipt["author_leaf"], 32)
+    public_key = _canonical_hex(receipt["recipient_public_key"], 32)
+    signature = _canonical_hex(receipt["signature"], 64)
+    recipient = receipt["recipient"]
+    claimed = receipt["claimed_received_at"]
+    if digest is None or author_leaf is None or public_key is None \
+            or signature is None or not isinstance(recipient, str) \
+            or not recipient:
+        return False
+    if claimed is not None and (not _is_int(claimed)
+                                or not 0 <= claimed < 2 ** 64):
+        return False
+    if not isinstance(expected_public_key, bytes) \
+            or not hmac.compare_digest(public_key, expected_public_key):
+        return False
+    if expected_digest is not None and digest != expected_digest:
+        return False
+    if expected_author_leaf is not None and author_leaf != expected_author_leaf:
+        return False
+    if expected_recipient is not None and recipient != expected_recipient:
+        return False
+    if expected_status is not None and status != expected_status:
+        return False
+    payload = _receipt_payload(status, digest, author_leaf, recipient,
+                               public_key, claimed)
+    return ed25519_verify(public_key, payload, signature)
+
+
+def receipt_hash(receipt: dict) -> bytes:
+    """Anchoring leaf for a receipt: SHA-256 over the canonical
+    payload and the signature bytes, so the anchor proves the
+    *signed* receipt existed by the anchor time — a recipient key
+    obtained later cannot backdate a receipt into the batch
+    (the round-3 argument, applied to Pillar C). Raises ValueError
+    on a malformed receipt; verify first, anchor second."""
+    if not isinstance(receipt, dict) or set(receipt) != _RECEIPT_FIELDS \
+            or receipt.get("version") != 2 \
+            or receipt.get("status") not in RECEIPT_STATUSES:
+        raise ValueError("not a version-2 delivery receipt")
+    digest = _canonical_hex(receipt["message_hash"], 32)
+    author_leaf = _canonical_hex(receipt["author_leaf"], 32)
+    public_key = _canonical_hex(receipt["recipient_public_key"], 32)
+    signature = _canonical_hex(receipt["signature"], 64)
+    claimed = receipt["claimed_received_at"]
+    if digest is None or author_leaf is None or public_key is None \
+            or signature is None or not isinstance(receipt["recipient"], str) \
+            or (claimed is not None and not _is_int(claimed)):
+        raise ValueError("malformed delivery receipt")
+    payload = _receipt_payload(receipt["status"], digest, author_leaf,
+                               receipt["recipient"], public_key, claimed)
+    return hashlib.sha256(b"FE-RECEIPT-LEAF-2\x00" + payload
+                          + signature).digest()
+
 
 def delivery_receipt(recipient_key: bytes, digest: bytes, recipient: str) -> dict:
+    """LEGACY HMAC stand-in (pre-round-26). Symmetric: whoever can
+    verify can forge delivery. Never a production receipt;
+    verify_delivery_receipt rejects it as a version-1 downgrade."""
     receipt = {
         "type": "forensic-delivery-receipt",
         "version": 1,
@@ -2640,12 +2819,12 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
 def main() -> None:
     print("Forensic Email — Merkle anchoring demo")
     print("=" * 60)
-    print("NOTE: author signatures are real Ed25519 (RFC 8032, round 25);")
-    print("the verifier holds only the public key and cannot forge.")
-    print("Delivery receipts are still an HMAC stand-in (see \u00a74).\n")
+    print("NOTE: author signatures (round 25) and delivery receipts")
+    print("(round 26) are real Ed25519 (RFC 8032); the verifier holds")
+    print("only public keys and cannot forge either.\n")
 
     author_seed, author_pub = author_keypair()
-    recipient_key = secrets.token_bytes(32)
+    recipient_seed, recipient_pub = recipient_keypair()
 
     # A batch of 5 messages (in a real deployment: thousands per period).
     messages = [
@@ -2663,14 +2842,22 @@ def main() -> None:
         h = message_hash(body, headers, [], salt)
         sig = author_sign_ed25519(author_seed, h)
         assert author_verify_ed25519(author_pub, h, sig)
-        receipt = delivery_receipt(recipient_key, h, headers["to"])
-        receipt_hash = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).digest()
         # The message leaf is the SIGNATURE-BOUND leaf, not the raw
         # hash: the anchor must bind the signature's time as well as
         # the content's (research round 3; adversarial review C1).
         bound_leaf = bind_signature(h, sig)
+        # Round 26: the receipt is Ed25519 over H and that leaf, and
+        # its anchoring leaf binds the receipt signature likewise.
+        receipt = delivery_receipt_ed25519(recipient_seed, h,
+                                           headers["to"], bound_leaf)
+        assert verify_delivery_receipt(receipt, recipient_pub,
+                                       expected_digest=h,
+                                       expected_author_leaf=bound_leaf,
+                                       expected_recipient=headers["to"],
+                                       expected_status="delivered")
+        receipt_leaf = receipt_hash(receipt)
         leaves.append(bound_leaf)
-        leaves.append(receipt_hash)
+        leaves.append(receipt_leaf)
         bundles.append((body, h, sig, receipt, bound_leaf))
         print(f"  message {h.hex()[:16]}…  signed ✓  receipt ✓")
 
@@ -2715,6 +2902,13 @@ def main() -> None:
                             secrets.token_bytes(32))
     forged_sig = author_sign_ed25519(author_pub, forged_h)
     print(f"  verifier forgery:    {'✓ VERIFIED (BUG)' if author_verify_ed25519(author_pub, forged_h, forged_sig) else '✗ correctly rejected — public key alone cannot sign as the author'}")
+    # Round 26: same for delivery — the sender holding only the
+    # recipient's public key cannot mint a receipt for a message
+    # that never arrived; under the HMAC stand-in it could.
+    forged_receipt = delivery_receipt_ed25519(
+        recipient_pub, forged_h, messages[0][1]["to"],
+        bind_signature(forged_h, forged_sig))
+    print(f"  receipt forgery:     {'✓ VERIFIED (BUG)' if verify_delivery_receipt(forged_receipt, recipient_pub, expected_digest=forged_h) else '✗ correctly rejected — public key alone cannot forge delivery'}")
 
     # Anchor the root with a block time 10 minutes after the claimed
     # send time (the reference anchor period T = 10 minutes).
