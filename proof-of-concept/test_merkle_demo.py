@@ -4008,3 +4008,128 @@ def test_anchor_overhead_is_height_and_index_aware():
     # rejects -- 251 preceding transactions and the widened
     # transaction count leave it no room.
     rejects(legacy_weighted(cap - 580), index=252)
+
+
+def test_anchor_era_rules_follow_the_pinned_chain():
+    # Round 43: era rules are chain rules, and rounds 41-42
+    # priced only mainnet-era floors. Reproduced before the fix:
+    # a SegWit anchor at mainnet height 481,823 -- one block
+    # before SegWit activation (481,824, BIPs 141/143/144) --
+    # verified as included, and a legacy anchor weighing
+    # cap - 572 at Signet height 100,026 verified although
+    # Signet enforces BIP 34 from genesis and BIP 325 requires
+    # a BIP 141 witness commitment in every block, so the
+    # overhead there is 768 WU and the smallest containing
+    # block weighs 196 WU past the cap. Era rules are read from
+    # the verifier-pinned chain (expected_chain, round 24),
+    # never from the bundle's own chain name: relabelling must
+    # neither relax mainnet's activation nor borrow Signet's
+    # floors. Unpinned, only era-independent rules apply.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    cap = 4_000_000
+
+    def legacy_padded(target_len):
+        pad = target_len
+        for _ in range(3):
+            tx = build_op_return_anchor_transaction(
+                root, prev, change_value=1000,
+                change_script=b"\x51" * pad)
+            if len(tx) == target_len:
+                return tx
+            pad += target_len - len(tx)
+        raise AssertionError("could not pad to target length")
+
+    def legacy_weighted(target_weight):
+        tx = legacy_padded(target_weight // 4)
+        assert parse_bitcoin_transaction(tx)["weight"] == target_weight
+        return tx
+
+    small = build_op_return_anchor_transaction(root, prev)
+    segwit = (small[:4] + b"\x00\x01" + small[4:-4]
+              + b"\x01\x20" + b"\x51" * 32 + small[-4:])
+    assert parse_bitcoin_transaction(segwit)["segwit"]
+
+    def block_with(tx, height, label="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain=label)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return chain, anchor
+
+    def verdict(tx, height, expected, label="bitcoin"):
+        chain, anchor = block_with(tx, height, label=label)
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def embed_refuses(tx, height, chain_name):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, chain_name=chain_name, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an era-invalid anchor")
+
+    # Mainnet activation: one block early rejects pinned to
+    # mainnet -- even relabelled "signet" -- and the constructor
+    # refuses it; at the activation height it verifies. The
+    # same bytes pinned to Signet (SegWit from genesis) verify
+    # even labelled "bitcoin", and unpinned they verify too:
+    # identity unchecked means era unchecked, never assumed.
+    ok, why = verdict(segwit, 481_823, "bitcoin")
+    assert not ok and "SegWit activation" in why, why
+    ok, why = verdict(segwit, 481_823, "bitcoin", label="signet")
+    assert not ok and "SegWit activation" in why, why
+    embed_refuses(segwit, 481_823, "bitcoin")
+    ok, why = verdict(segwit, 481_824, "bitcoin")
+    assert ok, why
+    ok, why = verdict(segwit, 481_823, "signet")
+    assert ok, why
+    ok, why = verdict(segwit, 481_823, None)
+    assert ok, why
+
+    # Signet floors: at height 100,026 the reproduced cap - 572
+    # legacy anchor rejects pinned to Signet (overhead 768:
+    # BIP 34 push from genesis plus the always-required witness
+    # commitment), exactly cap - 768 verifies, and the
+    # constructor refuses the excess. The same cap - 572 anchor
+    # pinned to mainnet at that height still verifies -- there
+    # the pre-BIP-34 2-byte floor is the real one.
+    ok, why = verdict(legacy_weighted(cap - 572), 100_026, "signet",
+                      label="signet")
+    assert not ok and "weight" in why and "768" in why, why
+    embed_refuses(legacy_weighted(cap - 572), 100_026, "signet")
+    ok, why = verdict(legacy_weighted(cap - 768), 100_026, "signet",
+                      label="signet")
+    assert ok, why
+    ok, why = verdict(legacy_weighted(cap - 572), 100_026, "bitcoin")
+    assert ok, why
+    # The witness commitment is charged at low Signet heights
+    # too, legacy anchor or not: at height 100 the overhead is
+    # 760 (2-byte height push, commitment coinbase), so
+    # cap - 756 rejects and exactly cap - 760 verifies.
+    ok, why = verdict(legacy_weighted(cap - 756), 100, "signet",
+                      label="signet")
+    assert not ok and "weight" in why and "760" in why, why
+    ok, why = verdict(legacy_weighted(cap - 760), 100, "signet",
+                      label="signet")
+    assert ok, why

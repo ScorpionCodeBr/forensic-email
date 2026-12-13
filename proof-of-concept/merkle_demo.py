@@ -2407,20 +2407,51 @@ _MAX_BLOCK_WEIGHT = 4_000_000  # BIP 141: whole-block weight cap (WU)
 # weighing 3,999,420 at index 252, each verified as included with
 # an honest branch although the smallest block that could contain
 # either weighs past the cap. Below the BIP 34 height the 2-byte
-# floor still applies -- a chain enforcing BIP 34 from genesis
-# (Signet) at low heights, pre-SegWit era rules, and any other
-# floor-raising rule only make this bound looser, never unsound:
-# stated remainders, not a claim of block validity.
+# floor still applies on mainnet.
+#
+# Round 43 closes the era remainders round 42 stated. Era rules
+# are chain rules, so they are read from the chain the VERIFIER
+# pinned (`expected_chain`, round 24), never from the name the
+# bundle asserts -- a bundle relabelled "signet" must not relax
+# mainnet's SegWit activation, and one relabelled "bitcoin" must
+# not borrow Signet's floors. Unpinned, only the era-independent
+# bound applies and identity stays reported unchecked:
+# - Mainnet SegWit (BIPs 141/143/144) activated at height
+#   481,824. A SegWit-serialized anchor claimed below that height
+#   on the pinned mainnet sits in a block no node of that era
+#   accepts (the marker/flag form did not exist), however honest
+#   its branch. Reproduced before the fix: a small SegWit anchor
+#   at height 481,823 verified as included.
+# - Signet enforces BIP 34 immediately after genesis (heights
+#   1-16 push OP_1..OP_16, still under the 2-byte scriptSig
+#   minimum) and BIP 325 requires a BIP 141 witness commitment
+#   in EVERY block's coinbase, legacy anchor or not. So on the
+#   pinned Signet the coinbase floor carries the height push at
+#   every height and the witness commitment always: at height
+#   100,026 the overhead is 768 WU, not the 572 the mainnet-era
+#   floors gave. Reproduced before the fix: a legacy anchor
+#   weighing cap - 572 at Signet height 100,026 verified as
+#   included although the smallest Signet block containing it
+#   weighs 196 WU past the cap. The block-signing solution BIP
+#   325 appends to the commitment is NOT charged: a custom
+#   signet may carry an empty solution, so charging it would
+#   overstate the floor -- the bound stays a floor, never a
+#   claim of block validity.
 _BIP34_ENFORCEMENT_HEIGHT = 227_931
+_SEGWIT_ACTIVATION_HEIGHT = 481_824  # mainnet, BIPs 141/143/144
 _MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
 
 
-def _coinbase_min_scriptsig_len(height) -> int:
-    """Smallest coinbase scriptSig at `height` (rounds 41-42)."""
-    if not _is_int(height) or height < _BIP34_ENFORCEMENT_HEIGHT:
+def _coinbase_min_scriptsig_len(height, chain_name=None) -> int:
+    """Smallest coinbase scriptSig at `height` (rounds 41-43)."""
+    if not _is_int(height):
         return 2  # the era-independent 2-byte minimum
+    if chain_name != "signet" and height < _BIP34_ENFORCEMENT_HEIGHT:
+        return 2  # mainnet before BIP 34 enforcement
     # BIP 34 height push: length byte + minimally encoded
-    # little-endian CScript number, sign bit included.
+    # little-endian CScript number, sign bit included. On Signet
+    # (BIP 34 from genesis) heights 1-16 push a single OP_1..OP_16
+    # byte, still under the 2-byte scriptSig minimum.
     number_bytes = (height.bit_length() + 8) // 8
     return max(2, 1 + number_bytes)
 
@@ -2436,16 +2467,19 @@ def _compact_size_width(value: int) -> int:
     return 9
 
 
-def _min_block_overhead_wu(segwit: bool, height, index: int) -> int:
-    """Minimum weight sharing the block with the anchor (round 42).
+def _min_block_overhead_wu(segwit: bool, height, index: int,
+                           chain_name=None) -> int:
+    """Minimum weight sharing the block with the anchor (rounds 42-43).
 
     Header (320) + transaction count (4 per CompactSize byte, for
     at least index + 1 transactions) + coinbase floor for the
-    height and anchor form + 240 WU for each transaction between
-    coinbase and anchor.
+    height, anchor form and pinned chain + 240 WU for each
+    transaction between coinbase and anchor. The coinbase carries
+    the witness commitment when the anchor is SegWit -- and on
+    Signet always, legacy anchor or not (BIP 325).
     """
-    scriptsig = _coinbase_min_scriptsig_len(height)
-    if segwit:
+    scriptsig = _coinbase_min_scriptsig_len(height, chain_name)
+    if segwit or chain_name == "signet":
         # Stripped coinbase carrying the 38-byte witness-commitment
         # output, plus marker/flag, stack count, item length and
         # the 32-byte witness reserved value: 4 x stripped + 36.
@@ -2715,7 +2749,8 @@ def _anchor_tx_final_at(parsed: dict, height: int,
 
 
 def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
-                                   index: int = 1) -> tuple[bool, str]:
+                                   index: int = 1,
+                                   chain_name=None) -> tuple[bool, str]:
     """Intrinsic (context-free) validity of a real anchor tx (round 39).
 
     Some consensus validity rules are decidable from the transaction
@@ -2760,11 +2795,38 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     (3,999,428) at height 900,026, and one weighing 3,999,420 at
     index 252, verified as included in blocks that must weigh
     past the cap. An anchor exactly at the height/index-aware
-    cap-minus-overhead still verifies. What stays
-    unchecked needs context this verifier does not have: input
-    existence and value, signatures, relative locktimes (BIP 68),
-    coinbase maturity, script validity.
+    cap-minus-overhead still verifies.
+
+    Round 43 makes the era rules chain-aware, read from the
+    chain the verifier pinned (`chain_name` here is the
+    verifier's `expected_chain`, or the constructor's own
+    `chain_name` in embed_anchor -- never a bundle assertion):
+    a SegWit anchor below mainnet's SegWit activation height
+    (481,824) rejects, and on Signet the overhead carries the
+    BIP 34 height push at every height plus the BIP 141 witness
+    commitment BIP 325 requires in every block, legacy anchor or
+    not. Reproduced before the fix: a SegWit anchor at mainnet
+    height 481,823 and a legacy anchor weighing cap - 572 at
+    Signet height 100,026 (overhead there is 768, not 572) each
+    verified as included. What stays unchecked needs context
+    this verifier does not have: input existence and value,
+    signatures, relative locktimes (BIP 68), coinbase maturity,
+    script validity, Signet's block-signing solution.
     """
+    if chain_name == "bitcoin" and parsed.get("segwit"):
+        if not _is_int(height):
+            return False, ("SegWit anchor transaction claimed on "
+                           "the pinned mainnet without an integer "
+                           "block height, so whether it sits at or "
+                           "after SegWit activation is uncheckable")
+        if height < _SEGWIT_ACTIVATION_HEIGHT:
+            return False, (f"SegWit anchor transaction claimed in "
+                           f"mainnet block {height}, before SegWit "
+                           f"activation at height "
+                           f"{_SEGWIT_ACTIVATION_HEIGHT} (BIPs "
+                           "141/143/144): no node of that era "
+                           "accepts the marker/flag form in that "
+                           "block")
     seen = set()
     for txin in parsed["inputs"]:
         outpoint = (txin["prev_txid"], txin["vout"])
@@ -2785,7 +2847,8 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
                        "integer, so the block overhead it must "
                        "share the weight cap with is uncheckable")
     overhead = _min_block_overhead_wu(bool(parsed.get("segwit")),
-                                      height, index)
+                                      height, index,
+                                      chain_name=chain_name)
     if not _is_int(weight) or weight > _MAX_BLOCK_WEIGHT - overhead:
         return False, (f"anchor transaction weighs {weight} weight "
                        f"units; a whole block is at most "
@@ -2794,7 +2857,8 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
                        f"carry at least {overhead} weight units of "
                        "header, transaction count, coinbase"
                        + (" with its witness commitment"
-                          if parsed.get("segwit") else "")
+                          if parsed.get("segwit")
+                          or chain_name == "signet" else "")
                        + (" and the transactions before the anchor"
                           if index > 1 else "")
                        + ", so no consensus node accepts it in "
@@ -2908,14 +2972,17 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Round 39/40/41/42: nor a block containing an
+        # Round 39/40/41/42/43: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
-        # height/index-aware overhead: header, count, coinbase,
-        # transactions before the anchor).
+        # height/index/chain-aware overhead: header, count,
+        # coinbase, transactions before the anchor; SegWit
+        # before mainnet activation). The constructor's own
+        # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
-            parsed_tx, height=height, index=index)
+            parsed_tx, height=height, index=index,
+            chain_name=chain_name)
         if not valid:
             raise ValueError(why)
         # Round 38: the honest constructor does not model a block
@@ -2950,9 +3017,20 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
 
 
 def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
-                                    require_real_tx: bool = False
+                                    require_real_tx: bool = False,
+                                    expected_chain: str | None = None
                                     ) -> tuple[bool, str, bool]:
-    """verify_anchor_inclusion, plus whether a real tx was checked."""
+    """verify_anchor_inclusion, plus whether a real tx was checked.
+
+    `expected_chain` is the verifier-pinned chain name (round
+    24); round 43's era rules (mainnet SegWit activation, Signet
+    coinbase floors) are read from it, never from the name the
+    bundle asserts. Unpinned, only era-independent rules apply.
+    """
+    if expected_chain is not None and (
+            not isinstance(expected_chain, str)
+            or not expected_chain):
+        raise ValueError("expected chain must be a non-empty string")
     if not isinstance(anchor, dict) or not _is_int(anchor.get("block_height")):
         return False, "anchor record is malformed (no integer block height)", False
     h_a = anchor["block_height"]
@@ -3042,16 +3120,19 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Round 39/40/41/42: inclusion is not intrinsic validity
-        # either. Duplicate inputs, an output sum past the money
-        # cap, a null outpoint and a weight leaving no room under
-        # the whole-block cap for the height/index-aware overhead
-        # (header, transaction count, coinbase, transactions
-        # before the anchor) are decidable from the bytes, the
-        # claimed height and the claimed index, and each verified
-        # as included before its fix.
+        # Round 39/40/41/42/43: inclusion is not intrinsic
+        # validity either. Duplicate inputs, an output sum past
+        # the money cap, a null outpoint, a weight leaving no
+        # room under the whole-block cap for the
+        # height/index/chain-aware overhead (header, transaction
+        # count, coinbase, transactions before the anchor) and
+        # a SegWit form before the pinned mainnet's activation
+        # are decidable from the bytes, the claimed height/index
+        # and the verifier-pinned chain, and each verified as
+        # included before its fix.
         valid, why = _anchor_tx_intrinsically_valid(
-            parsed, height=h_a, index=index)
+            parsed, height=h_a, index=index,
+            chain_name=expected_chain)
         if not valid:
             return False, why, False
         # Round 38: inclusion is not finality. Reproduced before
@@ -3078,7 +3159,8 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
 
 
 def verify_anchor_inclusion(anchor: dict, chain: list[dict],
-                            require_real_tx: bool = False
+                            require_real_tx: bool = False,
+                            expected_chain: str | None = None
                             ) -> tuple[bool, str]:
     """Check the anchor root really sits in the claimed block.
 
@@ -3134,9 +3216,19 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     is SegWit) and at least 240 weight units per transaction
     between coinbase and anchor. An anchor leaving no room for
     that overhead rejects however honest its branch is.
+
+    Round 43: era rules are chain-aware, read from the
+    verifier-pinned `expected_chain` (never the bundle's own
+    chain name): a SegWit anchor below mainnet's activation
+    height 481,824 rejects, and on Signet the coinbase floor
+    carries the BIP 34 height push at every height plus the
+    BIP 141 witness commitment BIP 325 requires in every block.
+    Unpinned, only the era-independent rules apply -- identity
+    unchecked means era unchecked, reported as such upstream.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
-        anchor, chain, require_real_tx=require_real_tx)
+        anchor, chain, require_real_tx=require_real_tx,
+        expected_chain=expected_chain)
     return ok, why
 
 
@@ -3672,7 +3764,8 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
         return base
     if require_anchor_inclusion and chain is not None:
         included, why, real_tx = _verify_anchor_inclusion_detail(
-            anchor, chain, require_real_tx=require_real_anchor_tx)
+            anchor, chain, require_real_tx=require_real_anchor_tx,
+            expected_chain=expected_chain)
         if not included:
             base["reason"] = why
             return base
@@ -4044,7 +4137,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
                 return issued
         included, why, _real = _verify_anchor_inclusion_detail(
             receipt_anchor, chain,
-            require_real_tx=require_real_anchor_tx)
+            require_real_tx=require_real_anchor_tx,
+            expected_chain=expected_chain)
         if not included:
             issued["ok"] = False
             issued["reason"] = f"receipt anchor: {why}"
