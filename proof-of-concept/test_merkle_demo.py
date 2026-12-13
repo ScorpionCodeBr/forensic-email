@@ -2670,3 +2670,138 @@ def test_author_signature_is_domain_separated():
             pass
         else:
             raise AssertionError(f"signed {bad_digest!r}")
+
+
+def _bundle_setup():
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             delivery_receipt_ed25519, embed_anchor,
+                             freshness_record, recipient_keypair,
+                             simulated_chain)
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    h_f = 900_020
+    freshness = freshness_record(chain, h_f)
+    body = "Approve the budget."
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Budget"}
+    salt = secrets.token_bytes(32)
+    author_seed, author_pub = author_keypair()
+    recipient_seed, recipient_pub = recipient_keypair()
+    digest = message_hash(body, headers, [], salt,
+                          bytes.fromhex(freshness["block_hash"]))
+    sig = author_sign_ed25519(author_seed, digest)
+    leaf = bind_signature(digest, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    anchor = embed_anchor(chain, h_f + 6, merkle_root(leaves))
+    receipt = delivery_receipt_ed25519(
+        recipient_seed, digest, "b@example.com", leaf,
+        signer_role="server")
+    return {
+        "chain": chain, "freshness": freshness, "body": body,
+        "headers": headers, "salt": salt, "author_seed": author_seed,
+        "author_pub": author_pub, "recipient_pub": recipient_pub,
+        "digest": digest, "sig": sig, "leaf": leaf,
+        "proof": merkle_proof(leaves, 0), "anchor": anchor,
+        "receipt": receipt, "claimed": freshness["time"] + 3600,
+    }
+
+
+def _verify_bundle(setup, **overrides):
+    from merkle_demo import verify_issued_bundle
+    args = dict(body=setup["body"], headers=setup["headers"],
+                attachments=[], salt=setup["salt"],
+                author_public_key=setup["author_pub"],
+                author_signature=setup["sig"], proof=setup["proof"],
+                anchor=setup["anchor"], freshness=setup["freshness"],
+                claimed_send_time=setup["claimed"],
+                chain=setup["chain"])
+    args.update(overrides)
+    return verify_issued_bundle(**args)
+
+
+def test_issued_bundle_binds_content_and_author():
+    # Round 29: verify_issued_message takes the leaf as given, so
+    # any anchored leaf -- reproduced: a batch of purely random
+    # leaves, and a leaf signed by an attacker's key -- verified
+    # as issuance, because nothing recomputed H from the claimed
+    # content or checked the author signature. The bundle
+    # verifier composes those checks fail-closed.
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             verify_issued_message)
+    setup = _bundle_setup()
+    honest = _verify_bundle(setup)
+    assert honest["ok"] and honest["author_signature_checked"]
+    assert honest["message_hash"] == setup["digest"].hex()
+    assert honest["author_leaf"] == setup["leaf"].hex()
+    assert not honest["receipt_checked"]  # delivery not claimed
+    # The leaf layer alone still accepts the honest leaf...
+    assert verify_issued_message(
+        setup["leaf"], setup["proof"], setup["anchor"],
+        setup["freshness"], setup["claimed"], setup["chain"])["ok"]
+    # ...but the bundle verdict binds the claim: fabricated
+    # content, altered headers, a different salt, an attacker's
+    # signature over the fabricated content, and the honest
+    # signature checked under the wrong pinned author key all
+    # reject with the same honest proof and anchor.
+    attacker_seed, _attacker_pub = author_keypair()
+    forged_digest = message_hash(
+        "Approve the budget and resign.", setup["headers"], [],
+        setup["salt"],
+        bytes.fromhex(setup["freshness"]["block_hash"]))
+    for overrides in [
+            {"body": "Approve the budget and resign."},
+            {"headers": dict(setup["headers"],
+                             **{"from": "c@example.com"})},
+            {"salt": secrets.token_bytes(32)},
+            {"body": "Approve the budget and resign.",
+             "author_signature": author_sign_ed25519(
+                 attacker_seed, forged_digest)},
+            {"author_public_key": _attacker_pub}]:
+        res = _verify_bundle(setup, **overrides)
+        assert not res["ok"], overrides
+    # Malformed bundle fields reject with a reason, never raise;
+    # a malformed pinned key is verifier configuration and raises.
+    for overrides in [{"salt": b"short"}, {"body": None},
+                      {"headers": {"from": 1}},
+                      {"attachments": [b"ok", "no"]},
+                      {"author_signature": b"short"},
+                      {"freshness": dict(
+                          setup["freshness"],
+                          block_hash=setup["freshness"]["block_hash"]
+                          .upper())}]:
+        res = _verify_bundle(setup, **overrides)
+        assert not res["ok"] and "malformed bundle" in res["reason"]
+    try:
+        _verify_bundle(setup, author_public_key=b"short")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("malformed pinned author key accepted")
+
+
+def test_issued_bundle_receipt_must_be_pinned_whole():
+    # Round 29, Pillar C side: a receipt presented with the bundle
+    # is checked against this message and author leaf, and only
+    # under a pinned recipient key, recipient and signer role --
+    # an unpinned receipt would prove delivery to whoever it
+    # names, signed by whichever key it carries.
+    setup = _bundle_setup()
+    pinned = dict(receipt=setup["receipt"],
+                  recipient_public_key=setup["recipient_pub"],
+                  expected_recipient="b@example.com",
+                  expected_signer_role="server")
+    res = _verify_bundle(setup, **pinned)
+    assert res["ok"] and res["receipt_checked"]
+    # Dropping any pin fails closed, even though issuance alone
+    # verified and the receipt itself is genuine.
+    for dropped in ("recipient_public_key", "expected_recipient",
+                    "expected_signer_role"):
+        partial = {k: v for k, v in pinned.items() if k != dropped}
+        res = _verify_bundle(setup, **partial)
+        assert not res["ok"] and not res["receipt_checked"]
+    # The genuine server receipt does not satisfy a client-mode
+    # verifier, a different recipient, or a non-delivered claim.
+    for overrides in [{"expected_signer_role": "client"},
+                      {"expected_recipient": "c@example.com"},
+                      {"expected_receipt_status": "non-delivered"}]:
+        res = _verify_bundle(setup, **dict(pinned, **overrides))
+        assert not res["ok"] and not res["receipt_checked"]

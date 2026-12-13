@@ -2813,7 +2813,17 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           require_real_anchor_tx: bool = False,
                           checkpoint=None,
                           expected_chain: str | None = None) -> dict:
-    """Full issuance verification: anchored message + issuance window.
+    """Anchored-leaf + issuance-window verification.
+
+    This is NOT the full bundle verifier (round 29): the leaf is
+    taken as given, so any anchored leaf — a random leaf, another
+    message's leaf, a leaf signed by an attacker's key — verifies
+    here if the window does, because nothing in this function
+    recomputes H from the claimed content or checks the author
+    signature. Callers verifying a claimed message must use
+    verify_issued_bundle, which composes those checks fail-closed;
+    this function remains the leaf/window layer beneath it (and
+    the measurement path for fictional anchors).
 
     The Merkle proof must place the signature-bound leaf in the
     anchored batch, the anchor transaction must provably sit in
@@ -2880,6 +2890,161 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                                   pow_max_target=pow_max_target,
                                   checkpoint=checkpoint,
                                   expected_chain=expected_chain)
+
+
+def verify_issued_bundle(body, headers, attachments, salt,
+                         author_public_key, author_signature, proof,
+                         anchor, freshness, claimed_send_time,
+                         chain: list[dict] | None = None, *,
+                         receipt=None, recipient_public_key=None,
+                         expected_recipient: str | None = None,
+                         expected_receipt_status: str = "delivered",
+                         expected_signer_role: str | None = None,
+                         k_a: int = K_A_REFERENCE,
+                         published_g_max: int = G_MAX_REFERENCE,
+                         pow_max_target: int | None = None,
+                         require_real_anchor_tx: bool = False,
+                         checkpoint=None,
+                         expected_chain: str | None = None) -> dict:
+    """Verify a claimed issued message end to end (round 29).
+
+    Until this round the PoC had every check but no composition:
+    verify_issued_message takes the leaf as given, so reproduced
+    this round, a batch of purely random leaves — no content, no
+    author, no signature anywhere — verified as "issuance verified
+    inside [F, A]", and so did a leaf signed by an attacker's key.
+    Each pillar was sound; the bundle verdict was whatever the
+    caller remembered to check before calling, and the demo's own
+    §8 flow never verified the author signature at all. A verdict
+    that depends on the caller not forgetting a step is the
+    composition version of every earlier round's trap: the artifact
+    does not say what it attests, so it is read as attesting the
+    most.
+
+    This verifier therefore recomputes everything from the claim:
+    H from body/headers/attachments, the 32-byte salt and B_F read
+    from the freshness record (canonical hex only); the author
+    signature under `author_public_key`, which the verifier pins
+    from its own source — a key carried in the bundle would prove
+    nothing about whose key it is, the round-26 receipt lesson
+    applied to Pillar A; the signature-bound leaf from H and the
+    signature bytes; then the anchored-leaf/window layer
+    (verify_issued_message) with anchor inclusion always required
+    — the measurement-only require_anchor_inclusion=False escape
+    hatch is deliberately not exposed here. Malformed bundle
+    fields reject with a reason, never raise (round 21); verifier
+    configuration errors (a malformed pinned key, an unknown
+    expected status/role) raise, as in verify_issuance_window.
+
+    Delivery (Pillar C) is claimed only when `receipt` is given,
+    and then it must be pinned whole: recipient public key,
+    expected recipient and expected signer role are all required,
+    because an unpinned receipt proves delivery to whoever it
+    names, signed by whichever key it carries. Without a receipt
+    the result reports receipt_checked=False — issuance verified,
+    delivery not claimed — never a silent pass. The result adds
+    author_signature_checked, receipt_checked, message_hash and
+    author_leaf (hex) to the verify_issued_message fields, so a
+    later receipt can be bound to exactly this authored form.
+    Identity binding of the pinned keys to people remains
+    deployment, as everywhere in this PoC.
+    """
+    if not isinstance(author_public_key, bytes) \
+            or len(author_public_key) != 32:
+        raise ValueError("pinned author public key must be 32 bytes")
+    if recipient_public_key is not None and (
+            not isinstance(recipient_public_key, bytes)
+            or len(recipient_public_key) != 32):
+        raise ValueError("pinned recipient public key must be 32 bytes")
+    if expected_receipt_status not in RECEIPT_STATUSES:
+        raise ValueError(
+            f"unknown expected receipt status: {expected_receipt_status!r}")
+    if expected_signer_role is not None \
+            and expected_signer_role not in RECEIPT_SIGNER_ROLES:
+        raise ValueError(
+            f"unknown expected signer role: {expected_signer_role!r}")
+    result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
+              "freshness_checked_against_chain": False,
+              "anchor_checked_against_chain": False,
+              "anchor_real_tx_checked": False,
+              "header_chain_checked": False,
+              "header_pow_checked": False,
+              "checkpoint_checked": False,
+              "chain_name_checked": False,
+              "anchor_time_delayed": False,
+              "window_width": None, "window_width_cap": None,
+              "window_width_cap_checked": False,
+              "author_signature_checked": False,
+              "receipt_checked": False,
+              "message_hash": None, "author_leaf": None}
+    malformed = None
+    if not isinstance(body, str):
+        malformed = "body is not a string"
+    elif not isinstance(headers, dict) or not all(
+            isinstance(name, str) and name
+            and isinstance(value, str)
+            for name, value in headers.items()):
+        malformed = "covered headers are not a string-to-string object"
+    elif not isinstance(attachments, list) or not all(
+            isinstance(item, bytes) for item in attachments):
+        malformed = "attachments are not a list of byte strings"
+    elif not isinstance(salt, bytes) or len(salt) != 32:
+        malformed = "salt is not the published 32 bytes"
+    elif not isinstance(author_signature, bytes) \
+            or len(author_signature) != 64:
+        malformed = "author signature is not 64 bytes"
+    elif not isinstance(freshness, dict) \
+            or _canonical_hex(freshness.get("block_hash"), 32) is None:
+        malformed = "freshness block hash is not canonical 32-byte hex"
+    if malformed:
+        result["reason"] = f"malformed bundle: {malformed}"
+        return result
+    digest = message_hash(body, headers, attachments, salt,
+                          _canonical_hex(freshness["block_hash"], 32))
+    leaf = bind_signature(digest, author_signature)
+    result["message_hash"] = digest.hex()
+    result["author_leaf"] = leaf.hex()
+    if not author_verify_ed25519(author_public_key, digest,
+                                 author_signature):
+        result["reason"] = ("author signature does not verify over "
+                            "the recomputed message hash under the "
+                            "verifier-pinned author key")
+        return result
+    result["author_signature_checked"] = True
+    issued = verify_issued_message(
+        leaf, proof, anchor, freshness, claimed_send_time, chain,
+        k_a=k_a, published_g_max=published_g_max,
+        require_anchor_inclusion=True, pow_max_target=pow_max_target,
+        require_real_anchor_tx=require_real_anchor_tx,
+        checkpoint=checkpoint, expected_chain=expected_chain)
+    issued.update({key: result[key] for key in
+                   ("author_signature_checked", "receipt_checked",
+                    "message_hash", "author_leaf")})
+    if not issued["ok"] or receipt is None:
+        return issued
+    if recipient_public_key is None or expected_recipient is None \
+            or expected_signer_role is None:
+        issued["ok"] = False
+        issued["reason"] = ("a delivery receipt was presented without "
+                            "pinning the recipient key, recipient and "
+                            "signer role; an unpinned receipt proves "
+                            "delivery to whoever it names")
+        return issued
+    if not verify_delivery_receipt(
+            receipt, recipient_public_key, expected_digest=digest,
+            expected_author_leaf=leaf,
+            expected_recipient=expected_recipient,
+            expected_status=expected_receipt_status,
+            expected_signer_role=expected_signer_role):
+        issued["ok"] = False
+        issued["reason"] = ("delivery receipt does not verify for "
+                            "this message, author leaf, recipient, "
+                            "status and signer role under the "
+                            "verifier-pinned recipient key")
+        return issued
+    issued["receipt_checked"] = True
+    issued["reason"] = "issuance and delivery verified inside [F, A]"
+    return issued
 
 
 # ---------------------------------------------------------------------------
@@ -3052,6 +3217,23 @@ def main() -> None:
     print(f"  claimed send inside window:  {'✓ VERIFIED' if res8['ok'] else '✗ FAILED: ' + res8['reason']}")
     print(f"  freshness checked vs chain:  {'✓ yes' if res8['freshness_checked_against_chain'] else '✗ no'}")
     print(f"  anchor tx in block h_A:      {'✓ inclusion proof verified' if res8['anchor_checked_against_chain'] else '✗ not checked'}")
+
+    # Round 29: the leaf/window layer above takes the leaf as
+    # given — any anchored leaf verifies there, even a random one
+    # with no message behind it. The bundle verifier recomputes H
+    # from the claimed content and checks the author signature
+    # under the pinned author key before the window is even read,
+    # so the same proof/anchor presented with fabricated content
+    # rejects.
+    res_bundle = verify_issued_bundle(
+        "Approve the budget.", messages[0][1], [], salt8, author_pub,
+        sig8, proof8, anchor8, freshness, claimed_send, chain)
+    print(f"  full bundle (content+author+window): {'✓ VERIFIED' if res_bundle['ok'] and res_bundle['author_signature_checked'] else '✗ FAILED: ' + res_bundle['reason']}")
+    res_fabricated = verify_issued_bundle(
+        "Approve the budget and resign.", messages[0][1], [], salt8,
+        author_pub, sig8, proof8, anchor8, freshness, claimed_send,
+        chain)
+    print(f"  fabricated content, honest proof: {'✓ VERIFIED (BUG)' if res_fabricated['ok'] else '✗ correctly rejected: ' + res_fabricated['reason']}")
 
     # Attack 1 — the 2010 claim: a fabrication "from 2010", hashed and
     # anchored in 2026. The basic form calls it consistent (S <= A);
