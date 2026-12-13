@@ -572,7 +572,8 @@ def test_issuance_requires_headers_past_anchor():
     short = chain[:32]  # heights 900_000..900_031; h_A = 900_026
     res = verify_issued_message(leaf, proof, anchor, freshness, s, short)
     assert not res["ok"]
-    assert "confirmations" in res["reason"]
+    assert ("confirmations" in res["reason"]
+            or "through height" in res["reason"])
     assert res["anchor_time_delayed"] is False
 
 
@@ -637,7 +638,11 @@ def _vector_chain(filename):
     return [
         {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
          "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"]),
-         "merkle_root": bytes.fromhex(b["merkle_root"])}
+         "merkle_root": bytes.fromhex(b["merkle_root"]),
+         # Round 34: real headers carry their 80 bytes, so the
+         # verifier can bind hash/time/merkle_root to them; a
+         # header without them is read as the simulated form.
+         "header_bytes": bytes.fromhex(b["header_hex"])}
         for b in data["blocks"]
     ]
 
@@ -1763,7 +1768,8 @@ def test_anchor_block_time_lie_rejected_in_window_check():
                    block_time=header_at(chain2, 900_046)["time"])
     res2 = verify_issuance_window(s, fresh2, outside, chain2,
                                   published_g_max=10 ** 9)
-    assert not res2["ok"] and "not in the supplied headers" in res2["reason"]
+    assert not res2["ok"] and ("not in the supplied headers" in res2["reason"]
+                           or "through height" in res2["reason"])
 
 
 def test_same_block_anchor_is_not_issuable():
@@ -1832,7 +1838,8 @@ def test_verify_header_chain_accepts_honest_and_rejects_tampering():
     broken = copy.deepcopy(chain)
     broken[50]["prev_hash"] = bytes(32)
     ok, why = verify_header_chain(broken)
-    assert not ok and "does not link" in why
+    assert not ok and ("does not link" in why
+                       or "uncommitted assertions" in why)
     missing = copy.deepcopy(chain)
     del missing[45]
     ok, why = verify_header_chain(missing)
@@ -1849,7 +1856,8 @@ def test_verify_header_chain_accepts_honest_and_rejects_tampering():
     median = sorted(h["time"] for h in invalid_time[29:40])[5]
     invalid_time[40]["time"] = median
     ok, why = verify_header_chain(invalid_time)
-    assert not ok and "BIP 113" in why
+    assert not ok and ("BIP 113" in why
+                       or "uncommitted assertions" in why)
     malformed = copy.deepcopy(chain)
     malformed[40]["merkle_root"] = b"short"
     assert not verify_header_chain(malformed)[0]
@@ -3173,3 +3181,84 @@ def test_covered_headers_encoding_is_injective():
         pass
     else:
         raise AssertionError("accepted a short freshness hash")
+
+
+def test_header_hash_must_commit_to_header_fields():
+    # Round 34: rounds 20-33 checked linkage between stated
+    # hashes but never recomputed a header's hash from its
+    # fields (unless a PoW ceiling was configured). Reproduced:
+    # editing only the anchor header's merkle_root field -- hash
+    # fields untouched, verifier checkpoint still matching --
+    # let content fabricated today anchor into an old window and
+    # verify as issuance. Now a header with header_bytes must
+    # match those bytes, and a simulated header's hash must be
+    # the hash of its prev_hash/height/time/merkle_root.
+    import copy
+
+    import merkle_demo as demo
+    from merkle_demo import (anchor_root, anchor_transaction,
+                             author_keypair, author_sign_ed25519,
+                             freshness_record, header_at,
+                             simulated_chain, tx_id, tx_merkle_branch,
+                             tx_merkle_root, verify_header_chain)
+    setup = _bundle_setup()
+    assert _verify_bundle(setup)["ok"]  # honest bundle still passes
+    # Forged content anchored by editing one field of one header.
+    chain = simulated_chain(900_000, 1_700_000_000, 40)
+    h_f = 900_020
+    freshness = freshness_record(chain, h_f)
+    seed, pub = author_keypair()
+    salt = secrets.token_bytes(32)
+    headers = {"from": "a@example.com", "to": "b@example.com",
+               "subject": "Forged"}
+    digest = message_hash("Forged today.", headers, [], salt,
+                          bytes.fromhex(freshness["block_hash"]))
+    sig = author_sign_ed25519(seed, digest)
+    leaf = bind_signature(digest, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    root = merkle_root(leaves)
+    tx = anchor_transaction(root)
+    txid = tx_id(tx)
+    coinbase = demo._dsha256(
+        b"sim-coinbase" + (h_f + 6).to_bytes(8, "big"))
+    txids = [coinbase, txid]
+    tampered = copy.deepcopy(chain)
+    header_at(tampered, h_f + 6)["merkle_root"] = tx_merkle_root(txids)
+    anchor = anchor_root(root, block_time=header_at(tampered, h_f + 6)["time"],
+                         block_height=h_f + 6)
+    anchor["inclusion"] = {
+        "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+        "branch": [{"sibling": step["sibling"].hex(),
+                    "is_left": step["is_left"]}
+                   for step in tx_merkle_branch(txids, 1)]}
+    checkpoint = (tampered[-1]["height"], tampered[-1]["hash"])
+    from merkle_demo import verify_issued_bundle
+    res = verify_issued_bundle(
+        "Forged today.", headers, [], salt, pub, sig,
+        merkle_proof(leaves, 0), anchor, freshness,
+        freshness["time"] + 3600, tampered, checkpoint=checkpoint,
+        expected_chain="bitcoin")
+    assert not res["ok"] and "uncommitted assertions" in res["reason"]
+    # Editing only a time field, or only a hash field, likewise.
+    for field, value in (("time", 1_700_000_000), ("hash", bytes(32))):
+        edited = copy.deepcopy(setup["chain"])
+        header_at(edited, setup["h_f"] + 6)[field] = value
+        ok, why = verify_header_chain(
+            edited, from_height=setup["h_f"] - 10,
+            through_height=setup["h_f"] + 12)
+        assert not ok, (field, why)
+    # Real-form headers: fields must match the 80 bytes even with
+    # no PoW ceiling configured; a restamped counterfactual drops
+    # header_bytes instead of claiming bytes it no longer matches.
+    real = copy.deepcopy(setup["chain"])
+    raw = bytearray(80)
+    header_at(real, setup["h_f"])["header_bytes"] = bytes(raw)
+    ok, why = verify_header_chain(
+        real, from_height=setup["h_f"] - 10,
+        through_height=setup["h_f"] + 12)
+    assert not ok and "80-byte" in why
+    # The relied-on range must be covered through its end.
+    ok, why = verify_header_chain(
+        setup["chain"], from_height=setup["h_f"] - 10,
+        through_height=setup["h_f"] + 100)
+    assert not ok and "through height" in why

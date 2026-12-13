@@ -1003,6 +1003,11 @@ def restamp_block(chain: list[dict], height: int, new_time: int) -> None:
         h["prev_hash"] = prev
         h["hash"] = _header_hash(prev, h["height"], h["time"],
                                  h.get("merkle_root", bytes(32)))
+        # Round 34: a restamped header is a counterfactual, not
+        # the real 80-byte header it may have carried; keeping
+        # header_bytes would claim bytes the fields no longer
+        # match.
+        h.pop("header_bytes", None)
         prev = h["hash"]
 
 
@@ -1248,6 +1253,24 @@ def verify_header_chain(chain: list[dict],
     `from_height`, and medians are addressed by height
     (median_time_past), not by position.
 
+    Round 34: the hash field must commit to the other fields.
+    Rounds 20-33 checked linkage between stated hashes and read
+    time / merkle_root at face value, but nothing recomputed a
+    header's hash from its fields unless a PoW ceiling was
+    configured -- reproduced, editing only the anchor header's
+    merkle_root field (hash fields untouched, checkpoint still
+    matching) let content fabricated today anchor into an old
+    window and verify, checkpoint_checked and all. A header
+    carrying header_bytes must match those 80 bytes field for
+    field (the real-header form, checked with or without a PoW
+    ceiling); a header without them is the simulated form and
+    its hash must equal _header_hash(prev_hash, height, time,
+    merkle_root). There is no third form in which hash, time and
+    merkle_root are independent assertions. The relied-on range
+    must also be covered through through_height, not merely
+    from from_height, and the first relied-on header must link
+    to an immediately preceding supplied header when one exists.
+
     Honest limit: this proves internal consistency only. It does
     NOT prove proof-of-work, difficulty, most-work, or which chain
     this is — a fabricated but self-consistent list passes, exactly
@@ -1284,6 +1307,11 @@ def verify_header_chain(chain: list[dict],
                        f"range from height {from_height} (first "
                        f"relied-on header supplied is "
                        f"{scoped[0]['height']})")
+    if through_height is not None and scoped[-1]["height"] != through_height:
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range through height {through_height} (last "
+                       f"relied-on header supplied is "
+                       f"{scoped[-1]['height']})")
     by_height = {h["height"]: h for h in chain}
     for pos, header in enumerate(scoped):
         height, time = header["height"], header.get("time")
@@ -1294,6 +1322,40 @@ def verify_header_chain(chain: list[dict],
             if not isinstance(value, bytes) or len(value) != 32:
                 return False, (f"header at height {height} carries no "
                                f"32-byte {field}")
+        # Round 34: hash binding (see docstring). Height/time
+        # range first, so a malformed bundle rejects instead of
+        # raising in the hash formula (round 21).
+        if not (0 <= height < 2 ** 64) or not (0 <= time < 2 ** 64):
+            return False, (f"header at height {height} carries an "
+                           "out-of-range height or time")
+        if "header_bytes" in header:
+            parsed = parse_block_header(header["header_bytes"])
+            if parsed is None or any(
+                    header[field] != parsed[field]
+                    for field in ("hash", "prev_hash", "merkle_root",
+                                  "time")):
+                return False, (f"header at height {height} states "
+                               "fields that do not match its 80-byte "
+                               "header; its hash does not commit to "
+                               "the time and Merkle root read from it")
+        elif not hmac.compare_digest(
+                header["hash"],
+                _header_hash(header["prev_hash"], height, time,
+                             header["merkle_root"])):
+            return False, (f"header at height {height} states a hash "
+                           "that is not the hash of its prev_hash, "
+                           "height, time and Merkle root; the fields "
+                           "read from it are uncommitted assertions")
+        if pos == 0:
+            predecessor = by_height.get(height - 1)
+            if predecessor is not None and (
+                    not isinstance(predecessor.get("hash"), bytes)
+                    or not hmac.compare_digest(
+                        header["prev_hash"], predecessor["hash"])):
+                return False, (f"header at height {height} does not "
+                               "link to its supplied predecessor: "
+                               "prev_hash does not equal the previous "
+                               "header's hash")
         if pos:
             prev = scoped[pos - 1]
             if height != prev["height"] + 1:
@@ -2382,6 +2444,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         h["prev_hash"] = prev
         h["hash"] = _header_hash(prev, h["height"], h["time"],
                                  h.get("merkle_root", bytes(32)))
+        h.pop("header_bytes", None)  # round 34: see restamp_block
         prev = h["hash"]
     anchor = anchor_root(root, block_time=header["time"],
                          block_height=height, chain=chain_name,
