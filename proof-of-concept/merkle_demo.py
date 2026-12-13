@@ -2980,6 +2980,18 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     node accepts. Without it the schedule is reported unchecked
     (`difficulty_schedule_checked` False), never assumed: the
     simulated chain has no nBits to check.
+
+    Round 36: when a checkpoint is configured, the PoW ceiling and
+    the difficulty schedule cover the whole checkpoint span, not
+    only the relied-on range. Before, both stopped at h_F - 10, so
+    reproduced this round, a list whose bridge from the checkpoint
+    to the relied-on range was simulated headers carrying no work
+    at all -- only the relied-on tail mined, at easy bits under
+    the ceiling -- verified with checkpoint, PoW and schedule all
+    reported checked. Continuity with a trusted block is evidence
+    only if every header carrying that continuity is worked; an
+    unworked bridge is a fork the presenter invented between the
+    checkpoint and the window, however honest the tail is.
     """
     if not _is_int(k_a) or k_a < 0:
         raise ValueError("confirmation delay K_A must be an integer >= 0")
@@ -3049,10 +3061,17 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                                 f"chain: {chain_why}")
             return result
         result["header_chain_checked"] = True
+        # Round 36: a configured checkpoint makes the whole span
+        # between it and the relied-on range evidence, so the work
+        # checks cover that span too (see docstring).
+        work_from, work_through = h_f - 10, relied_through
+        if checkpoint_pair is not None:
+            work_from = min(checkpoint_pair[0], work_from)
+            work_through = max(checkpoint_pair[0], work_through)
         if pow_max_target is not None:
             pow_ok, pow_why = verify_header_pow(
-                chain, pow_max_target, from_height=h_f - 10,
-                through_height=relied_through)
+                chain, pow_max_target, from_height=work_from,
+                through_height=work_through)
             if not pow_ok:
                 result["reason"] = (f"proof-of-work check failed: "
                                     f"{pow_why}")
@@ -3060,8 +3079,8 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
             result["header_pow_checked"] = True
         if require_difficulty_schedule:
             sched_ok, sched_why = verify_difficulty_schedule(
-                chain, from_height=h_f - 10,
-                through_height=relied_through,
+                chain, from_height=work_from,
+                through_height=work_through,
                 pow_limit_bits=pow_limit_bits)
             if not sched_ok:
                 result["reason"] = (f"difficulty schedule check "

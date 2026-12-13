@@ -3377,3 +3377,97 @@ def test_difficulty_schedule_mid_period_boundary_and_real_vectors():
     assert res["difficulty_schedule_checked"] is False
     res = verify_issuance_window(s, freshness, anchor, chain)
     assert res["ok"] and res["difficulty_schedule_checked"] is False
+
+
+# ---------------------------------------------------------------------------
+# Round 36 — checkpoint span work: PoW and the difficulty schedule
+# stopped at h_F - 10 even when a checkpoint was configured, so a
+# simulated (unworked) bridge from the checkpoint to the relied-on
+# range verified with checkpoint, PoW and schedule all reported
+# checked (reproduced). Continuity is evidence only if every header
+# carrying it is worked.
+# ---------------------------------------------------------------------------
+
+def test_checkpoint_span_must_be_worked_not_just_the_relied_tail():
+    from merkle_demo import (anchor_root, anchor_transaction,
+                             compact_target, freshness_record, header_at,
+                             parse_block_header, simulated_chain, tx_id,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_issuance_window)
+    bits = 0x207FFFFF
+    root = bytes(range(32))
+    anchor_tx = anchor_transaction(root)
+    txids = [bytes(32), tx_id(anchor_tx)]
+
+    def build(simulated_prefix):
+        # Headers 900000..900032; the first `simulated_prefix` are
+        # simulated-form (no 80 bytes, no work), the rest mined at
+        # easy bits. Anchor root sits in block 900026 either way.
+        chain = simulated_chain(900_000, 1_700_000_000,
+                                simulated_prefix)
+        prev = chain[-1]["hash"] if chain else bytes(32)
+        for height in range(900_000 + simulated_prefix, 900_033):
+            time = 1_700_000_000 + (height - 900_000) * 600
+            merkle = (tx_merkle_root(txids) if height == 900_026
+                      else bytes(32))
+            nonce = 0
+            while True:
+                raw = ((1).to_bytes(4, "little") + prev[::-1]
+                       + merkle[::-1] + time.to_bytes(4, "little")
+                       + bits.to_bytes(4, "little")
+                       + nonce.to_bytes(4, "little"))
+                parsed = parse_block_header(raw)
+                if (int.from_bytes(parsed["hash"], "big")
+                        <= compact_target(bits)):
+                    break
+                nonce += 1
+            chain.append({"height": height, "hash": parsed["hash"],
+                          "prev_hash": prev, "merkle_root": merkle,
+                          "time": time, "header_bytes": raw})
+            prev = parsed["hash"]
+        freshness = freshness_record(chain, 900_020)
+        anchor = anchor_root(
+            root, block_time=header_at(chain, 900_026)["time"],
+            block_height=900_026)
+        anchor["inclusion"] = {
+            "tx": anchor_tx.hex(), "txid": txids[1].hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(txids, 1)]}
+        return chain, freshness, anchor
+
+    settings = dict(pow_max_target=compact_target(bits),
+                    require_difficulty_schedule=True,
+                    pow_limit_bits=bits)
+    # Simulated bridge 900000..900008, mined relied-on tail: without
+    # a checkpoint the tail alone is the evidence and verifies...
+    chain, freshness, anchor = build(simulated_prefix=9)
+    s = freshness["block_time"]
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 **settings)
+    assert res["ok"] and res["header_pow_checked"], res["reason"]
+    assert res["difficulty_schedule_checked"]
+    # ...but pinning identity to the bridge's first header makes
+    # the bridge evidence too, and it carries no work: reject, with
+    # no checked flag claimed for the span that failed.
+    checkpoint = (900_000, chain[0]["hash"])
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 checkpoint=checkpoint, **settings)
+    assert not res["ok"] and "proof-of-work" in res["reason"]
+    assert res["header_pow_checked"] is False
+    assert res["checkpoint_checked"] is False
+    # Schedule alone (no PoW ceiling) covers the span the same way.
+    res = verify_issuance_window(
+        s, freshness, anchor, chain, checkpoint=checkpoint,
+        require_difficulty_schedule=True, pow_limit_bits=bits)
+    assert not res["ok"] and "difficulty schedule" in res["reason"]
+    assert res["difficulty_schedule_checked"] is False
+    # A fully mined span from the checkpoint verifies with every
+    # flag checked -- the honest production shape.
+    chain, freshness, anchor = build(simulated_prefix=0)
+    res = verify_issuance_window(
+        freshness["block_time"], freshness, anchor, chain,
+        checkpoint=(900_000, chain[0]["hash"]), **settings)
+    assert res["ok"], res["reason"]
+    assert res["checkpoint_checked"] and res["header_pow_checked"]
+    assert res["difficulty_schedule_checked"]
