@@ -1487,6 +1487,12 @@ def verify_header_pow(chain: list[dict], max_target: int,
     if from_height is not None and scoped[0]["height"] != from_height:
         return False, (f"supplied headers do not cover the relied-on "
                        f"range from height {from_height}")
+    if through_height is not None and scoped[-1]["height"] != through_height:
+        # Round 35, the round-34 coverage rule at this layer too: a
+        # truncated tail previously passed the PoW check while the
+        # headers the window is read from went unchecked for work.
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range through height {through_height}")
     for header in scoped:
         height = header["height"]
         parsed = parse_block_header(header.get("header_bytes"))
@@ -1512,6 +1518,225 @@ def verify_header_pow(chain: list[dict], max_target: int,
             return False, (f"header at height {height} does not meet "
                            "its proof-of-work target")
     return True, "relied-on headers meet proof-of-work under the ceiling"
+
+
+# ---------------------------------------------------------------------------
+# 7c. Difficulty schedule / retarget (round 35)
+# ---------------------------------------------------------------------------
+# Round 22 checks each relied-on header's work against a ceiling, but
+# nothing checked that the targets themselves follow the chain's
+# difficulty schedule: reproduced this round, headers whose nBits
+# changed at every block in the middle of a 2016-block period -- a
+# list no consensus node would accept -- met proof-of-work under the
+# ceiling and passed. A ceiling bounds how easy a fabricated header
+# may be; it does not stop splicing headers mined under different
+# difficulty regimes, or a boundary block claiming whatever target
+# suits the fabricator within the ceiling. The schedule is checkable
+# from the headers alone, so by the round-18 rule it must be checked
+# when the verifier asks for production-grade header validation:
+# nBits is constant within a difficulty period, changes only at a
+# period boundary, and there only to the exact retarget value --
+# previous target scaled by the previous period's timespan (last
+# block time minus first block time, the known 2015-interval span),
+# clamped to a factor of four either way, capped at the pow limit,
+# in canonical compact encoding. The parameters (interval, target
+# timespan, pow limit) are verifier chain configuration, like the
+# PoW ceiling: a chain with different rules is checked under its
+# own, never under values read from the bundle. What this still
+# does not prove: most-work / chain identity (a minority fork
+# following the schedule passes), the segment's starting difficulty
+# when the relied-on range begins mid-period (constant from there
+# is checked; that the starting value is the chain's is the
+# checkpoint's / header source's job), and Signet's block-signing
+# rule.
+
+DIFFICULTY_ADJUSTMENT_INTERVAL = 2016
+TARGET_TIMESPAN_SECONDS = 14 * 24 * 60 * 60  # two weeks
+
+
+def compact_encode(target: int) -> int | None:
+    """Encode a target in canonical compact (nBits) form, or None.
+
+    The inverse of compact_target, following the consensus
+    GetCompact: three mantissa bytes, shifted right one more byte
+    when the top mantissa bit would read as the sign bit. A target
+    whose encoding is not this canonical form is a target no
+    retarget ever produced.
+    """
+    if not _is_int(target) or target <= 0:
+        return None
+    size = (target.bit_length() + 7) // 8
+    if size <= 3:
+        mantissa = target << (8 * (3 - size))
+    else:
+        mantissa = target >> (8 * (size - 3))
+    if mantissa & 0x00800000:
+        mantissa >>= 8
+        size += 1
+    return (size << 24) | mantissa
+
+
+def retarget_bits(previous_bits: int, first_time: int, last_time: int,
+                  pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS,
+                  target_timespan: int = TARGET_TIMESPAN_SECONDS
+                  ) -> int | None:
+    """The nBits consensus requires at a difficulty boundary.
+
+    previous target scaled by (last_time - first_time) /
+    target_timespan, the timespan clamped to [target/4, target*4]
+    and the result capped at the pow limit -- including the
+    reference implementation's overflow-avoidance shift, which
+    truncates one bit before the multiplication when the target is
+    near the pow limit and therefore changes the exact result in
+    that regime; a verifier that recomputes the retarget in exact
+    arithmetic alone would reject honest boundary headers there.
+    None if any input is not a valid encoding / integer.
+    """
+    previous_target = compact_target(previous_bits)
+    pow_limit = compact_target(pow_limit_bits)
+    if (previous_target is None or pow_limit is None
+            or not _is_int(first_time) or not _is_int(last_time)
+            or not _is_int(target_timespan) or target_timespan <= 0):
+        return None
+    timespan = last_time - first_time
+    timespan = max(target_timespan // 4,
+                   min(target_timespan * 4, timespan))
+    new_target = previous_target
+    shifted = False
+    if new_target.bit_length() > pow_limit.bit_length() - 1:
+        new_target >>= 1
+        shifted = True
+    new_target = new_target * timespan // target_timespan
+    if shifted:
+        new_target <<= 1
+    if new_target > pow_limit:
+        new_target = pow_limit
+    return compact_encode(new_target)
+
+
+def verify_difficulty_schedule(
+        chain: list[dict], from_height: int | None = None,
+        through_height: int | None = None,
+        pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS,
+        interval: int = DIFFICULTY_ADJUSTMENT_INTERVAL,
+        target_timespan: int = TARGET_TIMESPAN_SECONDS
+        ) -> tuple[bool, str]:
+    """Check nBits follows the difficulty schedule (round 35).
+
+    Every header in [from_height, through_height] must carry its
+    80-byte header (bits are read from the worked bytes, never from
+    a stated field), in canonical compact encoding at or below the
+    pow limit; nBits must be constant within a difficulty period
+    and, at a period boundary, exactly the retarget value computed
+    from the previous period's first and last block times. A
+    boundary whose previous period start was not supplied rejects:
+    the retarget is then uncheckable, and reporting the schedule
+    checked would be the round-18 trap (supply the period-start
+    header; it need not be inside the relied-on range). The
+    schedule parameters are verifier configuration, so nonsense
+    raises instead of rejecting (round 21). Returns (ok, reason).
+    """
+    if compact_target(pow_limit_bits) is None:
+        raise ValueError("pow limit bits is not a valid target encoding")
+    if not _is_int(interval) or interval <= 0:
+        raise ValueError("difficulty interval must be a positive integer")
+    if not _is_int(target_timespan) or target_timespan <= 0:
+        raise ValueError("target timespan must be a positive integer")
+    if not isinstance(chain, list) or not chain:
+        return False, "supplied header list is empty"
+    for i, header in enumerate(chain):
+        if not isinstance(header, dict) or not _is_int(header.get("height")):
+            return False, (f"entry at position {i} in the supplied "
+                           "header list is not a header with an "
+                           "integer height")
+        if i and header["height"] <= chain[i - 1]["height"]:
+            return False, ("header heights do not strictly ascend "
+                           "through the supplied list")
+    scoped = [h for h in chain
+              if (from_height is None or h["height"] >= from_height)
+              and (through_height is None or h["height"] <= through_height)]
+    if not scoped:
+        return False, "supplied headers do not cover the relied-on range"
+    if from_height is not None and scoped[0]["height"] != from_height:
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range from height {from_height}")
+    if through_height is not None and scoped[-1]["height"] != through_height:
+        return False, (f"supplied headers do not cover the relied-on "
+                       f"range through height {through_height}")
+    by_height = {h["height"]: h for h in chain}
+
+    def parsed_bits_time(header):
+        parsed = parse_block_header(header.get("header_bytes"))
+        if parsed is None:
+            return None
+        if any(header.get(field) != parsed[field]
+               for field in ("hash", "prev_hash", "merkle_root", "time")):
+            return None
+        return parsed["bits"], parsed["time"]
+
+    pow_limit = compact_target(pow_limit_bits)
+    previous = None  # (height, bits, time) of the preceding header
+    for header in scoped:
+        height = header["height"]
+        got = parsed_bits_time(header)
+        if got is None:
+            return False, (f"header at height {height} carries no "
+                           "80-byte header_bytes matching its stated "
+                           "fields; its difficulty cannot be checked")
+        bits, time = got
+        target = compact_target(bits)
+        if target is None or compact_encode(target) != bits:
+            return False, (f"header at height {height} carries a "
+                           "non-canonical nBits encoding no retarget "
+                           "produces")
+        if target > pow_limit:
+            return False, (f"header at height {height} claims a "
+                           "target above the chain's pow limit")
+        if previous is None and height > 0 and height - 1 in by_height:
+            got_prev = parsed_bits_time(by_height[height - 1])
+            if got_prev is None:
+                return False, (f"header at height {height - 1} carries "
+                               "no 80-byte header_bytes matching its "
+                               "stated fields; its difficulty cannot "
+                               "be checked")
+            previous = (height - 1, got_prev[0], got_prev[1])
+        if previous is not None:
+            prev_height, prev_bits, prev_time = previous
+            if height != prev_height + 1:
+                return False, (f"header heights are not consecutive: "
+                               f"{prev_height} followed by {height}")
+            if height % interval == 0:
+                first = by_height.get(height - interval)
+                got_first = (parsed_bits_time(first)
+                             if first is not None else None)
+                if got_first is None:
+                    return False, (
+                        f"difficulty boundary at height {height} "
+                        f"cannot be checked: the supplied headers do "
+                        f"not reach the previous period's first block "
+                        f"at height {height - interval} with its "
+                        "80-byte header")
+                expected = retarget_bits(prev_bits, got_first[1],
+                                         prev_time,
+                                         pow_limit_bits=pow_limit_bits,
+                                         target_timespan=target_timespan)
+                if bits != expected:
+                    return False, (
+                        f"header at difficulty boundary height "
+                        f"{height} claims nBits {bits:#010x}, not "
+                        f"the retarget value {expected:#010x} the "
+                        "previous period's timespan requires")
+            elif bits != prev_bits:
+                return False, (
+                    f"header at height {height} changes nBits "
+                    f"mid-period ({prev_bits:#010x} -> {bits:#010x}); "
+                    "difficulty changes only at a period boundary, "
+                    "so these headers are not one chain under the "
+                    "schedule")
+        previous = (height, bits, time)
+    return True, ("relied-on headers follow the difficulty schedule "
+                  "(constant within periods, exact retarget at "
+                  "boundaries)")
 
 
 def skew_chain_minimum_legal(chain: list[dict], from_height: int,
@@ -2637,12 +2862,16 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                            published_g_max: int = G_MAX_REFERENCE,
                            pow_max_target: int | None = None,
                            checkpoint=None,
-                           expected_chain: str | None = None) -> dict:
+                           expected_chain: str | None = None,
+                           require_difficulty_schedule: bool = False,
+                           pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS
+                           ) -> dict:
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
     "freshness_checked_against_chain", "anchor_checked_against_chain",
-    "header_chain_checked", "header_pow_checked", "checkpoint_checked",
+    "header_chain_checked", "header_pow_checked",
+    "difficulty_schedule_checked", "checkpoint_checked",
     "chain_name_checked", "anchor_time_delayed", "window_width",
     "window_width_cap", "window_width_cap_checked"}. This is the
     window arithmetic given
@@ -2739,6 +2968,18 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     most-work: it proves continuity with one known block, which is
     exactly what a verifier reading headers from its own node gets
     for free and a verifier handed a list must demand explicitly.
+
+    Round 35: `require_difficulty_schedule=True` (the production
+    setting alongside the PoW ceiling) additionally checks that
+    nBits follows the chain's difficulty schedule
+    (verify_difficulty_schedule): constant within a period, exact
+    retarget at a boundary, canonical encoding at or below the
+    verifier-configured pow limit (`pow_limit_bits`). A ceiling
+    alone let headers change difficulty at every block mid-period
+    and still meet proof-of-work -- a spliced list no consensus
+    node accepts. Without it the schedule is reported unchecked
+    (`difficulty_schedule_checked` False), never assumed: the
+    simulated chain has no nBits to check.
     """
     if not _is_int(k_a) or k_a < 0:
         raise ValueError("confirmation delay K_A must be an integer >= 0")
@@ -2752,12 +2993,17 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if expected_chain is not None and (not isinstance(expected_chain, str)
                                        or not expected_chain):
         raise ValueError("expected chain must be a non-empty string")
+    if not isinstance(require_difficulty_schedule, bool):
+        raise ValueError("require_difficulty_schedule must be a boolean")
+    if compact_target(pow_limit_bits) is None:
+        raise ValueError("pow limit bits is not a valid target encoding")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
               "anchor_real_tx_checked": False,
               "header_chain_checked": False,
               "header_pow_checked": False,
+              "difficulty_schedule_checked": False,
               "checkpoint_checked": False,
               "chain_name_checked": False,
               "anchor_time_delayed": False,
@@ -2812,6 +3058,16 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                                     f"{pow_why}")
                 return result
             result["header_pow_checked"] = True
+        if require_difficulty_schedule:
+            sched_ok, sched_why = verify_difficulty_schedule(
+                chain, from_height=h_f - 10,
+                through_height=relied_through,
+                pow_limit_bits=pow_limit_bits)
+            if not sched_ok:
+                result["reason"] = (f"difficulty schedule check "
+                                    f"failed: {sched_why}")
+                return result
+            result["difficulty_schedule_checked"] = True
         if checkpoint_pair is not None:
             # Round 24: continuity with a block the verifier already
             # trusts. The supplied list must cover the entire span
@@ -2946,6 +3202,12 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     if claimed_send_time > a_time:
         result["reason"] = "claimed send time is after the anchor time A"
         return result
+    if require_difficulty_schedule \
+            and not result["difficulty_schedule_checked"]:
+        result["reason"] = ("the difficulty schedule check was "
+                            "configured but no chain headers were "
+                            "supplied to check it against")
+        return result
     if checkpoint_pair is not None and not result["checkpoint_checked"]:
         # A checkpoint was configured but no headers were supplied
         # to check it against: identity was demanded and not proven.
@@ -2986,7 +3248,10 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           pow_max_target: int | None = None,
                           require_real_anchor_tx: bool = False,
                           checkpoint=None,
-                          expected_chain: str | None = None) -> dict:
+                          expected_chain: str | None = None,
+                          require_difficulty_schedule: bool = False,
+                          pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS
+                          ) -> dict:
     """Anchored-leaf + issuance-window verification.
 
     This is NOT the full bundle verifier (round 29): the leaf is
@@ -3036,6 +3301,7 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
             "anchor_real_tx_checked": False,
             "header_chain_checked": False,
             "header_pow_checked": False,
+            "difficulty_schedule_checked": False,
             "checkpoint_checked": False,
             "chain_name_checked": False,
             "anchor_time_delayed": False,
@@ -3054,7 +3320,9 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
             claimed_send_time, freshness, anchor, chain, k_a=k_a,
             published_g_max=published_g_max,
             pow_max_target=pow_max_target, checkpoint=checkpoint,
-            expected_chain=expected_chain)
+            expected_chain=expected_chain,
+            require_difficulty_schedule=require_difficulty_schedule,
+            pow_limit_bits=pow_limit_bits)
         result["anchor_checked_against_chain"] = True
         result["anchor_real_tx_checked"] = real_tx
         return result
@@ -3063,7 +3331,10 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                                   published_g_max=published_g_max,
                                   pow_max_target=pow_max_target,
                                   checkpoint=checkpoint,
-                                  expected_chain=expected_chain)
+                                  expected_chain=expected_chain,
+                                  require_difficulty_schedule=(
+                                      require_difficulty_schedule),
+                                  pow_limit_bits=pow_limit_bits)
 
 
 def verify_issued_bundle(body, headers, attachments, salt,
@@ -3084,7 +3355,10 @@ def verify_issued_bundle(body, headers, attachments, salt,
                          pow_max_target: int | None = None,
                          require_real_anchor_tx: bool = False,
                          checkpoint=None,
-                         expected_chain: str | None = None) -> dict:
+                         expected_chain: str | None = None,
+                         require_difficulty_schedule: bool = False,
+                         pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS
+                         ) -> dict:
     """Verify a claimed issued message end to end (round 29).
 
     Until this round the PoC had every check but no composition:
@@ -3226,6 +3500,7 @@ def verify_issued_bundle(body, headers, attachments, salt,
               "anchor_real_tx_checked": False,
               "header_chain_checked": False,
               "header_pow_checked": False,
+              "difficulty_schedule_checked": False,
               "checkpoint_checked": False,
               "chain_name_checked": False,
               "anchor_time_delayed": False,
@@ -3289,7 +3564,9 @@ def verify_issued_bundle(body, headers, attachments, salt,
         k_a=k_a, published_g_max=published_g_max,
         require_anchor_inclusion=True, pow_max_target=pow_max_target,
         require_real_anchor_tx=require_real_anchor_tx,
-        checkpoint=checkpoint, expected_chain=expected_chain)
+        checkpoint=checkpoint, expected_chain=expected_chain,
+        require_difficulty_schedule=require_difficulty_schedule,
+        pow_limit_bits=pow_limit_bits)
     issued.update({key: result[key] for key in
                    ("author_signature_checked", "receipt_checked",
                     "receipt_anchor_checked",
@@ -3390,6 +3667,20 @@ def verify_issued_bundle(body, headers, attachments, salt,
                 issued["reason"] = ("proof-of-work check failed "
                                     f"through the receipt anchor: "
                                     f"{pow_why}")
+                return issued
+        if require_difficulty_schedule:
+            # Round 35: headers through the receipt anchor are
+            # evidence too, so the schedule is checked through
+            # h_R + K_A, not only through the issuance range.
+            sched_ok, sched_why = verify_difficulty_schedule(
+                chain, from_height=freshness["height"] - 10,
+                through_height=h_r + k_a,
+                pow_limit_bits=pow_limit_bits)
+            if not sched_ok:
+                issued["ok"] = False
+                issued["reason"] = ("difficulty schedule check failed "
+                                    f"through the receipt anchor: "
+                                    f"{sched_why}")
                 return issued
         included, why, _real = _verify_anchor_inclusion_detail(
             receipt_anchor, chain,
@@ -3874,6 +4165,37 @@ def main() -> None:
         checkpoint=checkpoint, expected_chain="bitcoin")
     print(f"  honest bundle, pinned:       "
           f"{'✓ VERIFIED (checkpoint + chain name checked)' if res_pinned['ok'] and res_pinned['checkpoint_checked'] and res_pinned['chain_name_checked'] else '✗ FAILED: ' + res_pinned['reason']}")
+
+    # Attack 10 — spliced difficulty (round 35): headers mined at
+    # easy bits that change at every block, mid-period. Each meets
+    # proof-of-work under a ceiling set at the easiest target, so
+    # round 22's check passes them; no consensus node accepts a
+    # mid-period difficulty change, and the schedule check rejects.
+    spliced, prev_hash = [], bytes(32)
+    for height, bits in ((100, 0x207FFFFF), (101, 0x20700000),
+                         (102, 0x20600000)):
+        nonce = 0
+        while True:
+            raw = ((1).to_bytes(4, "little") + prev_hash[::-1]
+                   + bytes(32)
+                   + (claimed_send + height * 600).to_bytes(4, "little")
+                   + bits.to_bytes(4, "little")
+                   + nonce.to_bytes(4, "little"))
+            parsed = parse_block_header(raw)
+            if int.from_bytes(parsed["hash"], "big") <= compact_target(bits):
+                break
+            nonce += 1
+        spliced.append({"height": height, "hash": parsed["hash"],
+                        "prev_hash": parsed["prev_hash"],
+                        "merkle_root": parsed["merkle_root"],
+                        "time": parsed["time"], "header_bytes": raw})
+        prev_hash = parsed["hash"]
+    pow_ok, _ = verify_header_pow(spliced, compact_target(0x207FFFFF))
+    sched_ok, sched_why = verify_difficulty_schedule(
+        spliced, pow_limit_bits=0x207FFFFF)
+    print(f"  spliced difficulty headers:  "
+          f"{'meet PoW under the ceiling, ' if pow_ok else '✗ FAILED PoW, '}"
+          f"{'✓ VERIFIED (BUG)' if sched_ok else 'schedule correctly rejected: ' + sched_why}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours

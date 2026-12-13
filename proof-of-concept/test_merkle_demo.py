@@ -3262,3 +3262,118 @@ def test_header_hash_must_commit_to_header_fields():
         setup["chain"], from_height=setup["h_f"] - 10,
         through_height=setup["h_f"] + 100)
     assert not ok and "through height" in why
+
+
+# ---------------------------------------------------------------------------
+# Round 35 — difficulty schedule: the PoW ceiling (round 22) bounds how
+# easy a fabricated header may be, but nothing checked that nBits
+# follows the schedule -- headers changing difficulty at every block
+# mid-period met proof-of-work under the ceiling (reproduced). nBits
+# is constant within a period and changes at a boundary only to the
+# exact retarget value; both are checkable from the headers alone.
+# ---------------------------------------------------------------------------
+
+def _raw_header(height, bits, time, prev_hash=bytes(32)):
+    from merkle_demo import parse_block_header
+    raw = ((1).to_bytes(4, "little") + prev_hash[::-1] + bytes(32)
+           + time.to_bytes(4, "little") + bits.to_bytes(4, "little")
+           + (0).to_bytes(4, "little"))
+    parsed = parse_block_header(raw)
+    return {"height": height, "hash": parsed["hash"],
+            "prev_hash": parsed["prev_hash"],
+            "merkle_root": parsed["merkle_root"], "time": time,
+            "header_bytes": raw}
+
+
+def test_retarget_bits_clamp_cap_and_canonical_encoding():
+    from merkle_demo import (compact_encode, compact_target,
+                             retarget_bits)
+    # Exact timespan: difficulty unchanged, including at the pow
+    # limit (the overflow-avoidance shift must not drift the result)
+    # and at a modern mainnet bits value from the frozen vectors.
+    assert retarget_bits(0x1D00FFFF, 1000, 1000 + 1209600) == 0x1D00FFFF
+    assert retarget_bits(0x1701F0A3, 1000, 1000 + 1209600) == 0x1701F0A3
+    # Half timespan: target halved. Four-times-or-more: capped at
+    # the pow limit. Near-zero / negative: clamped to a quarter.
+    assert retarget_bits(0x1D00FFFF, 1000, 1000 + 604800) == 0x1C7FFF80
+    assert retarget_bits(0x1D00FFFF, 1000, 1000 + 99999999) == 0x1D00FFFF
+    assert retarget_bits(0x1D00FFFF, 1000, 999) == 0x1C3FFFC0
+    # Canonical encoding round-trips real bits; a non-canonical
+    # encoding of a target is not what a retarget produces.
+    for bits in (0x1D00FFFF, 0x1701F0A3, 0x1D14828B):
+        assert compact_encode(compact_target(bits)) == bits
+    assert compact_encode(compact_target(0x1E0000FF)) == 0x1D00FF00
+    assert retarget_bits(0, 0, 1) is None
+    assert compact_encode(0) is None and compact_encode("x") is None
+
+
+def test_difficulty_schedule_mid_period_boundary_and_real_vectors():
+    from merkle_demo import (compact_target, verify_difficulty_schedule,
+                             verify_header_pow, verify_issuance_window)
+    t0 = 1_700_000_000
+    # Mid-period bits change: meets PoW under the easiest ceiling,
+    # rejected by the schedule. Constant bits pass.
+    spliced = [_raw_header(100, 0x207FFFFF, t0),
+               _raw_header(101, 0x20700000, t0 + 600),
+               _raw_header(102, 0x20600000, t0 + 1200)]
+    ok, _ = verify_header_pow(spliced, compact_target(0x207FFFFF))
+    assert ok
+    ok, why = verify_difficulty_schedule(spliced, pow_limit_bits=0x207FFFFF)
+    assert not ok and "mid-period" in why
+    constant = [_raw_header(100 + i, 0x1D00FFFF, t0 + i * 600)
+                for i in range(3)]
+    ok, _ = verify_difficulty_schedule(constant)
+    assert ok
+    # Non-canonical encoding and above-pow-limit target reject.
+    ok, why = verify_difficulty_schedule(
+        [_raw_header(100, 0x1E0000FF, t0)])
+    assert not ok and "non-canonical" in why
+    ok, why = verify_difficulty_schedule(
+        [_raw_header(100, 0x207FFFFF, t0)])
+    assert not ok and "pow limit" in why
+    # Boundary at 2016: previous period first block (height 0,
+    # supplied out of scope) and last (2015) span half the target
+    # timespan, so the exact retarget is 0x1c7fff80 (test above).
+    boundary = [_raw_header(0, 0x1D00FFFF, t0),
+                _raw_header(2015, 0x1D00FFFF, t0 + 604800),
+                _raw_header(2016, 0x1C7FFF80, t0 + 605400),
+                _raw_header(2017, 0x1C7FFF80, t0 + 606000)]
+    ok, why = verify_difficulty_schedule(
+        boundary, from_height=2015, through_height=2017)
+    assert ok, why
+    wrong = [dict(h) for h in boundary]
+    wrong[2] = _raw_header(2016, 0x1D00FFFF, t0 + 605400)
+    wrong[3] = _raw_header(2017, 0x1D00FFFF, t0 + 606000)
+    ok, why = verify_difficulty_schedule(
+        wrong, from_height=2015, through_height=2017)
+    assert not ok and "retarget value" in why
+    # A boundary whose period start was not supplied is uncheckable
+    # and rejects, never reports checked.
+    ok, why = verify_difficulty_schedule(
+        boundary[1:], from_height=2015, through_height=2017)
+    assert not ok and "cannot be checked" in why
+    # Frozen real windows: constant bits, no boundary -- mainnet
+    # passes under its pow limit; Signet passes only under its own
+    # (its target sits above the mainnet limit, round 22).
+    mainnet = _vector_chain("real-headers-2026-12-10.json")
+    ok, why = verify_difficulty_schedule(mainnet)
+    assert ok, why
+    signet = _vector_chain("signet-headers-2026-12-11.json")
+    ok, why = verify_difficulty_schedule(signet)
+    assert not ok and "pow limit" in why
+    ok, why = verify_difficulty_schedule(signet, pow_limit_bits=0x1D14828B)
+    assert ok, why
+    # PoW coverage through the relied-on end (round-34 rule here).
+    ok, why = verify_header_pow(constant, compact_target(0x1D00FFFF),
+                                from_height=100, through_height=200)
+    assert not ok and "through height" in why
+    # Wired into issuance: simulated headers carry no nBits, so
+    # demanding the schedule rejects; without it, unchecked is
+    # reported, never assumed.
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    res = verify_issuance_window(s, freshness, anchor, chain,
+                                 require_difficulty_schedule=True)
+    assert not res["ok"] and "difficulty schedule" in res["reason"]
+    assert res["difficulty_schedule_checked"] is False
+    res = verify_issuance_window(s, freshness, anchor, chain)
+    assert res["ok"] and res["difficulty_schedule_checked"] is False
