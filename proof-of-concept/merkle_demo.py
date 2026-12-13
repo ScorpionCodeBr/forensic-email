@@ -866,6 +866,26 @@ K_A_REFERENCE = 6    # confirmations past the anchor block before A is read
 # that room. The verifier knows its published value independently;
 # nothing in the bundle may widen it.
 RECEIPT_ANCHOR_DELAY_MAX_REFERENCE = 7 * 86400
+# Tighter D_max for server receipts, adopted 2026-12-13 (round 32):
+# the 7-day reference above is sized for a client receipt waiting
+# for a device to come back online, but it applied to server
+# receipts too -- reproduced this round, a server receipt anchored
+# about 3 days after its claimed receipt verified by default, so
+# always-on infrastructure kept a week of backdating room it never
+# needs. A server receipt enters the next anchoring batch
+# (reference period 10 minutes, Tier-3 cap 60), the delayed bound
+# adds K_A confirmations and the median lag (about an hour each),
+# and maximum-future stamps can inflate the measured delay by up
+# to 7200 s: an honest server delay measures in hours, not days.
+# The 24-hour reference absorbs a day of congestion or outage
+# retry while cutting the server signer's backdating room
+# sevenfold. It is a deployment parameter like the 7 days: the
+# generic cap is the overall ceiling and this is a tighter
+# sub-cap for the server role, the effective cap being the
+# smaller of the two -- widening the generic cap alone never
+# widens a server receipt, and exceeding the generic ceiling
+# takes publishing both wider.
+SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE = 86400
 MAX_FUTURE_BLOCK_TIME = 7200  # seconds; Bitcoin Core's future-stamp bound
 # Maximum issuance-window width W_max in seconds, adopted 2026-12-12
 # (round 17) after round 16 priced it: W_max = 10800 + 600 * gap,
@@ -2920,6 +2940,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
                          receipt_proof=None, receipt_anchor=None,
                          max_receipt_anchor_delay_seconds: int = (
                              RECEIPT_ANCHOR_DELAY_MAX_REFERENCE),
+                         max_server_receipt_anchor_delay_seconds: int = (
+                             SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE),
                          k_a: int = K_A_REFERENCE,
                          published_g_max: int = G_MAX_REFERENCE,
                          pow_max_target: int | None = None,
@@ -3014,6 +3036,28 @@ def verify_issued_bundle(body, headers, attachments, salt,
     (`receipt_anchor_delay_seconds`,
     `receipt_anchor_delay_cap_checked`) so the backdating room a
     passing claim kept is stated, not implied to be zero.
+
+    Round 32: that cap is role-aware. The 7-day reference is
+    sized for a client receipt waiting for a device, but it
+    applied to server receipts too -- reproduced, a server
+    receipt anchored about 3 days after its claimed receipt
+    verified by default, so always-on infrastructure kept a
+    week of backdating room it never needs: a server receipt
+    enters the next batch (reference 10 minutes, Tier-3 cap 60)
+    and its honest measured delay is hours. A server receipt is
+    now also held to
+    `max_server_receipt_anchor_delay_seconds` (reference 24
+    hours, absorbing a day of congestion/outage retry and the
+    up-to-7200 s maximum-future stamp inflation). The generic
+    cap is the overall ceiling and the server cap a tighter
+    sub-cap, the effective cap being the smaller of the two:
+    widening the generic cap alone never widens a server
+    receipt, and crediting a server delay past the generic
+    ceiling takes publishing both wider. The effective cap is
+    reported
+    (`receipt_anchor_delay_cap_seconds`). The role is the
+    verifier-pinned expected role the receipt was just checked
+    against, never a role read from the bundle at face value.
     """
     if not isinstance(author_public_key, bytes) \
             or len(author_public_key) != 32:
@@ -3034,6 +3078,11 @@ def verify_issued_bundle(body, headers, attachments, salt,
         raise ValueError(
             "published receipt-anchor delay cap must be an "
             "integer number of seconds >= 0")
+    if not _is_int(max_server_receipt_anchor_delay_seconds) \
+            or max_server_receipt_anchor_delay_seconds < 0:
+        raise ValueError(
+            "published server receipt-anchor delay cap must be "
+            "an integer number of seconds >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
               "anchor_checked_against_chain": False,
@@ -3052,6 +3101,7 @@ def verify_issued_bundle(body, headers, attachments, salt,
               "receipt_anchor_height": None,
               "receipt_anchor_delay_seconds": None,
               "receipt_anchor_delay_cap_checked": False,
+              "receipt_anchor_delay_cap_seconds": None,
               "message_hash": None, "author_leaf": None}
     malformed = None
     if not isinstance(body, str):
@@ -3100,6 +3150,7 @@ def verify_issued_bundle(body, headers, attachments, salt,
                     "receipt_anchor_height",
                     "receipt_anchor_delay_seconds",
                     "receipt_anchor_delay_cap_checked",
+                    "receipt_anchor_delay_cap_seconds",
                     "message_hash", "author_leaf")})
     if not issued["ok"] or receipt is None:
         return issued
@@ -3231,15 +3282,24 @@ def verify_issued_bundle(body, headers, attachments, salt,
             delay = bound - claimed_at
             issued["receipt_anchor_delay_seconds"] = delay
             issued["receipt_anchor_delay_cap_checked"] = True
-            if delay > max_receipt_anchor_delay_seconds:
+            # Round 32: a server receipt is held to the tighter
+            # server sub-cap as well as the generic ceiling; the
+            # effective cap is the smaller published value.
+            delay_cap = max_receipt_anchor_delay_seconds
+            if expected_signer_role == "server":
+                delay_cap = min(
+                    delay_cap,
+                    max_server_receipt_anchor_delay_seconds)
+            issued["receipt_anchor_delay_cap_seconds"] = delay_cap
+            if delay > delay_cap:
                 issued["ok"] = False
                 issued["reason"] = (
                     "claimed receipt time was anchored too late to "
                     f"credit it: anchor delay {delay} s exceeds the "
-                    "published maximum "
-                    f"{max_receipt_anchor_delay_seconds} s; the "
-                    "signed receipt existed by its anchor bound, "
-                    "but nothing bounds how much earlier than that "
+                    f"published maximum {delay_cap} s for a "
+                    f"{expected_signer_role} receipt; the signed "
+                    "receipt existed by its anchor bound, but "
+                    "nothing bounds how much earlier than that "
                     "bound it was actually signed")
                 return issued
             issued["receipt_claimed_time_checked"] = True
@@ -3480,6 +3540,11 @@ def main() -> None:
         receipt_proof=merkle_proof(receipt_leaves, 0),
         receipt_anchor=receipt_anchor, **receipt_args)
     print(f"  anchored receipt, bounded claim: {'✓ VERIFIED — ' + res_receipt['reason'] if res_receipt['ok'] and res_receipt['receipt_claimed_time_checked'] else '✗ FAILED: ' + res_receipt['reason']}")
+    # Round 32: the server receipt above was held to the tighter
+    # server delay cap (reference 24 h), not the 7-day client cap:
+    # always-on infrastructure does not get a week of backdating
+    # room sized for a device coming back online.
+    print(f"  server receipt delay/cap:    {res_receipt['receipt_anchor_delay_seconds']} s measured, cap {res_receipt['receipt_anchor_delay_cap_seconds']} s (client reference {RECEIPT_ANCHOR_DELAY_MAX_REFERENCE} s)")
     # Round 31: the anchor must also be prompt. The same receipt
     # under a published 1-hour delay cap rejects -- before this
     # round nothing capped the delay, so a receipt anchored a

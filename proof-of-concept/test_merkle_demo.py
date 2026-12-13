@@ -2998,9 +2998,123 @@ def test_receipt_anchor_delay_cap():
     assert not res["ok"] and "anchored too late" in res["reason"], res
     assert res["receipt_anchor_delay_seconds"] > \
         RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    # Round 32: crediting a server delay past the generic
+    # ceiling takes publishing both caps wider; the generic cap
+    # alone no longer widens a server receipt.
     res = verify_issued_bundle(
         setup["body"], setup["headers"], [], salt, author_pub, sig,
         merkle_proof(leaves, 0), msg_anchor, freshness, claimed,
         long_chain, max_receipt_anchor_delay_seconds=30 * 86400,
+        max_server_receipt_anchor_delay_seconds=30 * 86400,
         **args)
     assert res["ok"] and res["receipt_claimed_time_checked"], res
+
+
+def test_server_receipt_anchor_delay_cap_is_tighter():
+    # Round 32: the round-31 D_max reference (7 days) is sized
+    # for a client receipt waiting for a device, but it applied
+    # to server receipts too. Reproduced before the fix: a
+    # server receipt anchored about 3 days after its claimed
+    # receipt verified by default -- always-on infrastructure
+    # kept a week of backdating room it never needs, since a
+    # server receipt enters the next batch and anchors in hours.
+    from merkle_demo import (RECEIPT_ANCHOR_DELAY_MAX_REFERENCE,
+                             SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE,
+                             anchor_time, author_keypair,
+                             author_sign_ed25519,
+                             delivery_receipt_ed25519, embed_anchor,
+                             freshness_record, receipt_hash,
+                             recipient_keypair, simulated_chain,
+                             verify_issued_bundle)
+    assert SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE == 86400
+    assert SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE < \
+        RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    setup = _bundle_setup()
+    h_f = setup["h_f"]
+    chain = simulated_chain(900_000, 1_700_000_000, 700)
+    freshness = freshness_record(chain, h_f)
+    salt = secrets.token_bytes(32)
+    author_seed, author_pub = author_keypair()
+    recipient_seed, recipient_pub = recipient_keypair()
+    digest = message_hash(setup["body"], setup["headers"], [], salt,
+                          bytes.fromhex(freshness["block_hash"]))
+    sig = author_sign_ed25519(author_seed, digest)
+    leaf = bind_signature(digest, sig)
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    msg_anchor = embed_anchor(chain, h_f + 6, merkle_root(leaves))
+    claimed = freshness["time"] + 3600
+    # Receipt anchored ~3 days after the claimed receipt: past
+    # the server reference, inside the client reference.
+    r_height = h_f + 432
+    delay = anchor_time(chain, r_height, 6) - (claimed + 600)
+    assert SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE < delay < \
+        RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+
+    def verify(role, **caps):
+        receipt = delivery_receipt_ed25519(
+            recipient_seed, digest, "b@example.com", leaf,
+            signer_role=role, claimed_received_at=claimed + 600)
+        r_leaves = [receipt_hash(receipt)] + [
+            secrets.token_bytes(32) for _ in range(3)]
+        r_anchor = embed_anchor(chain, r_height,
+                                merkle_root(r_leaves))
+        return verify_issued_bundle(
+            setup["body"], setup["headers"], [], salt, author_pub,
+            sig, merkle_proof(leaves, 0), msg_anchor, freshness,
+            claimed, chain, receipt=receipt,
+            recipient_public_key=recipient_pub,
+            expected_recipient="b@example.com",
+            expected_signer_role=role,
+            receipt_proof=merkle_proof(r_leaves, 0),
+            receipt_anchor=r_anchor, **caps)
+
+    # Default: the server receipt rejects, effective cap stated;
+    # the same delay as a client receipt verifies (a device may
+    # legitimately wait), cap stated as the 7-day reference.
+    res = verify("server")
+    assert not res["ok"] and "anchored too late" in res["reason"]
+    assert "server receipt" in res["reason"]
+    assert res["receipt_anchor_delay_seconds"] == delay
+    assert res["receipt_anchor_delay_cap_seconds"] == \
+        SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    res = verify("client")
+    assert res["ok"] and res["receipt_claimed_time_checked"], res
+    assert res["receipt_anchor_delay_cap_seconds"] == \
+        RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    # The generic cap is the overall ceiling, the server cap a
+    # tighter sub-cap: widening only the generic cap still
+    # rejects (the server sub-cap binds), widening only the
+    # server cap accepts up to the generic ceiling (effective
+    # cap reported as the generic value), and publishing both
+    # wider accepts past it, delay reported either way.
+    assert not verify("server",
+                      max_receipt_anchor_delay_seconds=30 * 86400)["ok"]
+    res = verify("server",
+                 max_server_receipt_anchor_delay_seconds=30 * 86400)
+    assert res["ok"]
+    assert res["receipt_anchor_delay_cap_seconds"] == \
+        RECEIPT_ANCHOR_DELAY_MAX_REFERENCE
+    res = verify("server",
+                 max_receipt_anchor_delay_seconds=30 * 86400,
+                 max_server_receipt_anchor_delay_seconds=30 * 86400)
+    assert res["ok"] and res["receipt_anchor_delay_seconds"] == delay
+    # Boundary on the server cap itself, and a generic cap
+    # tighter than the server cap still binds a server receipt.
+    assert verify("server",
+                  max_receipt_anchor_delay_seconds=delay,
+                  max_server_receipt_anchor_delay_seconds=delay)["ok"]
+    assert not verify(
+        "server", max_receipt_anchor_delay_seconds=delay,
+        max_server_receipt_anchor_delay_seconds=delay - 1)["ok"]
+    res = verify("server", max_receipt_anchor_delay_seconds=3600)
+    assert not res["ok"]
+    assert res["receipt_anchor_delay_cap_seconds"] == 3600
+    # A malformed published server cap is configuration: raise.
+    for bad_cap in (-1, "86400", 86400.0, True, None):
+        try:
+            verify("server",
+                   max_server_receipt_anchor_delay_seconds=bad_cap)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted server cap {bad_cap!r}")
