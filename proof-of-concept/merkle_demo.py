@@ -2630,6 +2630,73 @@ _STACK_OPCODE_DELTAS = {
     0x7D: 1,   # OP_TUCK
     0x82: 1,   # OP_SIZE
 }
+# Round 51: the arithmetic, logic, hash and signature
+# opcodes likewise have a fixed net effect whenever they
+# succeed (a bad operand, a false VERIFY or a failed
+# signature check that must hold fails execution, invalid
+# anyway), so the floor prices them too instead of
+# resetting: the unary forms (OP_1ADD / OP_1SUB / OP_NEGATE
+# / OP_ABS / OP_NOT / OP_0NOTEQUAL and the five hash forms)
+# replace one element with one, OP_CODESEPARATOR, the
+# OP_NOP1 / OP_NOP4..OP_NOP10 forms and the timelock forms
+# OP_CHECKLOCKTIMEVERIFY / OP_CHECKSEQUENCEVERIFY (which
+# only peek at the top element, and are no-ops where their
+# check is not enabled) change nothing; the binary forms
+# and OP_VERIFY / OP_CHECKSIG remove one net; the VERIFY
+# pairs (OP_EQUALVERIFY / OP_NUMEQUALVERIFY /
+# OP_CHECKSIGVERIFY) and OP_WITHIN (three in, one out)
+# remove two. OP_CHECKMULTISIG and its VERIFY form stay
+# unmodelled: how much they pop depends on the counts on
+# the stack, so no positive depth is guaranteed across
+# them. Reproduced before the fix: 1,000 pushes then
+# OP_SHA256, OP_1ADD, OP_CODESEPARATOR or
+# OP_CHECKLOCKTIMEVERIFY then one more push, 1,000 then
+# OP_ADD, OP_EQUAL or OP_CHECKSIG then two pushes, and
+# 1,000 then OP_WITHIN then three pushes each verified as
+# included past the limit.
+_FIXED_EFFECT_OPCODE_DELTAS = {
+    0x69: -1,  # OP_VERIFY
+    0x87: -1,  # OP_EQUAL
+    0x88: -2,  # OP_EQUALVERIFY
+    0x8B: 0,   # OP_1ADD
+    0x8C: 0,   # OP_1SUB
+    0x8F: 0,   # OP_NEGATE
+    0x90: 0,   # OP_ABS
+    0x91: 0,   # OP_NOT
+    0x92: 0,   # OP_0NOTEQUAL
+    0x93: -1,  # OP_ADD
+    0x94: -1,  # OP_SUB
+    0x9A: -1,  # OP_BOOLAND
+    0x9B: -1,  # OP_BOOLOR
+    0x9C: -1,  # OP_NUMEQUAL
+    0x9D: -2,  # OP_NUMEQUALVERIFY
+    0x9E: -1,  # OP_NUMNOTEQUAL
+    0x9F: -1,  # OP_LESSTHAN
+    0xA0: -1,  # OP_GREATERTHAN
+    0xA1: -1,  # OP_LESSTHANOREQUAL
+    0xA2: -1,  # OP_GREATERTHANOREQUAL
+    0xA3: -1,  # OP_MIN
+    0xA4: -1,  # OP_MAX
+    0xA5: -2,  # OP_WITHIN (three in, one out)
+    0xA6: 0,   # OP_RIPEMD160
+    0xA7: 0,   # OP_SHA1
+    0xA8: 0,   # OP_SHA256
+    0xA9: 0,   # OP_HASH160
+    0xAA: 0,   # OP_HASH256
+    0xAB: 0,   # OP_CODESEPARATOR
+    0xAC: -1,  # OP_CHECKSIG
+    0xAD: -2,  # OP_CHECKSIGVERIFY
+    0xB0: 0,   # OP_NOP1
+    0xB1: 0,   # OP_CHECKLOCKTIMEVERIFY (peeks only)
+    0xB2: 0,   # OP_CHECKSEQUENCEVERIFY (peeks only)
+    0xB3: 0,   # OP_NOP4
+    0xB4: 0,   # OP_NOP5
+    0xB5: 0,   # OP_NOP6
+    0xB6: 0,   # OP_NOP7
+    0xB7: 0,   # OP_NOP8
+    0xB8: 0,   # OP_NOP9
+    0xB9: 0,   # OP_NOP10
+}
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2701,7 +2768,14 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     OP_OVER / OP_TUCK / OP_DEPTH / OP_SIZE grow the floor,
     the reorder forms and OP_PICK / OP_IFDUP never shrink
     it, OP_NIP / OP_ROLL / OP_2DROP shrink it) instead of
-    resetting at them. A guaranteed depth past 1,000
+    resetting at them. Round 51 prices the arithmetic,
+    logic, hash and signature forms the same way (unary and
+    hash forms, OP_CODESEPARATOR, the NOP and timelock
+    peeks unchanged; binary forms, OP_VERIFY and
+    OP_CHECKSIG one fewer; the VERIFY pairs and OP_WITHIN
+    two fewer), while OP_CHECKMULTISIG -- whose pop count
+    is read off the stack -- still resets the guarantee.
+    A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
     """
@@ -2798,6 +2872,11 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                 elif opcode in _STACK_OPCODE_DELTAS:
                     # Round 50: fixed net stack effect.
                     stack_delta = _STACK_OPCODE_DELTAS[opcode]
+                elif opcode in _FIXED_EFFECT_OPCODE_DELTAS:
+                    # Round 51: arithmetic, logic, hash and
+                    # signature forms, fixed net effect too.
+                    stack_delta = (
+                        _FIXED_EFFECT_OPCODE_DELTAS[opcode])
                 else:
                     stack_reset = True
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
@@ -3260,7 +3339,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     of resetting at them, so 999 pushes then OP_2DUP, 998
     then OP_3DUP, 1,000 then OP_OVER / OP_DEPTH, and 1,000
     pushes, OP_SWAP and one more push -- each reproduced as
-    verifying before the fix -- now reject too.
+    verifying before the fix -- now reject too. Round 51
+    prices the arithmetic, logic, hash and signature forms
+    by fixed net effect in the same floor, so 1,000 pushes,
+    OP_SHA256 and one more push, or 1,000 pushes, OP_ADD
+    and two more -- each reproduced as verifying before
+    the fix -- reject too; OP_CHECKMULTISIG still resets.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3474,7 +3558,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-50: nor a block containing an
+        # Rounds 39-51: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3628,7 +3712,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-50: inclusion is not intrinsic
+        # Rounds 39-51: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3779,7 +3863,8 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     opcodes -- passes 1,000 elements; exactly 1,000 and
     pushes inside a conditional still verify. Round 50
     prices the remaining stack-manipulation opcodes by
-    fixed net effect in that floor.
+    fixed net effect in that floor, and round 51 the
+    arithmetic, logic, hash and signature forms too.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
