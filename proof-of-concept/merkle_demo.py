@@ -11,13 +11,18 @@ What it demonstrates (the mechanism, not a deployment):
      the salt travels in a header and in every bundle, so a holder
      who also knows the covered headers can dictionary-attack a
      short body at raw SHA-256 speed (round 14, review item C3).
-  2. A local author signature over H (Ed25519, standing in for a
-     hardware key / S/MIME key that never leaves the device).
-     NOTE: Python's stdlib has no Ed25519. This demo therefore uses
-     HMAC with a device key as a *stand-in* for a real signature, and
-     says so explicitly. Do not use HMAC as a signature in production.
-     The point being demonstrated is the *binding* (signature over H),
-     not the signature algorithm.
+  2. A local author signature over H: real Ed25519 (RFC 8032),
+     implemented below in pure Python because the stdlib has none
+     (round 25). Until round 24 this was an HMAC *stand-in*, and
+     the difference is not cosmetic: HMAC is symmetric, so anyone
+     able to verify (holding the device key) could also forge —
+     a bundle verified with a shared key proves nothing about who
+     signed. With Ed25519 the verifier holds only the public key.
+     The pure-Python implementation is NOT constant-time and must
+     not guard a production secret against a timing adversary; a
+     deployment uses a hardware key / audited library. The legacy
+     HMAC helpers remain, labelled, for the old measurements; the
+     delivery receipt (§4) is still an HMAC stand-in.
   3. A Merkle tree over a batch of signature-bound message leaves
      plus receipt hashes. A message leaf is SHA-256(H || sig): the
      anchor then proves the *signature* existed no later than the
@@ -139,11 +144,189 @@ def dictionary_recovery(target: bytes, candidates, headers: dict,
 
 
 # ---------------------------------------------------------------------------
-# 2. Author signature (stand-in: HMAC with a device key)
+# 2. Author signature: real Ed25519 (RFC 8032), pure Python
 # ---------------------------------------------------------------------------
+# Round 25. The HMAC stand-in this replaces was symmetric: whoever
+# could verify could forge, so a "verified" bundle proved nothing
+# about authorship to a third party — exactly the server-operator
+# fabrication the thesis is about, one layer down. Ed25519 makes
+# verification public-key-only. Implementation notes: extended
+# coordinates (no per-addition inversion), deterministic nonces per
+# RFC 8032, and STRICT verification — canonical encodings only,
+# S < L (no malleable S + L), and both the public key A and the
+# signature's R must lie in the prime-order subgroup ([L]P =
+# identity), which rejects small-order and mixed-component points
+# that lax verifiers accept and that have produced real-world
+# signature-forgery differentials between libraries. Strictness is
+# a choice with a cost: a signature some lax library produced with
+# a small-order component in R rejects here. For a forensic bundle
+# that must verify identically decades later, one canonical rule
+# beats maximal acceptance. NOT constant-time: do not sign with a
+# production secret under a timing adversary; use a hardware key.
 
+_ED_Q = 2 ** 255 - 19
+_ED_L = 2 ** 252 + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, _ED_Q - 2, _ED_Q)) % _ED_Q
+_ED_I = pow(2, (_ED_Q - 1) // 4, _ED_Q)
+_ED_IDENTITY = (0, 1, 1, 0)
+
+
+def _ed_recover_x(y: int, sign: int):
+    """x for a curve y with the given sign bit, or None if none exists."""
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_Q - 2, _ED_Q) % _ED_Q
+    x = pow(xx, (_ED_Q + 3) // 8, _ED_Q)
+    if (x * x - xx) % _ED_Q != 0:
+        x = x * _ED_I % _ED_Q
+    if (x * x - xx) % _ED_Q != 0:
+        return None
+    if x == 0 and sign:
+        return None  # RFC 8032: x = 0 with sign bit 1 is invalid
+    if x & 1 != sign:
+        x = _ED_Q - x
+    return x
+
+
+_ED_BY = 4 * pow(5, _ED_Q - 2, _ED_Q) % _ED_Q
+_ED_BX = _ed_recover_x(_ED_BY, 0)
+_ED_BASE = (_ED_BX, _ED_BY, 1, _ED_BX * _ED_BY % _ED_Q)
+
+
+def _ed_add(p, q_):
+    x1, y1, z1, t1 = p
+    x2, y2, z2, t2 = q_
+    a = (y1 - x1) * (y2 - x2) % _ED_Q
+    b = (y1 + x1) * (y2 + x2) % _ED_Q
+    c = 2 * _ED_D * t1 * t2 % _ED_Q
+    d_ = 2 * z1 * z2 % _ED_Q
+    e, f, g, h = b - a, d_ - c, d_ + c, b + a
+    return (e * f % _ED_Q, g * h % _ED_Q, f * g % _ED_Q, e * h % _ED_Q)
+
+
+def _ed_double(p):
+    x, y, z, _t = p
+    a = x * x % _ED_Q
+    b = y * y % _ED_Q
+    c = 2 * z * z % _ED_Q
+    d_ = -a
+    e = (x + y) ** 2 - a - b
+    g, f, h = d_ + b, d_ + b - c, d_ - b
+    return (e * f % _ED_Q, g * h % _ED_Q, f * g % _ED_Q, e * h % _ED_Q)
+
+
+def _ed_mul(p, scalar: int):
+    result = _ED_IDENTITY
+    addend = p
+    while scalar > 0:
+        if scalar & 1:
+            result = _ed_add(result, addend)
+        addend = _ed_double(addend)
+        scalar >>= 1
+    return result
+
+
+def _ed_encode(p) -> bytes:
+    x, y, z, _t = p
+    z_inv = pow(z, _ED_Q - 2, _ED_Q)
+    ax, ay = x * z_inv % _ED_Q, y * z_inv % _ED_Q
+    return (ay | ((ax & 1) << 255)).to_bytes(32, "little")
+
+
+def _ed_decode(data: bytes):
+    """Strict point decoding: canonical y, on-curve, or None."""
+    if not isinstance(data, bytes) or len(data) != 32:
+        return None
+    bits = int.from_bytes(data, "little")
+    sign, y = bits >> 255, bits & ((1 << 255) - 1)
+    if y >= _ED_Q:
+        return None  # non-canonical encoding
+    x = _ed_recover_x(y, sign)
+    if x is None:
+        return None
+    return (x, y, 1, x * y % _ED_Q)
+
+
+def _ed_equal(p, q_) -> bool:
+    return (p[0] * q_[2] - q_[0] * p[2]) % _ED_Q == 0 and \
+        (p[1] * q_[2] - q_[1] * p[2]) % _ED_Q == 0
+
+
+def _ed_in_prime_subgroup(p) -> bool:
+    return not _ed_equal(p, _ED_IDENTITY) and \
+        _ed_equal(_ed_mul(p, _ED_L), _ED_IDENTITY)
+
+
+def _ed_expand_seed(seed: bytes):
+    if not isinstance(seed, bytes) or len(seed) != 32:
+        raise ValueError("Ed25519 seed must be 32 bytes")
+    h = hashlib.sha512(seed).digest()
+    a_bytes = bytearray(h[:32])
+    a_bytes[0] &= 248
+    a_bytes[31] &= 63
+    a_bytes[31] |= 64
+    return int.from_bytes(a_bytes, "little"), h[32:]
+
+
+def ed25519_public_key(seed: bytes) -> bytes:
+    a, _prefix = _ed_expand_seed(seed)
+    return _ed_encode(_ed_mul(_ED_BASE, a))
+
+
+def ed25519_sign(seed: bytes, message: bytes) -> bytes:
+    a, prefix = _ed_expand_seed(seed)
+    public = _ed_encode(_ed_mul(_ED_BASE, a))
+    r = int.from_bytes(hashlib.sha512(prefix + message).digest(),
+                       "little") % _ED_L
+    r_enc = _ed_encode(_ed_mul(_ED_BASE, r))
+    k = int.from_bytes(
+        hashlib.sha512(r_enc + public + message).digest(), "little")
+    s = (r + k * a) % _ED_L
+    return r_enc + s.to_bytes(32, "little")
+
+
+def ed25519_verify(public_key: bytes, message: bytes,
+                   signature: bytes) -> bool:
+    """Strict RFC 8032 verification; malformed input is False, never a raise."""
+    if not isinstance(message, bytes) or not isinstance(signature, bytes) \
+            or len(signature) != 64:
+        return False
+    a_point = _ed_decode(public_key)
+    r_point = _ed_decode(signature[:32])
+    if a_point is None or r_point is None:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _ED_L:
+        return False  # malleable twin S + L is not a second signature
+    if not _ed_in_prime_subgroup(a_point) \
+            or not _ed_in_prime_subgroup(r_point):
+        return False
+    k = int.from_bytes(hashlib.sha512(
+        signature[:32] + public_key + message).digest(), "little")
+    return _ed_equal(_ed_mul(_ED_BASE, s),
+                     _ed_add(r_point, _ed_mul(a_point, k)))
+
+
+def author_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
+    """(seed, public_key). The seed never leaves the author's device;
+    only the public key goes in the bundle / to verifiers."""
+    if seed is None:
+        seed = secrets.token_bytes(32)
+    return seed, ed25519_public_key(seed)
+
+
+def author_sign_ed25519(seed: bytes, digest: bytes) -> bytes:
+    return ed25519_sign(seed, digest)
+
+
+def author_verify_ed25519(public_key: bytes, digest: bytes,
+                          signature: bytes) -> bool:
+    return ed25519_verify(public_key, digest, signature)
+
+
+# Legacy HMAC stand-in (pre-round-25 measurements). Symmetric: the
+# verifier holds the signing key and can forge. Never a production
+# signature; kept so old bundles/tests keep their meaning.
 def author_sign(device_key: bytes, digest: bytes) -> bytes:
-    """STAND-IN for Ed25519 / hardware-key signing of H. See module docstring."""
+    """LEGACY HMAC stand-in for a signature. See round 25 note above."""
     return hmac.new(device_key, digest, hashlib.sha256).digest()
 
 
@@ -2457,10 +2640,11 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
 def main() -> None:
     print("Forensic Email — Merkle anchoring demo")
     print("=" * 60)
-    print("NOTE: signatures here are HMAC stand-ins for Ed25519/hardware")
-    print("keys. The binding (sign over H) is what is demonstrated.\n")
+    print("NOTE: author signatures are real Ed25519 (RFC 8032, round 25);")
+    print("the verifier holds only the public key and cannot forge.")
+    print("Delivery receipts are still an HMAC stand-in (see \u00a74).\n")
 
-    device_key = secrets.token_bytes(32)
+    author_seed, author_pub = author_keypair()
     recipient_key = secrets.token_bytes(32)
 
     # A batch of 5 messages (in a real deployment: thousands per period).
@@ -2477,8 +2661,8 @@ def main() -> None:
     for body, headers in messages:
         salt = secrets.token_bytes(32)
         h = message_hash(body, headers, [], salt)
-        sig = author_sign(device_key, h)
-        assert author_verify(device_key, h, sig)
+        sig = author_sign_ed25519(author_seed, h)
+        assert author_verify_ed25519(author_pub, h, sig)
         receipt = delivery_receipt(recipient_key, h, headers["to"])
         receipt_hash = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).digest()
         # The message leaf is the SIGNATURE-BOUND leaf, not the raw
@@ -2519,10 +2703,18 @@ def main() -> None:
     # Later-signing test (adversarial review C1): an attacker who
     # obtains a key later signs the same hash — the new signature
     # yields a different bound leaf, which is not in the anchored tree.
-    attacker_key = secrets.token_bytes(32)
-    late_sig = author_sign(attacker_key, bundles[target][1])
+    attacker_seed, _attacker_pub = author_keypair()
+    late_sig = author_sign_ed25519(attacker_seed, bundles[target][1])
     late_leaf = bind_signature(bundles[target][1], late_sig)
     print(f"  later signature proof: {'✓ VERIFIED (BUG)' if verify_proof(late_leaf, proof, root) else '✗ correctly rejected — a signature made after anchoring binds to no anchored leaf'}")
+    # Round 25: the verifier holds only the public key. Signing a
+    # forged hash with that public key as a seed produces a signature
+    # under a different key — it does not verify as the author. With
+    # the old HMAC stand-in, the verifier's key WAS the signing key.
+    forged_h = message_hash("Never approved.", messages[0][1], [],
+                            secrets.token_bytes(32))
+    forged_sig = author_sign_ed25519(author_pub, forged_h)
+    print(f"  verifier forgery:    {'✓ VERIFIED (BUG)' if author_verify_ed25519(author_pub, forged_h, forged_sig) else '✗ correctly rejected — public key alone cannot sign as the author'}")
 
     # Anchor the root with a block time 10 minutes after the claimed
     # send time (the reference anchor period T = 10 minutes).
@@ -2560,7 +2752,7 @@ def main() -> None:
     salt8 = secrets.token_bytes(32)
     h8 = message_hash("Approve the budget.", messages[0][1], [], salt8,
                       freshness_block_hash=b_f)
-    sig8 = author_sign(device_key, h8)
+    sig8 = author_sign_ed25519(author_seed, h8)
     leaf8 = bind_signature(h8, sig8)
     leaves8 = [leaf8] + [secrets.token_bytes(32) for _ in range(7)]
     root8 = merkle_root(leaves8)

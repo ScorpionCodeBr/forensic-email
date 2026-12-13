@@ -2357,3 +2357,102 @@ def test_issued_message_pins_identity_and_config_contradiction():
         pass
     else:
         raise AssertionError("contradictory config did not raise")
+
+
+# --- Round 25: real Ed25519 author signature -------------------------------
+
+def test_ed25519_rfc8032_vectors():
+    from merkle_demo import (ed25519_public_key, ed25519_sign,
+                             ed25519_verify)
+    vectors = [
+        ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+         "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+         b"",
+         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+         "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+        ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+         "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+         bytes([0x72]),
+         "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+         "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+    ]
+    for seed, pub, msg, sig in vectors:
+        seed, pub, sig = bytes.fromhex(seed), bytes.fromhex(pub), \
+            bytes.fromhex(sig)
+        assert ed25519_public_key(seed) == pub
+        assert ed25519_sign(seed, msg) == sig  # deterministic, RFC 8032
+        assert ed25519_verify(pub, msg, sig)
+        assert not ed25519_verify(pub, msg + b"x", sig)
+
+
+def test_ed25519_verifier_cannot_forge_unlike_hmac():
+    # The round-25 point: with the HMAC stand-in, whoever can verify
+    # holds the signing key and can forge a "verified" signature on
+    # a message the author never saw. With Ed25519 the verifier
+    # holds only the public key; using it as a seed signs under a
+    # different key and does not verify as the author.
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             author_verify_ed25519)
+    h, _, _ = _msg()
+    forged_h = message_hash("Never approved.",
+                            {"from": "a@example.com"}, [],
+                            secrets.token_bytes(32))
+    device_key = secrets.token_bytes(32)
+    assert author_verify(device_key, forged_h,
+                         author_sign(device_key, forged_h))
+    seed, pub = author_keypair()
+    sig = author_sign_ed25519(seed, h)
+    assert author_verify_ed25519(pub, h, sig)
+    assert not author_verify_ed25519(
+        pub, forged_h, author_sign_ed25519(pub, forged_h))
+    _other_seed, other_pub = author_keypair()
+    assert not author_verify_ed25519(other_pub, h, sig)
+
+
+def test_ed25519_strict_verification_rejects_malleable_and_small_order():
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             ed25519_verify)
+    seed, pub = author_keypair(bytes(range(32)))
+    h, _, _ = _msg()
+    sig = author_sign_ed25519(seed, h)
+    assert ed25519_verify(pub, h, sig)
+    # Malleable twin: S + L satisfies the lax equation, not ours.
+    order_l = 2 ** 252 + 27742317777372353535851937790883648493
+    s = int.from_bytes(sig[32:], "little")
+    twin = sig[:32] + (s + order_l).to_bytes(32, "little")
+    assert not ed25519_verify(pub, h, twin)
+    # Identity and other small-order public keys never verify, and
+    # neither does a signature whose R is the identity.
+    identity = b"\x01" + b"\x00" * 31
+    assert not ed25519_verify(identity, h, sig)
+    assert not ed25519_verify(pub, h, identity + sig[32:])
+    # Non-canonical y (>= q) and x=0-with-sign-bit encodings reject.
+    q = 2 ** 255 - 19
+    assert not ed25519_verify(q.to_bytes(32, "little"), h, sig)
+    assert not ed25519_verify(b"\x01" + b"\x00" * 30 + b"\x80", h, sig)
+    # Malformed shapes reject, never raise (round-21 discipline).
+    for bad_pub, bad_sig in [(b"", sig), (pub, b""), (pub, sig[:63]),
+                             (None, sig), (pub, None), ("x" * 32, sig)]:
+        assert not ed25519_verify(bad_pub, h, bad_sig)
+
+
+def test_ed25519_signature_bound_leaf_end_to_end():
+    from merkle_demo import (author_keypair, author_sign_ed25519,
+                             author_verify_ed25519)
+    seed, pub = author_keypair()
+    leaves, bundles = [], []
+    for body in ["Approve the budget.", "Yes.", "Proceed."]:
+        h, _, _ = _msg(body)
+        sig = author_sign_ed25519(seed, h)
+        leaves.append(bind_signature(h, sig))
+        bundles.append((h, sig))
+    root = merkle_root(leaves)
+    h, sig = bundles[1]
+    assert author_verify_ed25519(pub, h, sig)
+    assert verify_proof(bind_signature(h, sig), merkle_proof(leaves, 1),
+                        root)
+    # A signature made later, even by the real author over the same
+    # hash of a different message, binds to no anchored leaf.
+    late_h, _, _ = _msg("Backdated approval.")
+    late_leaf = bind_signature(h, author_sign_ed25519(seed, late_h))
+    assert not verify_proof(late_leaf, merkle_proof(leaves, 1), root)
