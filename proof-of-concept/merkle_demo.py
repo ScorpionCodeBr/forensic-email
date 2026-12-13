@@ -2657,8 +2657,14 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         anchor_txid = parse_bitcoin_transaction(tx)["txid"]
     coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
     others = [coinbase] + list(other_txids or [])
-    if not (0 <= index <= len(others)):
-        raise ValueError("anchor tx index out of range")
+    # Round 37: index 0 is the coinbase slot. The first transaction
+    # in a block is always the coinbase, and an anchor transaction
+    # is never a coinbase (anchor_transaction_root rejects one), so
+    # an honest anchor sits at index >= 1; constructing one at
+    # index 0 models a block no consensus node accepts.
+    if not (1 <= index <= len(others)):
+        raise ValueError("anchor tx index out of range (index 0 is "
+                         "the coinbase slot)")
     txids = others[:index] + [anchor_txid] + others[index:]
     header["merkle_root"] = tx_merkle_root(txids)
     idx = next(i for i, h in enumerate(chain) if h["height"] == height)
@@ -2733,6 +2739,27 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
                    for level, step in enumerate(branch))):
         return False, ("anchor inclusion index does not match the "
                        "Merkle branch"), False
+    # Round 37: a matching branch is not enough -- the position
+    # itself must be one an anchor can occupy. Index 0 is the
+    # coinbase slot: the first transaction in every block is the
+    # coinbase, and this verifier already refuses a coinbase as
+    # the anchor transaction (round 23), so an anchor claimed at
+    # index 0 -- including the single-transaction block, empty
+    # branch, header Merkle root equal to the anchor txid -- is a
+    # block with no coinbase, which no consensus node accepts.
+    # Reproduced before the fix: an anchor embedded at index 0
+    # with an honest branch verified as included. The earlier
+    # index check caught only an index the branch did not
+    # describe (a lie about position); a truthful claim to an
+    # impossible position passed. Same class as rounds 34-36:
+    # evidence shaped like a chain/block no node would accept
+    # must not verify, however internally consistent it is.
+    if index == 0:
+        return False, ("anchor transaction claims index 0, the "
+                       "coinbase slot: the first transaction in a "
+                       "block is always the coinbase and an anchor "
+                       "is never a coinbase, so this is a block no "
+                       "consensus node accepts"), False
     if tx == anchor_transaction(root):
         if require_real_tx:
             return False, ("anchor transaction is the simulated "
@@ -2793,6 +2820,14 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     `require_anchor_inclusion=False` and an unset `pow_max_target`
     keep their simulated meanings; a production verifier sets all
     three.
+
+    Round 37: the anchor must not claim index 0. That slot is the
+    coinbase's in every block, and an anchor transaction is never
+    a coinbase, so a branch honestly describing index 0 (or an
+    empty branch for a single-transaction block) describes a
+    block no consensus node accepts; it rejects however well the
+    branch leads to the header's Merkle root. The same check
+    covers the receipt anchor, which shares this inclusion path.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx)

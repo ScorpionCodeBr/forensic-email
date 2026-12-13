@@ -3471,3 +3471,65 @@ def test_checkpoint_span_must_be_worked_not_just_the_relied_tail():
     assert res["ok"], res["reason"]
     assert res["checkpoint_checked"] and res["header_pow_checked"]
     assert res["difficulty_schedule_checked"]
+
+
+def test_anchor_cannot_occupy_coinbase_slot():
+    # Round 37: the inclusion index was checked against the branch
+    # (a lie about position rejects), but a truthful claim to an
+    # impossible position passed -- reproduced before the fix, an
+    # anchor embedded at index 0 with an honest branch verified as
+    # included. Index 0 is the coinbase slot in every block and an
+    # anchor is never a coinbase (round 23), so that is a block no
+    # consensus node accepts, however consistent the branch is.
+    from merkle_demo import (anchor_root, anchor_transaction,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_id, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+
+    def block_with(txids, index, tx, txid):
+        chain = simulated_chain(900_000, 1_700_000_000, 40)
+        header = header_at(chain, 900_026)
+        header["merkle_root"] = tx_merkle_root(txids)
+        restamp_block(chain, 900_026, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=900_026)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": index,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(txids, index)]}
+        return chain, anchor
+
+    # Stand-in anchor first in the block, branch honestly at 0.
+    tx = anchor_transaction(root)
+    chain, anchor = block_with([tx_id(tx), coinbase], 0, tx, tx_id(tx))
+    ok, why = verify_anchor_inclusion(anchor, chain)
+    assert not ok and "coinbase slot" in why
+    # Real anchor transaction as the block's only transaction:
+    # empty branch, header root is the anchor txid itself -- a
+    # block with no coinbase at all.
+    real_tx = build_op_return_anchor_transaction(
+        root, prev_txid=secrets.token_bytes(32))
+    real_txid = parse_bitcoin_transaction(real_tx)["txid"]
+    chain, anchor = block_with([real_txid], 0, real_tx, real_txid)
+    ok, why = verify_anchor_inclusion(anchor, chain,
+                                      require_real_tx=True)
+    assert not ok and "coinbase slot" in why
+    # The honest shape still verifies: coinbase first, anchor at 1.
+    chain, anchor = block_with([coinbase, real_txid], 1, real_tx,
+                               real_txid)
+    ok, _ = verify_anchor_inclusion(anchor, chain,
+                                    require_real_tx=True)
+    assert ok
+    # And the constructor refuses to model the impossible block.
+    try:
+        embed_anchor(simulated_chain(900_000, 1_700_000_000, 40),
+                     900_026, root, index=0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("embed_anchor built a coinbase-slot anchor")
