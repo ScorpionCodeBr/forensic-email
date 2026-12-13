@@ -2563,6 +2563,25 @@ _EXECUTED_FAILURE_OPCODES = {
     0x50: "OP_RESERVED", 0x62: "OP_VER", 0x6A: "OP_RETURN",
     0x89: "OP_RESERVED1", 0x8A: "OP_RESERVED2",
 }
+# Round 52: the same depth-zero argument closes the opcode
+# space. Every byte up to OP_NOP10 (0xB9) is assigned --
+# pushes, the disabled and reserved forms rounds 46-48
+# judge, and the defined forms rounds 49-51 price -- but
+# 0xBA is OP_CHECKSIGADD, defined only in tapscript, and
+# 0xBB..0xFE are unassigned (OP_SUCCESSx in tapscript) with
+# 0xFF the invalid opcode. A scriptSig is never a tapscript
+# (round 48), so none of those readings applies in this
+# position: executed, each is a bad opcode and fails. At
+# conditional depth zero execution necessarily reaches it
+# (or an earlier opcode already failed), so no block
+# contains it whatever output is spent; inside a
+# conditional it may sit in the branch that never executes
+# and still verifies, as do its bytes inside a push payload
+# or in the change output's scriptPubKey. Reproduced before
+# the fix: scriptSigs carrying 0xBA, 0xBB, 0xFE or 0xFF in
+# the open, and 0xBA after a balanced conditional, each
+# verified as included with an honest branch.
+_FIRST_UNDEFINED_OPCODE = 0xBA
 # Round 49: the combined stack size is likewise decidable as
 # a floor. Execution of a scriptSig starts on an empty stack
 # and the interpreter fails it once the main and alt stacks
@@ -2775,6 +2794,13 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     OP_CHECKSIG one fewer; the VERIFY pairs and OP_WITHIN
     two fewer), while OP_CHECKMULTISIG -- whose pop count
     is read off the stack -- still resets the guarantee.
+    Round 52 adds the undefined opcodes at depth zero:
+    0xBA (OP_CHECKSIGADD, tapscript-only), the unassigned
+    0xBB..0xFE and 0xFF fail as bad opcodes when executed
+    in a scriptSig, which is never a tapscript, so at
+    depth zero -- where execution necessarily reaches
+    them -- each rejects, while inside a conditional it
+    may be unexecuted and still passes.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
@@ -2836,6 +2862,18 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         f"(0x{opcode:02x}) outside any "
                         "conditional, where it is necessarily "
                         "executed and fails script execution")
+            if (conditional_depth == 0
+                    and opcode >= _FIRST_UNDEFINED_OPCODE):
+                # Round 52: no legacy meaning at or above
+                # 0xBA in a scriptSig (never a tapscript).
+                name = {0xBA: "OP_CHECKSIGADD (tapscript-only)",
+                        0xFF: "OP_INVALIDOPCODE"}.get(
+                            opcode, "an unassigned opcode")
+                return (f"carries {name} "
+                        f"(0x{opcode:02x}) outside any "
+                        "conditional, where it is necessarily "
+                        "executed and fails script execution "
+                        "as an undefined opcode")
             if opcode in (_OP_IF, _OP_NOTIF):
                 conditional_depth += 1
             elif opcode in (_OP_ELSE, _OP_ENDIF):
@@ -3345,6 +3383,16 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     OP_SHA256 and one more push, or 1,000 pushes, OP_ADD
     and two more -- each reproduced as verifying before
     the fix -- reject too; OP_CHECKMULTISIG still resets.
+    Round 52 adds the undefined opcodes at conditional
+    depth zero: 0xBA (OP_CHECKSIGADD, tapscript-only), the
+    unassigned 0xBB..0xFE and 0xFF have no meaning in a
+    scriptSig, which is never a tapscript, and fail as bad
+    opcodes when executed -- necessarily, outside every
+    conditional -- so each in the open, and 0xBA after a
+    balanced conditional, reproduced as verifying before
+    the fix, is in no block. Inside a conditional the same
+    byte may be unexecuted and still verifies, as do its
+    bytes in a push payload or an output script.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3558,7 +3606,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-51: nor a block containing an
+        # Rounds 39-52: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3568,8 +3616,10 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         # the whole-block cap; scriptSig past the execution
         # limits, carrying an opcode that fails by presence,
         # an unbalanced conditional, a reserved form /
-        # OP_RETURN outside any conditional, or a guaranteed
-        # combined stack depth past 1,000 elements).
+        # OP_RETURN outside any conditional, an undefined
+        # opcode (0xBA and above) outside any conditional,
+        # or a guaranteed combined stack depth past 1,000
+        # elements).
         # The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
@@ -3712,7 +3762,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-51: inclusion is not intrinsic
+        # Rounds 39-52: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3723,8 +3773,10 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # and a scriptSig past the execution limits, carrying
         # an opcode that fails by presence, carrying an
         # unbalanced conditional, carrying a reserved form
-        # / OP_RETURN outside any conditional, or necessarily
-        # leaving more than 1,000 elements on the combined
+        # / OP_RETURN outside any conditional, carrying an
+        # undefined opcode (0xBA and above) outside any
+        # conditional, or necessarily leaving more than
+        # 1,000 elements on the combined
         # main and alt stacks
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
@@ -3865,6 +3917,12 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     prices the remaining stack-manipulation opcodes by
     fixed net effect in that floor, and round 51 the
     arithmetic, logic, hash and signature forms too.
+    Round 52: intrinsic validity also refuses an undefined
+    opcode (0xBA and above -- OP_CHECKSIGADD is
+    tapscript-only, 0xBB..0xFE unassigned, 0xFF invalid)
+    at conditional depth zero in the scriptSig, where
+    execution necessarily reaches it; inside a conditional
+    it may be unexecuted and still verifies.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
