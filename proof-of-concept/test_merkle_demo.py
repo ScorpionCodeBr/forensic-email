@@ -2458,7 +2458,8 @@ def test_ed25519_signature_bound_leaf_end_to_end():
     assert not verify_proof(late_leaf, merkle_proof(leaves, 1), root)
 
 
-def _receipt_setup(status="delivered", claimed=1765281600):
+def _receipt_setup(status="delivered", claimed=1765281600,
+                   signer_role="server"):
     from merkle_demo import (author_keypair, author_sign_ed25519,
                              delivery_receipt_ed25519, recipient_keypair)
     author_seed, _author_pub = author_keypair()
@@ -2466,7 +2467,8 @@ def _receipt_setup(status="delivered", claimed=1765281600):
     h, _, _ = _msg()
     leaf = bind_signature(h, author_sign_ed25519(author_seed, h))
     receipt = delivery_receipt_ed25519(recipient_seed, h, "b@example.com",
-                                       leaf, status=status,
+                                       leaf, signer_role=signer_role,
+                                       status=status,
                                        claimed_received_at=claimed)
     return h, leaf, recipient_seed, recipient_pub, receipt
 
@@ -2512,7 +2514,8 @@ def test_delivery_receipt_verifier_cannot_forge_unlike_hmac():
         legacy["signature"],
         hmac_mod.new(shared, payload, hashlib.sha256).hexdigest())
     assert not verify_delivery_receipt(legacy, pub, expected_digest=h)
-    forged = delivery_receipt_ed25519(pub, h, "b@example.com", leaf)
+    forged = delivery_receipt_ed25519(pub, h, "b@example.com", leaf,
+                                      signer_role="server")
     assert not verify_delivery_receipt(forged, pub, expected_digest=h,
                                        expected_author_leaf=leaf)
     assert verify_delivery_receipt(receipt, pub, expected_digest=h)
@@ -2540,7 +2543,8 @@ def test_delivery_receipt_transplant_and_self_signed_key_reject():
     # receipt naming the real recipient. The key inside the receipt
     # is never trusted — only the verifier's pinned key counts.
     attacker_seed, _attacker_pub = recipient_keypair()
-    fake = delivery_receipt_ed25519(attacker_seed, h, "b@example.com", leaf)
+    fake = delivery_receipt_ed25519(attacker_seed, h, "b@example.com",
+                                    leaf, signer_role="client")
     assert not verify_delivery_receipt(fake, pub, expected_digest=h,
                                        expected_author_leaf=leaf,
                                        expected_recipient="b@example.com")
@@ -2551,6 +2555,8 @@ def test_delivery_receipt_malformed_rejects_and_leaf_binds_signature():
     h, leaf, _seed, pub, receipt = _receipt_setup()
     assert verify_delivery_receipt(receipt, pub)
     bad = [None, "receipt", {}, dict(receipt, version=1),
+           dict(receipt, version=2), dict(receipt, signer_role="read"),
+           {k: v for k, v in receipt.items() if k != "signer_role"},
            dict(receipt, version=True), dict(receipt, extra="field"),
            {k: v for k, v in receipt.items() if k != "signature"},
            dict(receipt, status="read"),
@@ -2573,3 +2579,51 @@ def test_delivery_receipt_malformed_rejects_and_leaf_binds_signature():
     assert receipt_hash(other) != receipt_hash(receipt)
     assert not verify_proof(receipt_hash(other), merkle_proof(leaves, 0),
                             root)
+
+
+def test_delivery_receipt_signer_role_cannot_be_inflated():
+    # Round 27: a server receipt proves the recipient's server
+    # accepted the message; a client receipt proves it reached the
+    # recipient's device — the whitepaper's strongest mode. The
+    # version-2 receipt did not say which key holder had signed, so
+    # the weaker artifact could be presented as the stronger one
+    # with no forgery at all. The role is now signed (version 3)
+    # and the verifier pins the (key, role) pair.
+    from merkle_demo import verify_delivery_receipt
+    h, leaf, _seed, pub, server_receipt = _receipt_setup()
+    assert verify_delivery_receipt(server_receipt, pub,
+                                   expected_signer_role="server")
+    # Relabelling the genuine server receipt as a client receipt
+    # breaks the signature...
+    relabelled = dict(server_receipt, signer_role="client")
+    assert not verify_delivery_receipt(relabelled, pub)
+    assert not verify_delivery_receipt(relabelled, pub,
+                                       expected_signer_role="client")
+    # ...and even untouched, it does not satisfy a verifier that
+    # requires the strongest (client) mode.
+    assert not verify_delivery_receipt(server_receipt, pub,
+                                       expected_signer_role="client")
+    # A genuine client receipt verifies as client, and only as
+    # client. Distinct keys per role are a deployment requirement:
+    # the signed role alone cannot stop a server key holder
+    # asserting "client", which is why the verifier pins the pair
+    # from its own source rather than trusting the field.
+    _h, _l, _s, client_pub, client_receipt = _receipt_setup(
+        signer_role="client")
+    assert verify_delivery_receipt(client_receipt, client_pub,
+                                   expected_signer_role="client")
+    assert not verify_delivery_receipt(client_receipt, client_pub,
+                                       expected_signer_role="server")
+    # No silent default: omitting the role is a construction error,
+    # and an unknown role never constructs or verifies.
+    from merkle_demo import delivery_receipt_ed25519
+    for kwargs in [{}, {"signer_role": "read"}]:
+        try:
+            delivery_receipt_ed25519(_seed, h, "b@example.com", leaf,
+                                     **kwargs)
+        except (TypeError, ValueError):
+            pass
+        else:
+            raise AssertionError(f"receipt built with {kwargs}")
+    assert not verify_delivery_receipt(server_receipt, pub,
+                                       expected_signer_role="read")

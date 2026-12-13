@@ -431,7 +431,7 @@ def verify_proof(leaf: bytes, proof: list[dict], root: bytes) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 4. Delivery receipt: real Ed25519 (round 26)
+# 4. Delivery receipt: real Ed25519 (rounds 26-27)
 # ---------------------------------------------------------------------------
 # Until round 25 the receipt was an HMAC stand-in with NO verifier:
 # the demo hashed it into the batch and nothing ever checked it.
@@ -456,11 +456,27 @@ def verify_proof(leaf: bytes, proof: list[dict], root: bytes) -> bool:
 # the recipient's own clock assertion — signing it does not make
 # it true; only anchoring the receipt hash bounds when the receipt
 # existed, exactly as with the author leaf (round 3).
+#
+# Round 27: the receipt also signs WHO signed it — the recipient's
+# server or the recipient's client (version 3). The whitepaper's
+# strongest mode is the client, but a version-2 receipt did not say
+# which key holder had signed, so a server receipt (proof the
+# server accepted the message) could be presented as a client
+# receipt (proof it reached the recipient's device): claim
+# inflation with no forgery at all. The signed role byte stops a
+# genuine server receipt being relabelled after issuance. It does
+# not, by itself, stop the server key holder signing "client" —
+# the role is the signer's assertion, so the verifier must pin the
+# (public key, role) PAIR from its own source, and deployment must
+# use distinct keys per role; one key used for both collapses the
+# distinction the field exists to make.
 
 RECEIPT_STATUSES = {"delivered": 1, "non-delivered": 2}
-_RECEIPT_FIELDS = {"type", "version", "status", "message_hash",
-                   "author_leaf", "recipient", "recipient_public_key",
-                   "claimed_received_at", "signature"}
+RECEIPT_SIGNER_ROLES = {"server": 1, "client": 2}
+_RECEIPT_FIELDS = {"type", "version", "status", "signer_role",
+                   "message_hash", "author_leaf", "recipient",
+                   "recipient_public_key", "claimed_received_at",
+                   "signature"}
 
 
 def recipient_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
@@ -473,27 +489,35 @@ def recipient_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
     return seed, ed25519_public_key(seed)
 
 
-def _receipt_payload(status: str, digest: bytes, author_leaf: bytes,
-                     recipient: str, public_key: bytes,
-                     claimed_received_at) -> bytes:
+def _receipt_payload(status: str, signer_role: str, digest: bytes,
+                     author_leaf: bytes, recipient: str,
+                     public_key: bytes, claimed_received_at) -> bytes:
     recipient_bytes = recipient.encode("utf-8")
     if claimed_received_at is None:
         claimed = b"\x00"
     else:
         claimed = b"\x01" + claimed_received_at.to_bytes(8, "big")
-    return (b"FE-RECEIPT-2\x00" + bytes([RECEIPT_STATUSES[status]])
+    return (b"FE-RECEIPT-3\x00" + bytes([RECEIPT_STATUSES[status],
+                                          RECEIPT_SIGNER_ROLES[signer_role]])
             + digest + author_leaf + public_key
             + len(recipient_bytes).to_bytes(4, "big") + recipient_bytes
             + claimed)
 
 
 def delivery_receipt_ed25519(recipient_seed: bytes, digest: bytes,
-                             recipient: str, author_leaf: bytes,
+                             recipient: str, author_leaf: bytes, *,
+                             signer_role: str,
                              status: str = "delivered",
                              claimed_received_at: int | None = None) -> dict:
-    """Signed receipt (version 2) over H and the author leaf."""
+    """Signed receipt (version 3) over H and the author leaf.
+    `signer_role` ("server" or "client") is required, with no
+    default: which key holder signed is part of the claim, and a
+    silent default would let a server receipt pass as the stronger
+    client form (round 27)."""
     if status not in RECEIPT_STATUSES:
         raise ValueError(f"unknown receipt status: {status!r}")
+    if signer_role not in RECEIPT_SIGNER_ROLES:
+        raise ValueError(f"unknown receipt signer role: {signer_role!r}")
     if not isinstance(digest, bytes) or len(digest) != 32 \
             or not isinstance(author_leaf, bytes) or len(author_leaf) != 32:
         raise ValueError("digest and author_leaf must be 32 bytes")
@@ -504,12 +528,13 @@ def delivery_receipt_ed25519(recipient_seed: bytes, digest: bytes,
             or not 0 <= claimed_received_at < 2 ** 64):
         raise ValueError("claimed_received_at must be a Unix time or None")
     public_key = ed25519_public_key(recipient_seed)
-    payload = _receipt_payload(status, digest, author_leaf, recipient,
-                               public_key, claimed_received_at)
+    payload = _receipt_payload(status, signer_role, digest, author_leaf,
+                               recipient, public_key, claimed_received_at)
     return {
         "type": "forensic-delivery-receipt",
-        "version": 2,
+        "version": 3,
         "status": status,
+        "signer_role": signer_role,
         "message_hash": digest.hex(),
         "author_leaf": author_leaf.hex(),
         "recipient": recipient,
@@ -536,7 +561,8 @@ def verify_delivery_receipt(receipt, expected_public_key: bytes,
                             expected_digest: bytes | None = None,
                             expected_author_leaf: bytes | None = None,
                             expected_recipient: str | None = None,
-                            expected_status: str | None = None) -> bool:
+                            expected_status: str | None = None,
+                            expected_signer_role: str | None = None) -> bool:
     """Strict receipt verification; malformed input is False, never
     a raise. `expected_public_key` is required and must come from
     the verifier's own source: the key inside the receipt is only
@@ -544,14 +570,21 @@ def verify_delivery_receipt(receipt, expected_public_key: bytes,
     mint a keypair, sign a receipt naming any recipient, and pass.
     The expected_* bindings, when given, are what stop a genuine
     receipt being transplanted onto another message, author
-    signature, recipient or status."""
+    signature, recipient or status. `expected_signer_role` pins
+    the (key, role) pair: the signed role stops relabelling a
+    server receipt as a client receipt, but only the verifier's
+    own record of which role the pinned key holds stops the server
+    key holder asserting "client" at issuance (round 27). A
+    verifier that wants the strongest mode must pass "client"."""
     if not isinstance(receipt, dict) or set(receipt) != _RECEIPT_FIELDS:
         return False
     if receipt["type"] != "forensic-delivery-receipt" \
-            or not _is_int(receipt["version"]) or receipt["version"] != 2:
-        return False  # version 1 (HMAC) is a downgrade, not a receipt
+            or not _is_int(receipt["version"]) or receipt["version"] != 3:
+        return False  # v1 (HMAC) / v2 (no signer role): downgrades
     status = receipt["status"]
-    if status not in RECEIPT_STATUSES:
+    signer_role = receipt["signer_role"]
+    if status not in RECEIPT_STATUSES \
+            or signer_role not in RECEIPT_SIGNER_ROLES:
         return False
     digest = _canonical_hex(receipt["message_hash"], 32)
     author_leaf = _canonical_hex(receipt["author_leaf"], 32)
@@ -577,8 +610,11 @@ def verify_delivery_receipt(receipt, expected_public_key: bytes,
         return False
     if expected_status is not None and status != expected_status:
         return False
-    payload = _receipt_payload(status, digest, author_leaf, recipient,
-                               public_key, claimed)
+    if expected_signer_role is not None \
+            and signer_role != expected_signer_role:
+        return False
+    payload = _receipt_payload(status, signer_role, digest, author_leaf,
+                               recipient, public_key, claimed)
     return ed25519_verify(public_key, payload, signature)
 
 
@@ -590,9 +626,10 @@ def receipt_hash(receipt: dict) -> bytes:
     (the round-3 argument, applied to Pillar C). Raises ValueError
     on a malformed receipt; verify first, anchor second."""
     if not isinstance(receipt, dict) or set(receipt) != _RECEIPT_FIELDS \
-            or receipt.get("version") != 2 \
-            or receipt.get("status") not in RECEIPT_STATUSES:
-        raise ValueError("not a version-2 delivery receipt")
+            or receipt.get("version") != 3 \
+            or receipt.get("status") not in RECEIPT_STATUSES \
+            or receipt.get("signer_role") not in RECEIPT_SIGNER_ROLES:
+        raise ValueError("not a version-3 delivery receipt")
     digest = _canonical_hex(receipt["message_hash"], 32)
     author_leaf = _canonical_hex(receipt["author_leaf"], 32)
     public_key = _canonical_hex(receipt["recipient_public_key"], 32)
@@ -602,16 +639,19 @@ def receipt_hash(receipt: dict) -> bytes:
             or signature is None or not isinstance(receipt["recipient"], str) \
             or (claimed is not None and not _is_int(claimed)):
         raise ValueError("malformed delivery receipt")
-    payload = _receipt_payload(receipt["status"], digest, author_leaf,
-                               receipt["recipient"], public_key, claimed)
-    return hashlib.sha256(b"FE-RECEIPT-LEAF-2\x00" + payload
+    payload = _receipt_payload(receipt["status"],
+                               receipt["signer_role"], digest,
+                               author_leaf, receipt["recipient"],
+                               public_key, claimed)
+    return hashlib.sha256(b"FE-RECEIPT-LEAF-3\x00" + payload
                           + signature).digest()
 
 
 def delivery_receipt(recipient_key: bytes, digest: bytes, recipient: str) -> dict:
     """LEGACY HMAC stand-in (pre-round-26). Symmetric: whoever can
     verify can forge delivery. Never a production receipt;
-    verify_delivery_receipt rejects it as a version-1 downgrade."""
+    verify_delivery_receipt rejects it (and role-less version 2)
+    as a downgrade."""
     receipt = {
         "type": "forensic-delivery-receipt",
         "version": 1,
@@ -2849,12 +2889,14 @@ def main() -> None:
         # Round 26: the receipt is Ed25519 over H and that leaf, and
         # its anchoring leaf binds the receipt signature likewise.
         receipt = delivery_receipt_ed25519(recipient_seed, h,
-                                           headers["to"], bound_leaf)
+                                           headers["to"], bound_leaf,
+                                           signer_role="server")
         assert verify_delivery_receipt(receipt, recipient_pub,
                                        expected_digest=h,
                                        expected_author_leaf=bound_leaf,
                                        expected_recipient=headers["to"],
-                                       expected_status="delivered")
+                                       expected_status="delivered",
+                                       expected_signer_role="server")
         receipt_leaf = receipt_hash(receipt)
         leaves.append(bound_leaf)
         leaves.append(receipt_leaf)
@@ -2907,8 +2949,13 @@ def main() -> None:
     # that never arrived; under the HMAC stand-in it could.
     forged_receipt = delivery_receipt_ed25519(
         recipient_pub, forged_h, messages[0][1]["to"],
-        bind_signature(forged_h, forged_sig))
+        bind_signature(forged_h, forged_sig), signer_role="server")
     print(f"  receipt forgery:     {'✓ VERIFIED (BUG)' if verify_delivery_receipt(forged_receipt, recipient_pub, expected_digest=forged_h) else '✗ correctly rejected — public key alone cannot forge delivery'}")
+    # Round 27: the batch receipts are server receipts. Relabelling
+    # one as a client receipt — claim inflation, no forgery — breaks
+    # the signature, and the pinned (key, role) pair rejects it too.
+    relabelled = dict(bundles[target][3], signer_role="client")
+    print(f"  receipt relabel:     {'✓ VERIFIED (BUG)' if verify_delivery_receipt(relabelled, recipient_pub, expected_signer_role='client') else '✗ correctly rejected — a server receipt cannot pass as a client receipt'}")
 
     # Anchor the root with a block time 10 minutes after the claimed
     # send time (the reference anchor period T = 10 minutes).
