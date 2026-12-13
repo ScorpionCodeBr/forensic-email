@@ -2563,6 +2563,40 @@ _EXECUTED_FAILURE_OPCODES = {
     0x50: "OP_RESERVED", 0x62: "OP_VER", 0x6A: "OP_RETURN",
     0x89: "OP_RESERVED1", 0x8A: "OP_RESERVED2",
 }
+# Round 49: the combined stack size is likewise decidable as
+# a floor. Execution of a scriptSig starts on an empty stack
+# and the interpreter fails it once the main and alt stacks
+# together hold more than 1,000 elements (MAX_STACK_SIZE),
+# checked after every opcode. Round 48's depth-zero argument
+# prices the guaranteed depth: a push outside every
+# conditional (data pushes, OP_0, OP_1NEGATE, OP_1..OP_16)
+# necessarily executes and adds one element, OP_DUP adds one
+# whenever it succeeds, OP_DROP removes one, and OP_NOP /
+# OP_TOALTSTACK / OP_FROMALTSTACK leave the combined count
+# unchanged -- moving an element to the alt stack does not
+# evade a limit that counts both. Anything else at depth
+# zero, OP_IF / OP_NOTIF included, resets the guarantee to
+# zero: an unmodelled opcode may pop any number of elements
+# (or fail, which is invalid anyway), and inside a
+# conditional a push may never execute while a pop may, so
+# no depth is guaranteed there or carried across it. The
+# floor is sound, not complete: a script whose guaranteed
+# depth passes 1,000 fails whatever output it spends, while
+# one that exceeds only through unmodelled opcodes or an
+# executed branch still verifies. Bytes inside a push
+# payload are data, and the change output's scriptPubKey is
+# not executed at creation, so 1,001 pushes there still
+# verify. Reproduced before the fix: scriptSigs carrying
+# 1,001 OP_1, 1,001 data pushes, 1,000 pushes then
+# OP_TOALTSTACK then a push, and 999 pushes then two OP_DUP
+# each verified as included with an honest branch, in blocks
+# whose validation fails on that input.
+_MAX_STACK_SIZE = 1_000
+_OP_NOP = 0x61
+_OP_TOALTSTACK = 0x6B
+_OP_FROMALTSTACK = 0x6C
+_OP_DROP = 0x75
+_OP_DUP = 0x76
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2622,21 +2656,36 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     OP_RESERVED1, OP_RESERVED2 -- where execution necessarily
     reaches them (or an earlier opcode already failed); at
     depth above zero they may be unexecuted and still pass.
+    Round 49 adds the guaranteed combined stack depth: from
+    the empty initial stack, depth-zero pushes and OP_DUP
+    each guarantee one more element, OP_DROP one fewer, and
+    OP_NOP / OP_TOALTSTACK / OP_FROMALTSTACK leave the
+    combined main-plus-alt count unchanged, while any other
+    depth-zero opcode and every conditional reset the
+    guarantee to zero (unmodelled pops, unexecuted branches).
+    A guaranteed depth past 1,000 elements fails execution
+    whatever output is spent; exactly 1,000 still passes.
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
                 f"{_MAX_SCRIPT_SIZE}-byte script size limit")
     ops = 0
     conditional_depth = 0
+    guaranteed_stack = 0
     pos = 0
     while pos < len(script):
         opcode = script[pos]
         pos += 1
+        depth_before = conditional_depth
+        stack_delta = 0
+        stack_reset = False
         if 0x01 <= opcode <= 0x4B:  # direct push of `opcode` bytes
             element = opcode
             if pos + element > len(script):
                 return "carries a truncated data push"
             pos += element
+            if depth_before == 0:
+                stack_delta = 1
         elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
             width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
             if pos + width > len(script):
@@ -2647,6 +2696,8 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
             if pos + element > len(script):
                 return "carries a truncated data push"
             pos += element
+            if depth_before == 0:
+                stack_delta = 1
         else:
             element = None
             if opcode > _OP_16:
@@ -2685,10 +2736,43 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                             "execution")
                 if opcode == _OP_ENDIF:
                     conditional_depth -= 1
+            if depth_before == 0:
+                # Round 49: guaranteed combined stack depth.
+                # OP_0 / OP_1NEGATE / OP_1..OP_16 push and
+                # OP_DUP duplicates, each one more element
+                # whenever execution succeeds; OP_DROP one
+                # fewer; OP_NOP and the alt-stack moves leave
+                # the combined count unchanged. Every other
+                # depth-zero opcode -- OP_IF / OP_NOTIF
+                # included -- resets the guarantee: it may
+                # pop any number of elements, and no depth
+                # is carried across a conditional.
+                if (opcode == 0x00 or opcode == 0x4F
+                        or 0x51 <= opcode <= _OP_16
+                        or opcode == _OP_DUP):
+                    stack_delta = 1
+                elif opcode == _OP_DROP:
+                    stack_delta = -1
+                elif opcode in (_OP_NOP, _OP_TOALTSTACK,
+                                _OP_FROMALTSTACK):
+                    stack_delta = 0
+                else:
+                    stack_reset = True
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
                     "element size limit")
+        if stack_reset:
+            guaranteed_stack = 0
+        else:
+            guaranteed_stack = max(
+                0, guaranteed_stack + stack_delta)
+            if guaranteed_stack > _MAX_STACK_SIZE:
+                return (f"necessarily leaves at least "
+                        f"{guaranteed_stack} elements on the "
+                        "combined main and alt stacks, past "
+                        f"the {_MAX_STACK_SIZE}-element stack "
+                        "size limit")
     if conditional_depth:
         return (f"ends with {conditional_depth} conditional"
                 f"{'s' if conditional_depth > 1 else ''} still "
@@ -3117,6 +3201,19 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     fix, is in no block. Inside a conditional the same opcode
     may be unexecuted and still verifies, as do its bytes in
     a push payload or an output script.
+
+    Round 49 adds the guaranteed combined stack depth: from
+    the empty initial stack, depth-zero pushes and OP_DUP
+    guarantee one more element each, OP_DROP one fewer, and
+    OP_NOP / OP_TOALTSTACK / OP_FROMALTSTACK leave the
+    combined main-plus-alt count unchanged, while any other
+    depth-zero opcode and every conditional reset the
+    guarantee. A guaranteed depth past 1,000 elements --
+    1,001 pushes, or 1,000 pushes, an alt-stack move and one
+    more push, each reproduced as verifying before the fix --
+    fails execution whatever output is spent; exactly 1,000,
+    pushes inside a conditional and pushes in an output
+    script still verify.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3212,7 +3309,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # the stack holds; repeated OP_ELSE only toggles a level.
     # Round 48 joins them too: the reserved forms and
     # OP_RETURN fail only when executed, but at conditional
-    # depth zero execution necessarily reaches them.
+    # depth zero execution necessarily reaches them. Round 49
+    # joins them too: a guaranteed combined main-plus-alt
+    # stack depth past 1,000 elements fails execution, priced
+    # from depth-zero pushes / OP_DUP / OP_DROP / alt-stack
+    # moves alone, with every conditional and unmodelled
+    # opcode resetting the guarantee.
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(txin["script_sig"])
         if violation is not None:
@@ -3323,7 +3425,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-48: nor a block containing an
+        # Rounds 39-49: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3332,8 +3434,9 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
         # before mainnet activation; legacy sigop cost past
         # the whole-block cap; scriptSig past the execution
         # limits, carrying an opcode that fails by presence,
-        # an unbalanced conditional, or a reserved form /
-        # OP_RETURN outside any conditional).
+        # an unbalanced conditional, a reserved form /
+        # OP_RETURN outside any conditional, or a guaranteed
+        # combined stack depth past 1,000 elements).
         # The constructor's own
         # chain_name is the era-rule source here.
         valid, why = _anchor_tx_intrinsically_valid(
@@ -3476,7 +3579,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-48: inclusion is not intrinsic
+        # Rounds 39-49: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3486,8 +3589,10 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
         # and a legacy sigop cost past the whole-block cap
         # and a scriptSig past the execution limits, carrying
         # an opcode that fails by presence, carrying an
-        # unbalanced conditional, or carrying a reserved form
-        # / OP_RETURN outside any conditional
+        # unbalanced conditional, carrying a reserved form
+        # / OP_RETURN outside any conditional, or necessarily
+        # leaving more than 1,000 elements on the combined
+        # main and alt stacks
         # are decidable from the bytes, the claimed height/index
         # and the verifier-pinned chain, and each verified as
         # included before its fix.
@@ -3617,6 +3722,13 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     scriptSig, where execution necessarily reaches them;
     inside a conditional they may be unexecuted and still
     verify.
+
+    Round 49: intrinsic validity also refuses a scriptSig
+    whose guaranteed combined main-plus-alt stack depth --
+    priced from depth-zero pushes, OP_DUP, OP_DROP and
+    alt-stack moves, reset by conditionals and unmodelled
+    opcodes -- passes 1,000 elements; exactly 1,000 and
+    pushes inside a conditional still verify.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
