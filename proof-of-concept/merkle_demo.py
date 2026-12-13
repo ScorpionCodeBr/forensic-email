@@ -2900,6 +2900,7 @@ def verify_issued_bundle(body, headers, attachments, salt,
                          expected_recipient: str | None = None,
                          expected_receipt_status: str = "delivered",
                          expected_signer_role: str | None = None,
+                         receipt_proof=None, receipt_anchor=None,
                          k_a: int = K_A_REFERENCE,
                          published_g_max: int = G_MAX_REFERENCE,
                          pow_max_target: int | None = None,
@@ -2948,6 +2949,27 @@ def verify_issued_bundle(body, headers, attachments, salt,
     later receipt can be bound to exactly this authored form.
     Identity binding of the pinned keys to people remains
     deployment, as everywhere in this PoC.
+
+    Round 30: a receipt's `claimed_received_at` is the signer's
+    clock assertion — signing it does not make it true (round 26
+    said so; the bundle verdict then ignored it, and even reported
+    "issuance and delivery verified inside [F, A]" for a receipt
+    claiming receipt in 2010, or a decade in the future, signed at
+    any later date with no anchor at all). A presented receipt
+    that claims a receipt time must therefore anchor it:
+    `receipt_proof` + `receipt_anchor` place `receipt_hash` (the
+    signed payload and signature bytes) in a batch whose anchor
+    transaction is included in a block after h_F on the same
+    chain, with the header chain checked through the receipt
+    anchor's confirmation-delayed bound, and the claimed time
+    must lie between the claimed send time and that bound
+    (median-time-past at h_R + K_A, the same delayed reading as
+    A). An unanchored receipt with no claimed time still verifies
+    as what it is — a signed status statement, reported with
+    receipt_anchor_checked=False — and the verdict no longer
+    reads as delivery inside [F, A]: delivery can honestly happen
+    after A, and only the anchor bounds when the signed receipt
+    existed.
     """
     if not isinstance(author_public_key, bytes) \
             or len(author_public_key) != 32:
@@ -2976,6 +2998,9 @@ def verify_issued_bundle(body, headers, attachments, salt,
               "window_width_cap_checked": False,
               "author_signature_checked": False,
               "receipt_checked": False,
+              "receipt_anchor_checked": False,
+              "receipt_claimed_time_checked": False,
+              "receipt_anchor_height": None,
               "message_hash": None, "author_leaf": None}
     malformed = None
     if not isinstance(body, str):
@@ -3019,6 +3044,9 @@ def verify_issued_bundle(body, headers, attachments, salt,
         checkpoint=checkpoint, expected_chain=expected_chain)
     issued.update({key: result[key] for key in
                    ("author_signature_checked", "receipt_checked",
+                    "receipt_anchor_checked",
+                    "receipt_claimed_time_checked",
+                    "receipt_anchor_height",
                     "message_hash", "author_leaf")})
     if not issued["ok"] or receipt is None:
         return issued
@@ -3042,8 +3070,122 @@ def verify_issued_bundle(body, headers, attachments, salt,
                             "status and signer role under the "
                             "verifier-pinned recipient key")
         return issued
+    # Round 30: the signed claimed_received_at is a clock
+    # assertion, not a fact. A receipt claiming a receipt time
+    # must anchor the signed receipt; without that, a receipt
+    # signed years later claiming receipt inside [F, A] (or in
+    # 2010, or in the future) verified as delivery in the window.
+    claimed_at = receipt["claimed_received_at"]
+    if (receipt_proof is None) != (receipt_anchor is None):
+        issued["ok"] = False
+        issued["reason"] = ("a receipt anchor was presented in part: "
+                            "receipt_proof and receipt_anchor are "
+                            "required together, or neither")
+        return issued
+    if claimed_at is not None and receipt_anchor is None:
+        issued["ok"] = False
+        issued["reason"] = ("delivery receipt claims a receipt time "
+                            "but presents no anchor for the signed "
+                            "receipt; a claimed time nothing bounds "
+                            "is the signer's assertion, whenever it "
+                            "was actually signed")
+        return issued
+    if receipt_anchor is not None:
+        if not isinstance(receipt_anchor, dict) \
+                or receipt_anchor.get("chain") != anchor.get("chain") \
+                or (expected_chain is not None
+                    and receipt_anchor.get("chain") != expected_chain):
+            issued["ok"] = False
+            issued["reason"] = ("receipt anchor is not on the chain "
+                                "the issuance was anchored on")
+            return issued
+        if not verify_anchored_message(receipt_hash(receipt),
+                                       receipt_proof, receipt_anchor):
+            issued["ok"] = False
+            issued["reason"] = ("signed delivery receipt is not in "
+                                "the batch its anchor commits to")
+            return issued
+        h_r = receipt_anchor.get("block_height")
+        if not _is_int(h_r) or h_r <= freshness["height"]:
+            issued["ok"] = False
+            issued["reason"] = ("receipt anchor block does not follow "
+                                "the freshness block: the receipt "
+                                "commits to a leaf that commits to "
+                                "B_F, so it cannot have been anchored "
+                                "at or before h_F")
+            return issued
+        # The receipt anchor reads headers past the issuance range
+        # (through h_R + K_A for the delayed bound): those headers
+        # are evidence now, so check them as one chain with the
+        # relied-on range (round 20), and for proof-of-work when
+        # the verifier configured a ceiling (round 22). Headers
+        # past the issuance range were previously unchecked tail.
+        chain_ok, chain_why = verify_header_chain(
+            chain, from_height=freshness["height"] - 10,
+            through_height=h_r + k_a)
+        if not chain_ok:
+            issued["ok"] = False
+            issued["reason"] = ("supplied headers are not one valid "
+                                "chain through the receipt anchor: "
+                                f"{chain_why}")
+            return issued
+        if pow_max_target is not None:
+            pow_ok, pow_why = verify_header_pow(
+                chain, pow_max_target,
+                from_height=freshness["height"] - 10,
+                through_height=h_r + k_a)
+            if not pow_ok:
+                issued["ok"] = False
+                issued["reason"] = ("proof-of-work check failed "
+                                    f"through the receipt anchor: "
+                                    f"{pow_why}")
+                return issued
+        included, why, _real = _verify_anchor_inclusion_detail(
+            receipt_anchor, chain,
+            require_real_tx=require_real_anchor_tx)
+        if not included:
+            issued["ok"] = False
+            issued["reason"] = f"receipt anchor: {why}"
+            return issued
+        issued["receipt_anchor_checked"] = True
+        issued["receipt_anchor_height"] = h_r
+        if claimed_at is not None:
+            try:
+                bound = anchor_time(chain, h_r, k_a)
+            except ValueError:
+                issued["ok"] = False
+                issued["reason"] = ("chain headers do not reach the "
+                                    "receipt anchor + K_A; the "
+                                    "claimed receipt time cannot be "
+                                    "bounded yet")
+                return issued
+            if claimed_at < claimed_send_time:
+                issued["ok"] = False
+                issued["reason"] = ("claimed receipt time precedes "
+                                    "the claimed send time")
+                return issued
+            if claimed_at > bound:
+                issued["ok"] = False
+                issued["reason"] = ("claimed receipt time is after "
+                                    "the confirmation-delayed receipt "
+                                    "anchor bound: the signed receipt "
+                                    "already existed by then")
+                return issued
+            issued["receipt_claimed_time_checked"] = True
     issued["receipt_checked"] = True
-    issued["reason"] = "issuance and delivery verified inside [F, A]"
+    if issued["receipt_claimed_time_checked"]:
+        issued["reason"] = ("issuance verified inside [F, A]; "
+                            "delivery receipt anchored, claimed "
+                            "receipt time bounded by its anchor")
+    elif issued["receipt_anchor_checked"]:
+        issued["reason"] = ("issuance verified inside [F, A]; "
+                            "delivery receipt anchored (no claimed "
+                            "receipt time)")
+    else:
+        issued["reason"] = ("issuance verified inside [F, A]; "
+                            "delivery receipt verified as a signed "
+                            "statement (unanchored, no claimed "
+                            "receipt time)")
     return issued
 
 
@@ -3234,6 +3376,39 @@ def main() -> None:
         author_pub, sig8, proof8, anchor8, freshness, claimed_send,
         chain)
     print(f"  fabricated content, honest proof: {'✓ VERIFIED (BUG)' if res_fabricated['ok'] else '✗ correctly rejected: ' + res_fabricated['reason']}")
+
+    # Round 30: a receipt's claimed_received_at is the signer's
+    # clock assertion. Signed at any later date claiming receipt
+    # in 2010, unanchored, it used to verify as delivery inside
+    # [F, A]; now a claimed receipt time must be anchored, and
+    # the honest anchored form verifies with the bound stated.
+    receipt_args = dict(recipient_public_key=recipient_pub,
+                        expected_recipient=messages[0][1]["to"],
+                        expected_signer_role="server")
+    backdated_receipt = delivery_receipt_ed25519(
+        recipient_seed, h8, messages[0][1]["to"], leaf8,
+        signer_role="server",
+        claimed_received_at=int(datetime(2010, 6, 1,
+                                         tzinfo=timezone.utc).timestamp()))
+    res_backdated = verify_issued_bundle(
+        "Approve the budget.", messages[0][1], [], salt8, author_pub,
+        sig8, proof8, anchor8, freshness, claimed_send, chain,
+        receipt=backdated_receipt, **receipt_args)
+    print(f"  backdated unanchored receipt: {'✓ VERIFIED (BUG)' if res_backdated['ok'] else '✗ correctly rejected: ' + res_backdated['reason']}")
+    honest_receipt = delivery_receipt_ed25519(
+        recipient_seed, h8, messages[0][1]["to"], leaf8,
+        signer_role="server", claimed_received_at=claimed_send + 600)
+    receipt_leaves = [receipt_hash(honest_receipt)] + [
+        secrets.token_bytes(32) for _ in range(3)]
+    receipt_anchor = embed_anchor(chain, h_f + 12,
+                                  merkle_root(receipt_leaves))
+    res_receipt = verify_issued_bundle(
+        "Approve the budget.", messages[0][1], [], salt8, author_pub,
+        sig8, proof8, anchor8, freshness, claimed_send, chain,
+        receipt=honest_receipt,
+        receipt_proof=merkle_proof(receipt_leaves, 0),
+        receipt_anchor=receipt_anchor, **receipt_args)
+    print(f"  anchored receipt, bounded claim: {'✓ VERIFIED — ' + res_receipt['reason'] if res_receipt['ok'] and res_receipt['receipt_claimed_time_checked'] else '✗ FAILED: ' + res_receipt['reason']}")
 
     # Attack 1 — the 2010 claim: a fabrication "from 2010", hashed and
     # anchored in 2026. The basic form calls it consistent (S <= A);

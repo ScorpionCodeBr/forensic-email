@@ -2698,7 +2698,8 @@ def _bundle_setup():
     return {
         "chain": chain, "freshness": freshness, "body": body,
         "headers": headers, "salt": salt, "author_seed": author_seed,
-        "author_pub": author_pub, "recipient_pub": recipient_pub,
+        "author_pub": author_pub, "recipient_seed": recipient_seed,
+        "recipient_pub": recipient_pub, "h_f": h_f,
         "digest": digest, "sig": sig, "leaf": leaf,
         "proof": merkle_proof(leaves, 0), "anchor": anchor,
         "receipt": receipt, "claimed": freshness["time"] + 3600,
@@ -2791,6 +2792,12 @@ def test_issued_bundle_receipt_must_be_pinned_whole():
                   expected_signer_role="server")
     res = _verify_bundle(setup, **pinned)
     assert res["ok"] and res["receipt_checked"]
+    # Round 30: this receipt claims no receipt time and is
+    # unanchored, so it verifies as a signed statement only --
+    # the verdict must not read as delivery inside [F, A].
+    assert not res["receipt_anchor_checked"]
+    assert not res["receipt_claimed_time_checked"]
+    assert "signed statement" in res["reason"]
     # Dropping any pin fails closed, even though issuance alone
     # verified and the receipt itself is genuine.
     for dropped in ("recipient_public_key", "expected_recipient",
@@ -2805,3 +2812,81 @@ def test_issued_bundle_receipt_must_be_pinned_whole():
                       {"expected_receipt_status": "non-delivered"}]:
         res = _verify_bundle(setup, **dict(pinned, **overrides))
         assert not res["ok"] and not res["receipt_checked"]
+
+
+def test_issued_bundle_receipt_time_must_be_anchored():
+    # Round 30: claimed_received_at is the signer's clock
+    # assertion. Reproduced before the fix: a receipt signed at
+    # any later date claiming receipt inside [F, A] -- or in
+    # 2010, or a decade in the future -- verified as "issuance
+    # and delivery verified inside [F, A]" with no anchor at all.
+    from merkle_demo import (delivery_receipt_ed25519, embed_anchor,
+                             merkle_proof, merkle_root, receipt_hash)
+    setup = _bundle_setup()
+    chain, h_f = setup["chain"], setup["h_f"]
+    pinned = dict(recipient_public_key=setup["recipient_pub"],
+                  expected_recipient="b@example.com",
+                  expected_signer_role="server")
+
+    def receipt_at(claimed_at):
+        return delivery_receipt_ed25519(
+            setup["recipient_seed"], setup["digest"], "b@example.com",
+            setup["leaf"], signer_role="server",
+            claimed_received_at=claimed_at)
+
+    def anchored(receipt, height):
+        leaves = [receipt_hash(receipt)] + [secrets.token_bytes(32)
+                                            for _ in range(3)]
+        anchor = embed_anchor(chain, height, merkle_root(leaves))
+        return merkle_proof(leaves, 0), anchor
+
+    # A claimed receipt time with no anchor rejects, however
+    # plausible (inside the window) or absurd (2010, future) it is.
+    for claimed_at in (setup["claimed"] + 600, 1262304000,
+                       setup["claimed"] + 10 * 365 * 86400):
+        res = _verify_bundle(setup, receipt=receipt_at(claimed_at),
+                             **pinned)
+        assert not res["ok"] and not res["receipt_checked"]
+        assert "no anchor" in res["reason"]
+    # Anchoring does not launder an impossible claimed time:
+    # before the claimed send, or after the signed receipt
+    # already existed by its confirmation-delayed anchor bound.
+    for i, claimed_at in enumerate(
+            (1262304000, setup["claimed"] + 10 * 365 * 86400)):
+        receipt = receipt_at(claimed_at)
+        proof, anchor = anchored(receipt, h_f + 9 + i)
+        res = _verify_bundle(setup, receipt=receipt,
+                             receipt_proof=proof,
+                             receipt_anchor=anchor, **pinned)
+        assert not res["ok"] and not res["receipt_checked"], res
+    # The honest form: claimed after send, anchored after h_F,
+    # headers through h_R + K_A -- verifies, and says what was
+    # checked instead of claiming delivery inside [F, A].
+    receipt = receipt_at(setup["claimed"] + 600)
+    proof, anchor = anchored(receipt, h_f + 11)
+    res = _verify_bundle(setup, receipt=receipt, receipt_proof=proof,
+                         receipt_anchor=anchor, **pinned)
+    assert res["ok"] and res["receipt_checked"], res
+    assert res["receipt_anchor_checked"]
+    assert res["receipt_claimed_time_checked"]
+    assert res["receipt_anchor_height"] == h_f + 11
+    # Half an anchor, the message's own proof, and a relabelled
+    # receipt-anchor chain all reject.
+    for overrides in ({"receipt_proof": proof},
+                      {"receipt_anchor": anchor},
+                      {"receipt_proof": setup["proof"],
+                       "receipt_anchor": anchor},
+                      {"receipt_proof": proof,
+                       "receipt_anchor": dict(anchor,
+                                              chain="other-chain")}):
+        res = _verify_bundle(setup, receipt=receipt,
+                             **dict(pinned, **overrides))
+        assert not res["ok"] and not res["receipt_checked"], overrides
+    # Headers past the issuance range are evidence once a receipt
+    # anchor reads them: a broken link in that tail rejects,
+    # where before round 30 nothing read it at all.
+    tail = next(h for h in chain if h["height"] == h_f + 13)
+    tail["prev_hash"] = bytes(32)
+    res = _verify_bundle(setup, receipt=receipt, receipt_proof=proof,
+                         receipt_anchor=anchor, **pinned)
+    assert not res["ok"] and "receipt anchor" in res["reason"]
