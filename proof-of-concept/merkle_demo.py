@@ -39,8 +39,14 @@ What it demonstrates (the mechanism, not a deployment):
      F is the median-time-past at h_F. A backdated claim (e.g. "from
      2010", anchored in 2026) fails issuance verification even though
      it passes the basic S <= A test. The chain here is simulated
-     (a list of headers with chained hashes); a production verifier
-     reads real headers from its own node or an SPV header chain.
+     (a list of headers with chained hashes, each committing to a
+     transaction Merkle root like a real 80-byte header); a
+     production verifier reads real headers from its own node or an
+     SPV header chain. Round 19: the anchor itself must carry a
+     transaction inclusion proof (anchor tx + Merkle branch to the
+     header's Merkle root) — before that, the anchor record's root
+     and height were trusted bundle assertions, and inventing both
+     backdated a fabrication without limit, no miner needed.
 
 Run:
     python3 merkle_demo.py
@@ -245,6 +251,13 @@ def anchor_root(root: bytes, block_time: int, block_height: int = 0,
     a chain operated by the mail provider itself does not count, even
     with a valid Merkle proof — it would be the server witnessing
     itself under another name (see ARCHITECTURE.md §5.4).
+
+    This bare record carries NO transaction inclusion proof: nothing
+    in it shows the root actually sits in the claimed block. It is
+    enough for the basic-form arithmetic and for window-math
+    measurements, but verify_issued_message rejects it as an
+    issuance anchor (round 19) — use embed_anchor, which returns
+    the record with the inclusion proof attached.
     """
     return {
         "root": root.hex(),
@@ -413,9 +426,8 @@ def restamp_block(chain: list[dict], height: int, new_time: int) -> None:
     for j in range(idx, len(chain)):
         h = chain[j]
         h["prev_hash"] = prev
-        h["hash"] = hashlib.sha256(
-            prev + h["height"].to_bytes(8, "big") + h["time"].to_bytes(8, "big")
-        ).digest()
+        h["hash"] = _header_hash(prev, h["height"], h["time"],
+                                 h.get("merkle_root", bytes(32)))
         prev = h["hash"]
 
 
@@ -447,22 +459,45 @@ def anchor_time(chain: list[dict], height: int,
     return median_time_past(chain, height + confirmations)
 
 
+def _header_hash(prev_hash: bytes, height: int, time: int,
+                 merkle_root: bytes) -> bytes:
+    """Simulated header hash, committing to the tx Merkle root.
+
+    hash = SHA-256(prev_hash || height || time || merkle_root).
+    A real 80-byte Bitcoin header commits to the block's transaction
+    Merkle root the same way (bytes 36..68), which is what makes an
+    SPV inclusion branch a proof about *that* block and not about a
+    block the bundle merely names (round 19).
+    """
+    return hashlib.sha256(
+        prev_hash + height.to_bytes(8, "big") + time.to_bytes(8, "big")
+        + merkle_root).digest()
+
+
 def simulated_chain(start_height: int, start_time: int, count: int,
                     block_interval: int = 600, seed: bytes = b"crono") -> list[dict]:
     """A deterministic simulated chain of block headers.
 
-    Each header is {height, hash, time, prev_hash}; the hash chains:
-    hash = SHA-256(prev_hash || height || time). Block times are
-    regular (start_time + i * block_interval) — real chains vary,
-    and real timestamps are miner-chosen within the consensus rules.
+    Each header is {height, hash, time, prev_hash, merkle_root}; the
+    hash chains and commits to the Merkle root (see _header_hash).
+    The default Merkle root is a deterministic placeholder standing
+    for "some other transactions"; embed_anchor replaces it at the
+    anchor height with the root of a tx tree containing the anchor
+    transaction, re-chaining the hashes from there — the simulation
+    of the block that actually got mined. Block times are regular
+    (start_time + i * block_interval) — real chains vary, and real
+    timestamps are miner-chosen within the consensus rules.
     """
     headers = []
     prev = hashlib.sha256(b"genesis" + seed).digest()
     for i in range(count):
         height = start_height + i
         t = start_time + i * block_interval
-        h = hashlib.sha256(prev + height.to_bytes(8, "big") + t.to_bytes(8, "big")).digest()
-        headers.append({"height": height, "hash": h, "time": t, "prev_hash": prev})
+        mr = hashlib.sha256(b"sim-block-txs" + seed
+                            + height.to_bytes(8, "big")).digest()
+        h = _header_hash(prev, height, t, mr)
+        headers.append({"height": height, "hash": h, "time": t,
+                        "prev_hash": prev, "merkle_root": mr})
         prev = h
     return headers
 
@@ -1115,6 +1150,191 @@ def honest_window_width_simulation(
     }
 
 
+# ---------------------------------------------------------------------------
+# 7b. Anchor transaction inclusion (research round 19, 2026-12-12)
+# ---------------------------------------------------------------------------
+# Round 18 removed every bundle-trusted field the verifier could check
+# except one: the anchor record itself. verify_issued_message checked
+# leaf -> root against the root *stated in the bundle* and read h_A
+# from the bundle, with nothing showing that root sits in that block.
+# Reproduced before fixing: fabricate content today committing to an
+# old B_F, invent a root and an anchor height h_F + 6 that was never
+# anchored anywhere, and the bundle verified as issued in the old
+# window — unbounded backdating, no miner cooperation, cheaper than
+# every skew in rounds 10-15. The spec already said "check R is in
+# the stated block" (§3 step 5); the PoC never did.
+#
+# The production check is SPV (Bitcoin whitepaper §8): the anchor
+# transaction carries R in an OP_RETURN output; its txid plus a
+# Merkle branch must lead to the transaction Merkle root committed
+# in the header at h_A. Then h_A is read from the chain, not the
+# bundle — the round-18 rule ("the bundle carries claims, never
+# values") one layer down. The simulated anchor transaction below is
+# a stand-in byte string committing to R; a production verifier
+# parses the real transaction and checks its OP_RETURN output.
+# Bitcoin's tx Merkle tree pairs with double-SHA-256 and duplicates
+# an odd last node; that duplication is modelled as-is.
+
+def _dsha256(data: bytes) -> bytes:
+    return hashlib.sha256(hashlib.sha256(data).digest()).digest()
+
+
+def anchor_transaction(root: bytes) -> bytes:
+    """Stand-in anchor transaction committing to the batch root R.
+
+    Production: a real Bitcoin transaction whose OP_RETURN output
+    carries R. Here: a tagged byte string, so the txid commits to R
+    and to nothing else the bundle could swap afterwards.
+    """
+    if len(root) != 32:
+        raise ValueError("anchor root must be 32 bytes")
+    return b"FE1-ANCHOR\x00" + root
+
+
+def tx_id(tx: bytes) -> bytes:
+    """Transaction id: double-SHA-256 of the (non-witness) tx bytes."""
+    return _dsha256(tx)
+
+
+def tx_merkle_root(txids: list[bytes]) -> bytes:
+    """Bitcoin block tx Merkle root: dSHA-256 pairs, odd duplicated."""
+    if not txids:
+        raise ValueError("empty txid set")
+    level = list(txids)
+    while len(level) > 1:
+        if len(level) % 2:
+            level.append(level[-1])
+        level = [_dsha256(level[i] + level[i + 1])
+                 for i in range(0, len(level), 2)]
+    return level[0]
+
+
+def tx_merkle_branch(txids: list[bytes], index: int) -> list[dict]:
+    """Inclusion branch for txids[index]: [{sibling, is_left}, ...]."""
+    if not (0 <= index < len(txids)):
+        raise IndexError("tx index out of range")
+    level = list(txids)
+    idx = index
+    branch = []
+    while len(level) > 1:
+        if len(level) % 2:
+            level.append(level[-1])
+        sibling_idx = idx ^ 1
+        branch.append({"sibling": level[sibling_idx],
+                       "is_left": sibling_idx < idx})
+        level = [_dsha256(level[i] + level[i + 1])
+                 for i in range(0, len(level), 2)]
+        idx //= 2
+    return branch
+
+
+def verify_tx_branch(txid: bytes, branch: list[dict],
+                     header_merkle_root: bytes) -> bool:
+    h = txid
+    for step in branch:
+        sibling = step["sibling"]
+        h = _dsha256(sibling + h) if step["is_left"] else _dsha256(h + sibling)
+    return hmac.compare_digest(h, header_merkle_root)
+
+
+def embed_anchor(chain: list[dict], height: int, root: bytes,
+                 other_txids: list[bytes] | None = None, index: int = 1,
+                 chain_name: str = "bitcoin", external: bool = True) -> dict:
+    """Mine the anchor transaction into the simulated block `height`.
+
+    Sets that header's Merkle root to the root of a tx tree holding
+    the anchor transaction (at `index`, after a simulated coinbase
+    and any `other_txids`), then re-chains header hashes from
+    `height` on — the simulation of the block that actually got
+    mined. Returns the anchor record with the inclusion proof
+    attached: {root, block_time, block_height, confirmations, chain,
+    external, inclusion: {tx, txid, index, branch}} (hex-encoded).
+
+    Embedding at or before h_F changes B_F itself (the header hash
+    commits to the Merkle root), so an honest issuance can never
+    anchor in the freshness block: the earliest anchor is h_F + 1.
+    The gap lower bound in §8.3 is therefore 1, not 0 (round 19).
+    """
+    header = header_at(chain, height)
+    if header is None:
+        raise ValueError(f"height {height} not in chain")
+    tx = anchor_transaction(root)
+    coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
+    others = [coinbase] + list(other_txids or [])
+    if not (0 <= index <= len(others)):
+        raise ValueError("anchor tx index out of range")
+    txids = others[:index] + [tx_id(tx)] + others[index:]
+    header["merkle_root"] = tx_merkle_root(txids)
+    idx = next(i for i, h in enumerate(chain) if h["height"] == height)
+    prev = (chain[idx - 1]["hash"] if idx
+            else hashlib.sha256(b"genesis" + b"crono").digest())
+    for j in range(idx, len(chain)):
+        h = chain[j]
+        h["prev_hash"] = prev
+        h["hash"] = _header_hash(prev, h["height"], h["time"],
+                                 h.get("merkle_root", bytes(32)))
+        prev = h["hash"]
+    anchor = anchor_root(root, block_time=header["time"],
+                         block_height=height, chain=chain_name,
+                         external=external)
+    anchor["inclusion"] = {
+        "tx": tx.hex(),
+        "txid": tx_id(tx).hex(),
+        "index": index,
+        "branch": [{"sibling": step["sibling"].hex(),
+                    "is_left": step["is_left"]}
+                   for step in tx_merkle_branch(txids, index)],
+    }
+    return anchor
+
+
+def verify_anchor_inclusion(anchor: dict, chain: list[dict]) -> tuple[bool, str]:
+    """Check the anchor root really sits in the claimed block.
+
+    Every value is recomputed or read from the headers: the anchor
+    transaction must commit to the anchor's root, its txid must
+    match, the Merkle branch must lead to the Merkle root committed
+    in the header at h_A, and the stated block time must equal that
+    header's time. Returns (ok, reason).
+    """
+    h_a = anchor.get("block_height", 0)
+    header = header_at(chain, h_a)
+    if header is None:
+        return False, f"anchor block {h_a} is not in the supplied headers"
+    if anchor.get("block_time") != header["time"]:
+        return False, ("anchor block time in the bundle does not match "
+                       "the header at h_A on the supplied chain")
+    inclusion = anchor.get("inclusion")
+    if not inclusion:
+        return False, ("anchor record carries no transaction inclusion "
+                       "proof; the root and height are unchecked bundle "
+                       "assertions")
+    try:
+        tx = bytes.fromhex(inclusion["tx"])
+        root = bytes.fromhex(anchor["root"])
+        branch = [{"sibling": bytes.fromhex(step["sibling"]),
+                   "is_left": bool(step["is_left"])}
+                  for step in inclusion["branch"]]
+        claimed_txid = bytes.fromhex(inclusion["txid"])
+    except (KeyError, TypeError, ValueError):
+        return False, "anchor inclusion proof is malformed"
+    if tx != anchor_transaction(root):
+        return False, ("anchor transaction does not commit to the "
+                       "anchored root")
+    if not hmac.compare_digest(tx_id(tx), claimed_txid):
+        return False, "anchor txid does not match the anchor transaction"
+    header_root = header.get("merkle_root")
+    if header_root is None:
+        return False, ("supplied header at h_A carries no transaction "
+                       "Merkle root to check the branch against")
+    if not verify_tx_branch(claimed_txid, branch, header_root):
+        return False, ("anchor transaction is not in the claimed block: "
+                       "Merkle branch does not lead to the header's "
+                       "Merkle root at h_A")
+    return True, "anchor transaction included in block h_A"
+
+
+
 def freshness_record(chain: list[dict], height: int,
                      g_max: int = G_MAX_REFERENCE,
                      chain_name: str = "bitcoin") -> dict:
@@ -1151,9 +1371,12 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
     """Verify the CronoHash issuance window for a claimed send time S.
 
     Returns {"ok", "window", "gap_blocks", "reason",
-    "freshness_checked_against_chain", "anchor_time_delayed",
-    "window_width", "window_width_cap",
-    "window_width_cap_checked"}. Checks, in order:
+    "freshness_checked_against_chain", "anchor_checked_against_chain",
+    "anchor_time_delayed", "window_width", "window_width_cap",
+    "window_width_cap_checked"}. This is the window arithmetic given
+    h_A; whether the root really sits in block h_A is the inclusion
+    check in verify_issued_message (round 19), which is the full
+    bundle verifier. Checks, in order:
       1. Headers are supplied and B_F is a real block hash at height
          h_F on the chain, and the bundle's freshness time equals
          the median-time-past at h_F recomputed from those headers
@@ -1197,6 +1420,7 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
         raise ValueError("published G_max must be >= 0")
     result = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
               "freshness_checked_against_chain": False,
+              "anchor_checked_against_chain": False,
               "anchor_time_delayed": False,
               "window_width": None, "window_width_cap": None,
               "window_width_cap_checked": False}
@@ -1246,6 +1470,19 @@ def verify_issuance_window(claimed_send_time: int, freshness: dict,
                             "bundle's value and the chain's published "
                             f"G_max of {published_g_max})")
         return result
+    if chain is not None:
+        # The stated anchor block time is a bundle assertion too
+        # (round 19): it must equal the header's time at h_A.
+        anchor_header = header_at(chain, h_a)
+        if anchor_header is None:
+            result["reason"] = (f"anchor block {h_a} is not in the "
+                                "supplied headers")
+            return result
+        if anchor.get("block_time") != anchor_header["time"]:
+            result["reason"] = ("anchor block time in the bundle does "
+                                "not match the header at h_A on the "
+                                "supplied chain")
+            return result
 
     f_time = freshness["time"]
     if chain is not None:
@@ -1298,21 +1535,45 @@ def verify_issued_message(leaf: bytes, proof: list[dict], anchor: dict,
                           freshness: dict, claimed_send_time: int,
                           chain: list[dict] | None = None,
                           k_a: int = K_A_REFERENCE,
-                          published_g_max: int = G_MAX_REFERENCE) -> dict:
+                          published_g_max: int = G_MAX_REFERENCE,
+                          require_anchor_inclusion: bool = True) -> dict:
     """Full issuance verification: anchored message + issuance window.
 
     The Merkle proof must place the signature-bound leaf in the
-    anchored batch, and the claimed send time must lie inside the
-    issuance window [F, A]. Either half failing rejects the bundle
-    as an issuance (the basic timestamp may still hold).
+    anchored batch, the anchor transaction must provably sit in
+    block h_A on the supplied headers (round 19: tx committing to
+    the root + Merkle branch to the header's Merkle root — without
+    it, an invented root and height backdated a fabrication without
+    limit), and the claimed send time must lie inside the issuance
+    window [F, A]. Any part failing rejects the bundle as an
+    issuance (the basic timestamp may still hold).
+
+    `require_anchor_inclusion=False` exists only for measurements
+    whose anchor is fictional by construction (the frozen real-header
+    windows: the timestamps are real, but no anchor transaction was
+    ever mined into those blocks, and embedding one would change
+    their hashes). It must never be used on a real bundle: with it,
+    h_A and the root are bundle assertions again.
     """
+    base = {"ok": False, "window": None, "gap_blocks": None, "reason": "",
+            "freshness_checked_against_chain": False,
+            "anchor_checked_against_chain": False,
+            "anchor_time_delayed": False,
+            "window_width": None, "window_width_cap": None,
+            "window_width_cap_checked": False}
     if not verify_anchored_message(leaf, proof, anchor):
-        return {"ok": False, "window": None, "gap_blocks": None,
-                "reason": "message is not in the anchored batch",
-                "freshness_checked_against_chain": False,
-                "anchor_time_delayed": False,
-                "window_width": None, "window_width_cap": None,
-                "window_width_cap_checked": False}
+        base["reason"] = "message is not in the anchored batch"
+        return base
+    if require_anchor_inclusion and chain is not None:
+        included, why = verify_anchor_inclusion(anchor, chain)
+        if not included:
+            base["reason"] = why
+            return base
+        result = verify_issuance_window(
+            claimed_send_time, freshness, anchor, chain, k_a=k_a,
+            published_g_max=published_g_max)
+        result["anchor_checked_against_chain"] = True
+        return result
     return verify_issuance_window(claimed_send_time, freshness, anchor,
                                   chain, k_a=k_a,
                                   published_g_max=published_g_max)
@@ -1434,8 +1695,10 @@ def main() -> None:
     root8 = merkle_root(leaves8)
     proof8 = merkle_proof(leaves8, 0)
     h_a = h_f + G_MAX_REFERENCE
-    anchor8 = anchor_root(root8, block_time=claimed_send + 3600,
-                          block_height=h_a)
+    # The anchor transaction is mined into block h_a (round 19): the
+    # record carries its inclusion proof, so h_A is read from the
+    # chain, not trusted from the bundle.
+    anchor8 = embed_anchor(chain, h_a, root8)
     res8 = verify_issued_message(leaf8, proof8, anchor8, freshness,
                                  claimed_send, chain)
     f_dt = datetime.fromtimestamp(res8["window"][0], timezone.utc).isoformat()
@@ -1448,6 +1711,7 @@ def main() -> None:
     print(f"  issuance window [F, A]:      ~{(res8['window'][1] - res8['window'][0]) // 60} minutes")
     print(f"  claimed send inside window:  {'✓ VERIFIED' if res8['ok'] else '✗ FAILED: ' + res8['reason']}")
     print(f"  freshness checked vs chain:  {'✓ yes' if res8['freshness_checked_against_chain'] else '✗ no'}")
+    print(f"  anchor tx in block h_A:      {'✓ inclusion proof verified' if res8['anchor_checked_against_chain'] else '✗ not checked'}")
 
     # Attack 1 — the 2010 claim: a fabrication "from 2010", hashed and
     # anchored in 2026. The basic form calls it consistent (S <= A);
@@ -1481,14 +1745,24 @@ def main() -> None:
     # one low stamp moves it by at most one block interval.
     chain_low = simulated_chain(900_000, claimed_send - 20 * 600, 40)
     restamp_block(chain_low, h_a, claimed_send)  # anchor stamped 1 h low
-    low_anchor = anchor_root(root8, block_time=claimed_send,
-                             block_height=h_a)
+    low_anchor = embed_anchor(chain_low, h_a, root8)
     s_late = claimed_send + 1800  # honestly issued 30 min after freshness
     res_low = verify_issued_message(leaf8, proof8, low_anchor, freshness,
                                     s_late, chain_low)
     print(f"  anchor block stamped 1 h low, honest claim S = F + 90 min:")
     print(f'    raw rule S <= A_raw: {"✓ consistent" if verify_time_claim(s_late, low_anchor) else "✗ refuted — a false rejection by one miner stamp"}')
     print(f"    issuance with delayed A: {'✓ VERIFIED' if res_low['ok'] else '✗ FAILED: ' + res_low['reason']}")
+
+    # Attack 5 — invented anchor (research round 19): the same root
+    # and height stated in a bare record, never mined into any
+    # block. Before round 19 this verified — and with an old B_F it
+    # backdated a fabrication without limit. Now the missing
+    # inclusion proof rejects it.
+    invented = anchor_root(root8, block_time=anchor8["block_time"],
+                           block_height=h_a)
+    res_inv = verify_issued_message(leaf8, proof8, invented, freshness,
+                                    claimed_send, chain)
+    print(f"  invented anchor, never mined: {'✓ VERIFIED (BUG)' if res_inv['ok'] else '✗ correctly rejected: ' + res_inv['reason']}")
 
     # Anchor cost and send-time window (research round 5): the anchor is
     # cheap at typical fees, ruinous in a spike — and the window is hours

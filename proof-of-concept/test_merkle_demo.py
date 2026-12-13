@@ -254,7 +254,7 @@ def _chain(start_height=900_000, start_time=1_700_000_000, count=40):
 def _honest_issuance(chain=None, h_f=900_020, gap=6, claimed=None):
     """Build an honest §8 bundle; returns (leaf, proof, anchor, freshness, S)."""
     from merkle_demo import (
-        anchor_root, author_sign, bind_signature, freshness_record,
+        author_sign, bind_signature, embed_anchor, freshness_record,
         merkle_proof, merkle_root, message_hash,
     )
     chain = chain or _chain()
@@ -268,8 +268,9 @@ def _honest_issuance(chain=None, h_f=900_020, gap=6, claimed=None):
     leaf = bind_signature(h, sig)
     leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
     root = merkle_root(leaves)
-    anchor = anchor_root(root, block_time=freshness["block_time"] + gap * 600,
-                         block_height=h_f + gap)
+    # Round 19: the anchor transaction is mined into block h_f+gap;
+    # the record carries its inclusion proof.
+    anchor = embed_anchor(chain, h_f + gap, root)
     s = claimed if claimed is not None else freshness["block_time"]
     return leaf, merkle_proof(leaves, 0), anchor, freshness, s, chain
 
@@ -304,6 +305,7 @@ def test_simulated_chain_hashes_are_chained_and_deterministic():
         assert header["prev_hash"] == prev
         assert header["hash"] == hashlib.sha256(
             prev + header["height"].to_bytes(8, "big") + header["time"].to_bytes(8, "big")
+            + header["merkle_root"]
         ).digest()
 
 
@@ -437,7 +439,7 @@ def test_signature_commits_to_freshness():
     # claimed freshness after signing and the recomputed hash — hence
     # the bound leaf — no longer matches the anchored batch.
     from merkle_demo import (
-        anchor_root, author_sign, bind_signature, freshness_record,
+        author_sign, bind_signature, embed_anchor, freshness_record,
         merkle_proof, merkle_root, message_hash, verify_issued_message,
     )
     chain = _chain()
@@ -451,8 +453,7 @@ def test_signature_commits_to_freshness():
     leaf = bind_signature(h, sig)
     leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
     root = merkle_root(leaves)
-    anchor = anchor_root(root, block_time=freshness["block_time"] + 3600,
-                         block_height=900_026)
+    anchor = embed_anchor(chain, 900_026, root)
     s = freshness["block_time"]
     assert verify_issued_message(leaf, merkle_proof(leaves, 0), anchor,
                                  freshness, s, chain)["ok"]
@@ -539,6 +540,7 @@ def test_restamp_keeps_header_chain_consistent():
         assert header["prev_hash"] == prev
         assert header["hash"] == hashlib.sha256(
             prev + header["height"].to_bytes(8, "big") + header["time"].to_bytes(8, "big")
+            + header["merkle_root"]
         ).digest()
 
 
@@ -552,9 +554,8 @@ def test_issuance_verifies_when_anchor_block_stamped_low():
     leaf, proof, anchor, freshness, s, chain = _honest_issuance(claimed=t_f + 1800)
     h_a = anchor["block_height"]
     restamp_block(chain, h_a, t_f)
-    anchor = anchor_root(bytes.fromhex(anchor["root"]),
-                         block_time=header_at(chain, h_a)["time"],
-                         block_height=h_a)
+    anchor = dict(anchor)
+    anchor["block_time"] = header_at(chain, h_a)["time"]
     # The old raw-timestamp rule false-rejects this honest bundle.
     assert not verify_time_claim(s, anchor)
     res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
@@ -631,7 +632,8 @@ def _vector_chain(filename):
     data = json.loads((Path(__file__).resolve().parent / "test-vectors" / filename).read_text())
     return [
         {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
-         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"])}
+         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"]),
+         "merkle_root": bytes.fromhex(b["merkle_root"])}
         for b in data["blocks"]
     ]
 
@@ -701,9 +703,8 @@ def test_consensus_valid_sustained_skew_false_rejects_honest_bundle():
     h_a = anchor["block_height"]
     skew_chain_minimum_legal(chain, h_a - 1, h_a + 6)
     assert chain_time_valid(chain)
-    anchor = anchor_root(bytes.fromhex(anchor["root"]),
-                         block_time=header_at(chain, h_a)["time"],
-                         block_height=h_a)
+    anchor = dict(anchor)
+    anchor["block_time"] = header_at(chain, h_a)["time"]
     res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
     assert not res["ok"]
     assert "after the anchor time A" in res["reason"]
@@ -725,18 +726,16 @@ def test_skew_threshold_starting_at_the_anchor_still_verifies():
         leaf, proof, anchor, freshness, s, chain = _honest_issuance()
         h_a = anchor["block_height"]
         skew_chain_minimum_legal(chain, start, h_a + 6)
-        anchor = anchor_root(bytes.fromhex(anchor["root"]),
-                             block_time=header_at(chain, h_a)["time"],
-                             block_height=h_a)
+        anchor = dict(anchor)
+        anchor["block_time"] = header_at(chain, h_a)["time"]
         res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
         assert res["ok"], (start, res["reason"])
     # Pin the near-miss: skew from the anchor block verifies by 6 s.
     leaf, proof, anchor, freshness, s, chain = _honest_issuance()
     h_a = anchor["block_height"]
     skew_chain_minimum_legal(chain, h_a, h_a + 6)
-    anchor = anchor_root(bytes.fromhex(anchor["root"]),
-                         block_time=header_at(chain, h_a)["time"],
-                         block_height=h_a)
+    anchor = dict(anchor)
+    anchor["block_time"] = header_at(chain, h_a)["time"]
     res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
     assert res["ok"]
     assert res["window"][1] - s == 6
@@ -1662,3 +1661,134 @@ def test_forged_freshness_without_headers_never_verifies():
     assert res["window"] == (s - 3600, anchor["block_time"])
     assert res["freshness_checked_against_chain"] is False
     assert res["window_width_cap_checked"] is False
+
+
+# ---------------------------------------------------------------------------
+# Round 19 (2026-12-12): anchor inclusion. Round 18 left one trusted
+# field: the anchor record itself. verify_issued_message checked
+# leaf -> root against the bundle's stated root and read h_A from the
+# bundle, with nothing showing the root sits in that block. Fabricate
+# today committing to an old B_F, invent root + height h_F+6, and the
+# bundle verified as issued in the old window — unbounded backdating
+# with no miner cooperation. These tests pin the SPV-style fix: the
+# anchor transaction must commit to the root and its Merkle branch
+# must lead to the Merkle root committed in the header at h_A.
+# ---------------------------------------------------------------------------
+
+def test_invented_anchor_never_verifies_as_issuance():
+    from merkle_demo import (anchor_root, author_sign, bind_signature,
+                             freshness_record, header_at, merkle_proof,
+                             merkle_root, message_hash, simulated_chain,
+                             verify_issued_message)
+    # "Today" is the tip (height 900_199); the fabrication commits to
+    # B_F from height 900_040 and claims an anchor at 900_046 that was
+    # never mined anywhere. Before round 19 this returned ok=True.
+    chain = simulated_chain(900_000, 1_700_000_000, 200)
+    h_f = 900_040
+    freshness = freshness_record(chain, h_f)
+    h = message_hash("Fabricated today, claimed old.",
+                     {"from": "a@example.com", "to": "b@example.com",
+                      "subject": "Test"}, [], secrets.token_bytes(32),
+                     freshness_block_hash=bytes.fromhex(
+                         freshness["block_hash"]))
+    leaf = bind_signature(h, author_sign(secrets.token_bytes(32), h))
+    leaves = [leaf] + [secrets.token_bytes(32) for _ in range(7)]
+    invented = anchor_root(merkle_root(leaves),
+                           block_time=header_at(chain, h_f + 6)["time"],
+                           block_height=h_f + 6)
+    res = verify_issued_message(leaf, merkle_proof(leaves, 0), invented,
+                                freshness, freshness["time"] + 3600, chain)
+    assert not res["ok"]
+    assert "no transaction inclusion proof" in res["reason"]
+    assert res["anchor_checked_against_chain"] is False
+
+
+def test_embedded_anchor_verifies_and_tampering_rejects():
+    from merkle_demo import (embed_anchor, header_at, simulated_chain,
+                             tx_id, tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion, verify_tx_branch)
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    root = secrets.token_bytes(32)
+    others = [secrets.token_bytes(32) for _ in range(5)]
+    anchor = embed_anchor(chain, 900_046, root, other_txids=others,
+                          index=3)
+    ok, _ = verify_anchor_inclusion(anchor, chain)
+    assert ok
+    # Branch math is Bitcoin's: dSHA-256 pairs, odd node duplicated,
+    # and every position in a 7-tx tree proves against the same root.
+    txids = [secrets.token_bytes(32) for _ in range(7)]
+    tree_root = tx_merkle_root(txids)
+    for i, txid in enumerate(txids):
+        assert verify_tx_branch(txid, tx_merkle_branch(txids, i), tree_root)
+    assert tx_id(b"x") != tx_id(b"y")
+    # Each tampering rejects: wrong block, wrong time, swapped root,
+    # flipped branch sibling, malformed proof.
+    wrong_block = dict(anchor, block_height=900_047,
+                       block_time=header_at(chain, 900_047)["time"])
+    assert not verify_anchor_inclusion(wrong_block, chain)[0]
+    wrong_time = dict(anchor, block_time=anchor["block_time"] - 3600)
+    ok, why = verify_anchor_inclusion(wrong_time, chain)
+    assert not ok and "block time" in why
+    swapped = dict(anchor, root=secrets.token_bytes(32).hex())
+    ok, why = verify_anchor_inclusion(swapped, chain)
+    assert not ok and "does not commit" in why
+    import copy
+    flipped = copy.deepcopy(anchor)
+    sib = bytearray(bytes.fromhex(flipped["inclusion"]["branch"][0]["sibling"]))
+    sib[0] ^= 1
+    flipped["inclusion"]["branch"][0]["sibling"] = bytes(sib).hex()
+    ok, why = verify_anchor_inclusion(flipped, chain)
+    assert not ok and "not in the claimed block" in why
+    malformed = copy.deepcopy(anchor)
+    malformed["inclusion"]["branch"] = [{"sibling": "zz", "is_left": True}]
+    assert not verify_anchor_inclusion(malformed, chain)[0]
+
+
+def test_anchor_block_time_lie_rejected_in_window_check():
+    from merkle_demo import (freshness_record, header_at, simulated_chain,
+                             verify_issuance_window)
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    assert verify_issuance_window(s, freshness, anchor, chain)["ok"]
+    lie = dict(anchor, block_time=anchor["block_time"] - 7200)
+    res = verify_issuance_window(s, freshness, lie, chain)
+    assert not res["ok"] and "anchor block time" in res["reason"]
+    # An anchor height outside the supplied headers rejects too.
+    chain2 = simulated_chain(900_000, 1_700_000_000, 80)
+    fresh2 = freshness_record(chain2, 900_040, g_max=10 ** 9)
+    outside = dict(anchor, block_height=900_500,
+                   block_time=header_at(chain2, 900_046)["time"])
+    res2 = verify_issuance_window(s, fresh2, outside, chain2,
+                                  published_g_max=10 ** 9)
+    assert not res2["ok"] and "not in the supplied headers" in res2["reason"]
+
+
+def test_same_block_anchor_is_not_issuable():
+    from merkle_demo import (embed_anchor, freshness_record,
+                             simulated_chain, verify_issuance_window)
+    # Gap 0 was allowed by §8.3 as written (0 <= h_A - h_F). It cannot
+    # happen honestly: the anchor tx in block h_F changes that block's
+    # Merkle root, hence B_F — the very hash the content commits to.
+    # Embedding there invalidates the freshness record, so the lower
+    # bound is 1, not 0 (round 19).
+    chain = simulated_chain(900_000, 1_700_000_000, 80)
+    h_f = 900_040
+    freshness = freshness_record(chain, h_f)
+    anchor = embed_anchor(chain, h_f, secrets.token_bytes(32))
+    res = verify_issuance_window(freshness["time"] + 600, freshness,
+                                 anchor, chain)
+    assert not res["ok"]
+    assert "not a real block hash" in res["reason"]
+
+
+def test_honest_bundle_reports_anchor_checked():
+    from merkle_demo import verify_issued_message
+    leaf, proof, anchor, freshness, s, chain = _honest_issuance()
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    assert res["ok"], res["reason"]
+    assert res["anchor_checked_against_chain"] is True
+    # The explicit opt-out (fictional-anchor measurements only) still
+    # verifies the window but reports the anchor as unchecked.
+    bare = {k: v for k, v in anchor.items() if k != "inclusion"}
+    res2 = verify_issued_message(leaf, proof, bare, freshness, s, chain,
+                                 require_anchor_inclusion=False)
+    assert res2["ok"] and res2["anchor_checked_against_chain"] is False

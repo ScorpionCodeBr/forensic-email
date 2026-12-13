@@ -60,7 +60,8 @@ def _load():
     blocks = data["blocks"]
     chain = [
         {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
-         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"])}
+         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"]),
+         "merkle_root": bytes.fromhex(b["merkle_root"])}
         for b in blocks
     ]
     return data, blocks, chain
@@ -167,7 +168,12 @@ def _honest_signet_issuance(h_f=334624, gap=6, claimed_offset=3600):
 
 def test_issuance_verifies_on_signet_headers():
     leaf, proof, anchor, freshness, s, chain = _honest_signet_issuance()
-    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    # Round 19: the anchor here is fictional by construction (real
+    # timestamps, but no anchor tx was mined into these real blocks),
+    # so the inclusion check is explicitly off for this measurement.
+    # On a real bundle it is mandatory and on by default.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain,
+                                require_anchor_inclusion=False)
     assert res["ok"], res["reason"]
     assert res["gap_blocks"] == 6
     assert res["freshness_checked_against_chain"] is True
@@ -187,7 +193,10 @@ def test_signet_issuance_window_range_over_the_window():
     # Every gap-6 anchor in the file gives a window between 7063 s
     # (118 min) and 9660 s (161 min), mean 8215 s (137 min) — all
     # above the mainnet "~1-2 h" reference, none unbounded. A
-    # same-block anchor (gap 0) gives 2544-5283 s (42-88 min).
+    # The gap-0 arithmetic gives 2544-5283 s (42-88 min), but a
+    # same-block anchor is not actually issuable (round 19: the
+    # anchor tx in block h_F would change B_F itself), so those
+    # widths are a lower bound on the geometry, not a configuration.
     _, _, chain = _load()
     widths = [anchor_time(chain, h + 6) - median_time_past(chain, h)
               for h in range(334619, 334637)]

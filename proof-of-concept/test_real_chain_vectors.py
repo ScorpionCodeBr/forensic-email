@@ -52,7 +52,8 @@ def _load():
     blocks = data["blocks"]
     chain = [
         {"height": b["height"], "hash": bytes.fromhex(b["hash"]),
-         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"])}
+         "time": b["time"], "prev_hash": bytes.fromhex(b["prev_hash"]),
+         "merkle_root": bytes.fromhex(b["merkle_root"])}
         for b in blocks
     ]
     return data, blocks, chain
@@ -154,7 +155,12 @@ def _honest_real_issuance(h_f=979550, gap=6, claimed_offset=3600):
 
 def test_issuance_verifies_on_real_headers():
     leaf, proof, anchor, freshness, s, chain = _honest_real_issuance()
-    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    # Round 19: the anchor here is fictional by construction (real
+    # timestamps, but no anchor tx was mined into these real blocks),
+    # so the inclusion check is explicitly off for this measurement.
+    # On a real bundle it is mandatory and on by default.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain,
+                                require_anchor_inclusion=False)
     assert res["ok"], res["reason"]
     assert res["gap_blocks"] == 6
     assert res["freshness_checked_against_chain"] is True
@@ -207,7 +213,12 @@ def test_real_low_stamped_anchor_verifies_honest_claim():
         h_f=h_f, gap=6, claimed_offset=3600)
     assert s - by_h[h_a]["time"] == 615
     assert not verify_time_claim(s, anchor)  # raw rule: false rejection
-    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain)
+    # Round 19: the anchor here is fictional by construction (real
+    # timestamps, but no anchor tx was mined into these real blocks),
+    # so the inclusion check is explicitly off for this measurement.
+    # On a real bundle it is mandatory and on by default.
+    res = verify_issued_message(leaf, proof, anchor, freshness, s, chain,
+                                require_anchor_inclusion=False)
     assert res["ok"], res["reason"]
     assert res["anchor_time_delayed"] is True
     f, a = res["window"]
