@@ -2720,6 +2720,72 @@ _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
 _OP_CHECKMULTISIGVERIFY = 0xAF
+# Round 53: the mirror of rounds 49-51's floor is a ceiling.
+# A scriptSig starts on empty main and alt stacks, so before
+# the first conditional -- whose executed branch depends on
+# stack values -- and before OP_CHECKMULTISIG, whose pop
+# count is read off the stack, the greatest depth the main
+# stack can have reached is decidable from the bytes alone:
+# pushes and OP_DEPTH add one, OP_IFDUP at most one, the
+# fixed-effect forms move it by their priced delta, and the
+# alt-stack moves transfer one element between the stacks.
+# An opcode at conditional depth zero needing more main-stack
+# elements than that ceiling -- OP_DROP or OP_IF on an empty
+# stack, OP_ADD with one push, OP_2ROT with five -- or
+# OP_FROMALTSTACK with an empty alt stack therefore
+# underflows necessarily, whatever output is spent (or an
+# earlier opcode already failed). OP_CHECKMULTISIG needs at
+# least three elements in any form that can succeed: the
+# key count, the signature count and the extra dummy element
+# the interpreter always pops. The timelock peeks are not
+# charged a minimum: where their check is not enabled they
+# are no-ops needing nothing (round 51), and this check does
+# not know the era. After a conditional opens or a
+# CHECKMULTISIG form runs, the depth is no longer decidable
+# here and no underflow is claimed. Bytes inside a push
+# payload are data, and the change output's scriptPubKey is
+# not executed at creation, so the same shapes there still
+# verify. Reproduced before the fix: scriptSigs carrying
+# OP_DROP alone, OP_1 OP_ADD, OP_IF..OP_ENDIF on an empty
+# stack, a push then OP_FROMALTSTACK, five pushes then
+# OP_2ROT, and two pushes then OP_CHECKMULTISIG each
+# verified as included with an honest branch.
+_OPCODE_MIN_MAIN_STACK = {
+    0x63: ("OP_IF", 1), 0x64: ("OP_NOTIF", 1),
+    0x69: ("OP_VERIFY", 1),
+    0x6B: ("OP_TOALTSTACK", 1),
+    0x6D: ("OP_2DROP", 2), 0x6E: ("OP_2DUP", 2),
+    0x6F: ("OP_3DUP", 3), 0x70: ("OP_2OVER", 4),
+    0x71: ("OP_2ROT", 6), 0x72: ("OP_2SWAP", 4),
+    0x73: ("OP_IFDUP", 1), 0x75: ("OP_DROP", 1),
+    0x76: ("OP_DUP", 1), 0x77: ("OP_NIP", 2),
+    0x78: ("OP_OVER", 2), 0x79: ("OP_PICK", 2),
+    0x7A: ("OP_ROLL", 2), 0x7B: ("OP_ROT", 3),
+    0x7C: ("OP_SWAP", 2), 0x7D: ("OP_TUCK", 2),
+    0x82: ("OP_SIZE", 1),
+    0x87: ("OP_EQUAL", 2), 0x88: ("OP_EQUALVERIFY", 2),
+    0x8B: ("OP_1ADD", 1), 0x8C: ("OP_1SUB", 1),
+    0x8F: ("OP_NEGATE", 1), 0x90: ("OP_ABS", 1),
+    0x91: ("OP_NOT", 1), 0x92: ("OP_0NOTEQUAL", 1),
+    0x93: ("OP_ADD", 2), 0x94: ("OP_SUB", 2),
+    0x9A: ("OP_BOOLAND", 2), 0x9B: ("OP_BOOLOR", 2),
+    0x9C: ("OP_NUMEQUAL", 2), 0x9D: ("OP_NUMEQUALVERIFY", 2),
+    0x9E: ("OP_NUMNOTEQUAL", 2), 0x9F: ("OP_LESSTHAN", 2),
+    0xA0: ("OP_GREATERTHAN", 2),
+    0xA1: ("OP_LESSTHANOREQUAL", 2),
+    0xA2: ("OP_GREATERTHANOREQUAL", 2),
+    0xA3: ("OP_MIN", 2), 0xA4: ("OP_MAX", 2),
+    0xA5: ("OP_WITHIN", 3),
+    0xA6: ("OP_RIPEMD160", 1), 0xA7: ("OP_SHA1", 1),
+    0xA8: ("OP_SHA256", 1), 0xA9: ("OP_HASH160", 1),
+    0xAA: ("OP_HASH256", 1),
+    0xAC: ("OP_CHECKSIG", 2), 0xAD: ("OP_CHECKSIGVERIFY", 2),
+    0xAE: ("OP_CHECKMULTISIG", 3),
+    0xAF: ("OP_CHECKMULTISIGVERIFY", 3),
+}
+_OP_FROMALTSTACK_NAME = "OP_FROMALTSTACK"
+_OP_IFDUP = 0x73
+_OP_DEPTH = 0x74
 
 
 def _legacy_sigop_count(script: bytes) -> int:
@@ -2800,7 +2866,21 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     in a scriptSig, which is never a tapscript, so at
     depth zero -- where execution necessarily reaches
     them -- each rejects, while inside a conditional it
-    may be unexecuted and still passes.
+    may be unexecuted and still passes. Round 53 adds
+    guaranteed stack underflow: from the empty initial
+    stacks, the greatest main-stack depth reachable before
+    the first conditional or OP_CHECKMULTISIG form is
+    decidable (pushes and OP_DEPTH add one, OP_IFDUP at
+    most one, fixed-effect forms move by their priced
+    delta, alt-stack moves transfer one), so an opcode
+    needing more elements than that ceiling -- or
+    OP_FROMALTSTACK with an empty alt stack -- underflows
+    necessarily; OP_CHECKMULTISIG needs at least the key
+    count, signature count and dummy element. The
+    timelock peeks are charged no minimum (no-ops where
+    their check is not enabled). After a conditional or
+    CHECKMULTISIG form the depth is undecidable here and
+    no underflow is claimed.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
@@ -2811,6 +2891,11 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     ops = 0
     conditional_depth = 0
     guaranteed_stack = 0
+    # Round 53: greatest reachable main/alt depths, decidable
+    # until the first conditional or CHECKMULTISIG form.
+    main_stack_max = 0
+    alt_stack_max = 0
+    stack_depth_known = True
     pos = 0
     while pos < len(script):
         opcode = script[pos]
@@ -2917,6 +3002,53 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                         _FIXED_EFFECT_OPCODE_DELTAS[opcode])
                 else:
                     stack_reset = True
+        if stack_depth_known and depth_before == 0:
+            # Round 53: guaranteed underflow against the
+            # greatest depth reachable so far. OP_IFDUP adds
+            # at most one; every other priced form moves the
+            # ceiling by its fixed delta. A conditional or a
+            # CHECKMULTISIG form ends decidability.
+            if element is not None:
+                main_stack_max += 1
+            elif opcode == _OP_FROMALTSTACK:
+                if alt_stack_max == 0:
+                    return (f"carries "
+                            f"{_OP_FROMALTSTACK_NAME} "
+                            f"(0x{opcode:02x}) with an empty "
+                            "alt stack, a guaranteed stack "
+                            "underflow that fails script "
+                            "execution")
+                alt_stack_max -= 1
+                main_stack_max += 1
+            elif opcode in _OPCODE_MIN_MAIN_STACK:
+                name, needed = _OPCODE_MIN_MAIN_STACK[opcode]
+                if main_stack_max < needed:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) needing at "
+                            f"least {needed} element"
+                            f"{'s' if needed > 1 else ''} on "
+                            "the main stack, but at most "
+                            f"{main_stack_max} can be there, "
+                            "a guaranteed stack underflow "
+                            "that fails script execution")
+                if opcode in (_OP_IF, _OP_NOTIF,
+                              _OP_CHECKMULTISIG,
+                              _OP_CHECKMULTISIGVERIFY):
+                    stack_depth_known = False
+                elif opcode == _OP_TOALTSTACK:
+                    main_stack_max -= 1
+                    alt_stack_max += 1
+                elif opcode == _OP_IFDUP:
+                    main_stack_max += 1  # at most one more
+                else:
+                    main_stack_max += stack_delta
+            elif (opcode == 0x00 or opcode == 0x4F
+                    or 0x51 <= opcode <= _OP_16
+                    or opcode == _OP_DEPTH):
+                main_stack_max += 1
+            # Anything else here (the NOP forms,
+            # OP_CODESEPARATOR, the timelock peeks) needs
+            # nothing charged and moves no ceiling.
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
             return (f"pushes a {element}-byte element, past "
                     f"the {_MAX_SCRIPT_ELEMENT_SIZE}-byte "
@@ -3392,7 +3524,19 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     balanced conditional, reproduced as verifying before
     the fix, is in no block. Inside a conditional the same
     byte may be unexecuted and still verifies, as do its
-    bytes in a push payload or an output script.
+    bytes in a push payload or an output script. Round 53
+    adds guaranteed stack underflow: a scriptSig starts on
+    empty stacks, and before the first conditional or
+    OP_CHECKMULTISIG form the greatest reachable main-stack
+    depth is decidable, so an opcode needing more than
+    that ceiling -- OP_DROP alone, OP_1 OP_ADD, OP_IF on an
+    empty stack, five pushes then OP_2ROT, two pushes then
+    OP_CHECKMULTISIG (which always pops a dummy element
+    beside both counts), each reproduced as verifying
+    before the fix -- or OP_FROMALTSTACK with an empty alt
+    stack is in no block. After a conditional or
+    CHECKMULTISIG form no underflow is claimed, and the
+    timelock peeks are charged no minimum.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3606,7 +3750,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-52: nor a block containing an
+        # Rounds 39-53: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3762,7 +3906,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-52: inclusion is not intrinsic
+        # Rounds 39-53: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3922,7 +4066,14 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     tapscript-only, 0xBB..0xFE unassigned, 0xFF invalid)
     at conditional depth zero in the scriptSig, where
     execution necessarily reaches it; inside a conditional
-    it may be unexecuted and still verifies.
+    it may be unexecuted and still verifies. Round 53:
+    intrinsic validity also refuses a scriptSig whose
+    opcode needs more main-stack elements than can have
+    been pushed before the first conditional or
+    CHECKMULTISIG form -- a guaranteed underflow from the
+    empty initial stack -- or OP_FROMALTSTACK with an
+    empty alt stack; after a conditional or CHECKMULTISIG
+    form no underflow is claimed.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,

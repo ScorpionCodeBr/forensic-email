@@ -5126,3 +5126,132 @@ def test_anchor_scriptsig_undefined_opcodes_reject():
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
         assert ok, why
+
+
+def test_anchor_scriptsig_guaranteed_underflow_rejects():
+    # Round 53: a scriptSig starts on empty main and alt
+    # stacks, so before the first conditional or
+    # OP_CHECKMULTISIG form the greatest reachable main-stack
+    # depth is decidable from the bytes alone. An opcode
+    # needing more than that ceiling -- or OP_FROMALTSTACK
+    # with an empty alt stack -- underflows necessarily.
+    # Reproduced before the fix: OP_DROP alone, OP_1 OP_ADD,
+    # OP_IF..OP_ENDIF on an empty stack, a push then
+    # OP_FROMALTSTACK, five pushes then OP_2ROT, and two
+    # pushes then OP_CHECKMULTISIG each verified as included
+    # with an honest branch. After a conditional or a
+    # CHECKMULTISIG form the depth is undecidable here, the
+    # timelock peeks are charged no minimum (no-ops where
+    # their check is not enabled), and an output script is
+    # not executed at creation, so those shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "necessarily underflows the stack")
+
+    push = b"\x51"  # OP_1
+    named = {
+        b"\x75": "OP_DROP",                    # empty stack
+        b"\x76": "OP_DUP",
+        b"\x63\x68": "OP_IF",
+        b"\x64\x68": "OP_NOTIF",
+        push + b"\x93": "OP_ADD",              # needs two
+        push + b"\xac": "OP_CHECKSIG",
+        push * 2 + b"\xa5": "OP_WITHIN",       # needs three
+        push + b"\x79": "OP_PICK",             # index + element
+        push * 5 + b"\x71": "OP_2ROT",         # needs six
+        push * 3 + b"\x70": "OP_2OVER",        # needs four
+        push * 2 + b"\xae": "OP_CHECKMULTISIG",  # dummy+counts
+        push * 2 + b"\xaf": "OP_CHECKMULTISIGVERIFY",
+        push + b"\x6c": "OP_FROMALTSTACK",     # alt empty
+        push + b"\x6b\x6c\x6c": "OP_FROMALTSTACK",
+        # Depth spent by earlier opcodes counts too.
+        push * 2 + b"\x93\x93": "OP_ADD",
+        push + b"\x75\x75": "OP_DROP",
+        push * 2 + b"\x6b\x93": "OP_ADD",      # one moved away
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why \
+            and "guaranteed stack underflow" in why, why
+    embed_refuses(with_scriptsig(b"\x75"))
+    embed_refuses(with_scriptsig(push + b"\x93"))
+    # Exactly enough depth still verifies, including the
+    # alt-stack round trip, OP_IFDUP's possible duplicate,
+    # OP_DEPTH's push, and a three-element CHECKMULTISIG
+    # form (dummy and both counts present).
+    for script_sig in (push + b"\x75",
+                       push * 2 + b"\x93",
+                       push * 3 + b"\xa5",
+                       push * 6 + b"\x71",
+                       push + b"\x6b\x6c",
+                       push + b"\x73\x93",
+                       b"\x74\x75",
+                       push * 3 + b"\xae",
+                       push * 3 + b"\xaf"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # After a conditional or a CHECKMULTISIG form the depth
+    # is undecidable here and no underflow is claimed; the
+    # timelock peeks need nothing where their check is not
+    # enabled; OP_IFDUP on a false top adds nothing, but the
+    # ceiling cannot see values, so that shape still
+    # verifies too.
+    for script_sig in (push + b"\x63\x75\x68",
+                       push * 3 + b"\xae\x75",
+                       b"\xb1", b"\xb2",
+                       b"\x00\x73\x93"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x75\x93\x6c"))
+    assert ok, why
+    for change in (b"\x75", push + b"\x93", b"\x63\x68"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
