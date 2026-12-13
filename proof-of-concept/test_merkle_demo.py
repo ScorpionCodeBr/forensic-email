@@ -3620,3 +3620,88 @@ def test_anchor_transaction_must_be_final_in_claimed_block():
             pass
         else:
             raise AssertionError(f"builder accepted {kwargs}")
+
+
+def test_anchor_transaction_must_be_intrinsically_valid():
+    # Round 39: intrinsic (context-free) validity was unchecked --
+    # reproduced before the fix, a real anchor spending the same
+    # outpoint twice, one whose outputs sum past the money cap
+    # (each output individually in range), and ones carrying a
+    # null outpoint (zero prev txid, or vout 0xFFFFFFFF) all
+    # verified as included with honest branches, in blocks no
+    # consensus node accepts them in. All are decidable from the
+    # transaction bytes alone; no UTXO set is needed.
+    from merkle_demo import (anchor_root, embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    other = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    h_a = 900_026
+    max_money = 21_000_000 * 100_000_000
+    op_return = (0, b"\x6a\x20" + root)
+
+    def raw_tx(inputs, outputs):
+        raw = (2).to_bytes(4, "little") + bytes([len(inputs)])
+        for prev_txid, vout in inputs:
+            raw += prev_txid + vout.to_bytes(4, "little")
+            raw += b"\x00" + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += bytes([len(outputs)])
+        for value, script in outputs:
+            raw += value.to_bytes(8, "little", signed=True)
+            raw += bytes([len(script)]) + script
+        return raw + (0).to_bytes(4, "little")
+
+    def block_with(tx):
+        chain = simulated_chain(900_000, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, h_a)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, h_a, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=h_a)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return chain, anchor
+
+    invalid = [
+        (raw_tx([(prev, 0), (prev, 0)], [op_return]),
+         "duplicate input"),
+        (raw_tx([(prev, 0)], [op_return, (max_money, b"\x51"),
+                              (1, b"\x51")]),
+         "money cap"),
+        (raw_tx([(bytes(32), 0)], [op_return]), "null outpoint"),
+        (raw_tx([(prev, 0xFFFFFFFF)], [op_return]), "null outpoint"),
+        # A null outpoint hidden among honest inputs still rejects.
+        (raw_tx([(prev, 0), (bytes(32), 0xFFFFFFFF)], [op_return]),
+         "null outpoint"),
+    ]
+    for tx, fragment in invalid:
+        chain, anchor = block_with(tx)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert not ok and fragment in why, why
+        try:
+            embed_anchor(simulated_chain(900_000, 1_700_000_000, 40),
+                         h_a, root, tx_bytes=tx)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                "embed_anchor built an intrinsically invalid anchor")
+    # Honest forms still verify: distinct inputs (same prev txid,
+    # different vout included), outputs summing to exactly the cap.
+    for tx in (raw_tx([(prev, 0), (prev, 1), (other, 0)],
+                      [op_return, (1000, b"\x51")]),
+               raw_tx([(prev, 0)], [op_return,
+                                     (max_money, b"\x51")])):
+        chain, anchor = block_with(tx)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert ok, why

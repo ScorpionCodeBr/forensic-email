@@ -2625,6 +2625,47 @@ def _anchor_tx_final_at(parsed: dict, height: int,
                    "node accepts it in that block")
 
 
+def _anchor_tx_intrinsically_valid(parsed: dict) -> tuple[bool, str]:
+    """Intrinsic (context-free) validity of a real anchor tx (round 39).
+
+    Some consensus validity rules are decidable from the transaction
+    bytes alone, with no UTXO set: no input may repeat another
+    input's outpoint (the same coin spent twice in one transaction),
+    the output values may not sum past the money cap (each output
+    was already range-checked by the parser; their sum was not),
+    and no input of a non-coinbase transaction may carry a null
+    outpoint (zero previous txid, or vout 0xFFFFFFFF -- that form
+    is the coinbase's alone, and an anchor is never a coinbase).
+    Reproduced before the fix: each of these, embedded with an
+    honest branch, verified as included in a block no consensus
+    node accepts it in. Same class as rounds 34-38. What stays
+    unchecked needs context this verifier does not have: input
+    existence and value, signatures, relative locktimes (BIP 68),
+    coinbase maturity, script validity.
+    """
+    seen = set()
+    for txin in parsed["inputs"]:
+        outpoint = (txin["prev_txid"], txin["vout"])
+        if txin["prev_txid"] == bytes(32) or txin["vout"] == 0xFFFFFFFF:
+            return False, ("anchor transaction carries a null "
+                           "outpoint input, a form only a coinbase "
+                           "may carry, and an anchor is never a "
+                           "coinbase: no consensus node accepts it "
+                           "in any block")
+        if outpoint in seen:
+            return False, ("anchor transaction spends the same "
+                           "outpoint twice (duplicate input), so no "
+                           "consensus node accepts it in any block")
+        seen.add(outpoint)
+    total = sum(output["value"] for output in parsed["outputs"])
+    if total > _MAX_MONEY_SAT:
+        return False, (f"anchor transaction outputs sum to {total} "
+                       f"satoshis, past the money cap "
+                       f"({_MAX_MONEY_SAT}), so no consensus node "
+                       "accepts it in any block")
+    return True, ""
+
+
 def tx_merkle_root(txids: list[bytes]) -> bytes:
     """Bitcoin block tx Merkle root: dSHA-256 pairs, odd duplicated."""
     if not txids:
@@ -2713,6 +2754,12 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
+        # Round 39: nor a block containing an intrinsically invalid
+        # transaction (duplicate input, output sum past the money
+        # cap, null outpoint).
+        valid, why = _anchor_tx_intrinsically_valid(parsed_tx)
+        if not valid:
+            raise ValueError(why)
         # Round 38: the honest constructor does not model a block
         # containing a transaction that is not final there.
         final, why = _anchor_tx_final_at(parsed_tx, height, chain)
@@ -2847,6 +2894,13 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
+        # Round 39: inclusion is not intrinsic validity either.
+        # Duplicate inputs, an output sum past the money cap and a
+        # null outpoint are decidable from the bytes alone, and
+        # each verified as included before the fix.
+        valid, why = _anchor_tx_intrinsically_valid(parsed)
+        if not valid:
+            return False, why, False
         # Round 38: inclusion is not finality. Reproduced before
         # the fix, a real anchor transaction with a future height
         # or time locktime (non-final sequence) embedded with an
@@ -2908,6 +2962,12 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     or every input sequence final. A future-locked anchor with an
     honest branch previously verified as included in a block that
     cannot contain it.
+
+    Round 39: a real anchor transaction must also be intrinsically
+    valid -- no duplicate input outpoint, output values summing no
+    further than the money cap, no null outpoint input. Each is
+    decidable from the bytes alone and each previously verified as
+    included with an honest branch.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx)
