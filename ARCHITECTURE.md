@@ -58,6 +58,8 @@ The following headers, in this order, in lowercase, with values trimmed and with
 
 Any other header that the author wishes to bind MAY be included, listed explicitly in a `Forensic-Covered-Headers` header. Headers added by intermediaries after signing (e.g., `Received`, `Authentication-Results`, `DKIM-Signature`) are NOT covered — they are transport metadata, not author content, and covering them would make the hash fragile.
 
+A covered header name MUST be an RFC 5322 field name (printable ASCII except `:`), names are compared and sorted case-insensitively, and a field covered twice under different casing is malformed, not two fields (research round 33, 2026-12-13: the proof-of-concept's original encoding lowercased and joined names unvalidated, so one forged field whose name embedded whole `name:value` lines hashed identically to the real fields — an author signature over the forged set verified as covering headers the author never covered as such). Values MUST NOT carry control characters other than tab; folding whitespace collapses to a single space. In the canonical bytes each name and value is length-prefixed, so no value can forge a following field.
+
 ### 2.3 Attachments
 
 Each attachment is hashed independently (`SHA-256` of its raw bytes), and the list of attachment hashes, in order, is included in the hashed input. This allows a verifier to identify *which* attachment changed, if any.
@@ -65,15 +67,16 @@ Each attachment is hashed independently (`SHA-256` of its raw bytes), and the li
 ### 2.4 Hash input
 
 ```
-hash_input =  "FE1" || 0x00 ||
-              canonical_body ||
-              0x00 || covered_headers ||
-              0x00 || attachment_hashes ||
-              0x00 || salt
+hash_input =  "FE2" ||
+              len64(canonical_body) || canonical_body ||
+              len64(covered_headers) || covered_headers ||
+              count64(attachments) || attachment_hashes ||
+              freshness_flag [|| B_F] ||          (issuance form, §8)
+              len64(salt) || salt
 H = SHA-256(hash_input)
 ```
 
-`"FE1"` is the domain-separation tag for Forensic Email v1. Domain separation prevents cross-protocol confusion (the same hash being mistaken for a hash of something else).
+`"FE2"` is the domain-separation tag (round 33; it replaces the FE1 NUL-separated concatenation, in which a separator byte that field content may itself contain was asked to be a boundary, the attachment count and freshness presence were implicit in presenter-controlled lengths, and covered-header names were not validated — see §2.2). Every field is length-prefixed and the counts/flags are explicit. FE1 hashes do not verify under FE2 and there is no legacy form: accepting both would keep the ambiguous encoding alive for exactly the bundles an attacker presents. Domain separation prevents cross-protocol confusion (the same hash being mistaken for a hash of something else).
 
 ---
 

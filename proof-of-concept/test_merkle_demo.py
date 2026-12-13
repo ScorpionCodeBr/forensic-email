@@ -3118,3 +3118,58 @@ def test_server_receipt_anchor_delay_cap_is_tighter():
             pass
         else:
             raise AssertionError(f"accepted server cap {bad_cap!r}")
+
+
+def test_covered_headers_encoding_is_injective():
+    # Round 33: the FE1 canonicalization joined lowercased names
+    # with ":" / "\n" unvalidated, so one forged field whose name
+    # embeds whole lines hashed identically to the real fields --
+    # reproduced: the two header sets below produced the same H,
+    # so an author signature over the first verified as covering
+    # From/Subject/To the author never covered as such. Sorting
+    # was case-sensitive and case-variant duplicates emitted two
+    # lines for one field. FE2 length-prefixes every field and
+    # covered_headers validates names, rejects duplicates and
+    # sorts case-insensitively.
+    from merkle_demo import covered_headers
+    salt = b"\x01" * 32
+    b_f = b"\x02" * 32
+    real = {"From": "a@example.org", "To": "b@example.org",
+            "Subject": "approved"}
+    forged = {"From:a@example.org\nsubject:approved\nto":
+              "b@example.org"}
+    for bad in (forged, {"From": "x", "from": "y"},
+                {"From x": "y"}, {"From:x": "y"}, {"": "y"},
+                {"From": "x\x00y"}, {"From": 3}):
+        try:
+            covered_headers(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted covered headers {bad!r}")
+    # The bundle verifier rejects the forged set as malformed
+    # instead of crashing or hashing it into the real fields.
+    setup = _bundle_setup()
+    res = _verify_bundle(setup, headers=forged)
+    assert not res["ok"] and "malformed bundle" in res["reason"]
+    # Same set, different name casing / insertion order: one hash.
+    assert covered_headers({"B": "1", "a": "2"}) == \
+        covered_headers({"b": "1", "A": "2"})
+    assert message_hash("Yes.", real, [], salt, b_f) == message_hash(
+        "Yes.", {"subject": "approved", "TO": "b@example.org",
+                 "from": "a@example.org"}, [], salt, b_f)
+    # Field boundaries are lengths, not separator bytes content
+    # may contain: shifting bytes between body and headers, or
+    # adding an attachment whose hash extends the run, changes H;
+    # freshness presence is explicit, not a length coincidence.
+    base = message_hash("Yes.", real, [], salt, b_f)
+    assert base != message_hash("Yes.", real, [b""], salt, b_f)
+    assert base != message_hash("Yes.", real, [], salt, None)
+    assert message_hash("a\rb", real, [], salt, b_f) == \
+        message_hash("a\r\nb", real, [], salt, b_f)
+    try:
+        message_hash("Yes.", real, [], salt, b"short")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted a short freshness hash")

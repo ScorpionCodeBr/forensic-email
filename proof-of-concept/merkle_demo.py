@@ -81,41 +81,115 @@ import secrets
 # ---------------------------------------------------------------------------
 
 def canonical_body(body: str) -> bytes:
-    """Minimal canonicalization for the demo: CRLF, strip trailing space."""
-    lines = body.replace("\r\n", "\n").split("\n")
+    """Minimal canonicalization for the demo: CRLF, strip trailing space.
+
+    Lone CR is a line ending too (round 33): before, "a\\rb" and
+    "a\\r\\nb" canonicalized differently although mail transports
+    treat both as two lines, so the same presented message could
+    hash two ways depending on which line ending a presenter kept.
+    """
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     lines = [line.rstrip() for line in lines]
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
 def covered_headers(headers: dict) -> bytes:
-    """Canonical covered headers: lowercase name, sorted, single space."""
+    """Canonical covered headers: lowercase name, sorted, single space.
+
+    Round 33: the encoding must be injective over header sets, and
+    the original was not. Names were lowercased and joined with
+    ":" / "\\n" without validation, so one forged field whose name
+    embeds whole lines -- {"from:a@example.org\\nsubject:approved\\nto":
+    "b@example.org"} -- canonicalized byte-identically to the three
+    real fields From/Subject/To: an author signature over the first
+    verified as covering the second, headers the author never
+    covered as such. Sorting was also case-sensitive ({"B","a"} and
+    {"b","A"} hashed differently for the same set) and case-variant
+    duplicates ({"From": x, "from": y}) emitted two `from:` lines
+    whose meaning no reader could settle. Now: a name must be an
+    RFC 5322 field name (printable ASCII except ":"), duplicates
+    under case-insensitive comparison raise, sorting is by the
+    lowercased name, values must be strings free of control
+    characters other than tab (folding whitespace still collapses
+    to one space), and each name/value is length-prefixed in the
+    canonical bytes, so no value can forge a following field even
+    if a future caller relaxes the character rules. Raises
+    ValueError on any of these; the bundle verifier turns that
+    into a malformed-bundle rejection.
+    """
+    if not isinstance(headers, dict):
+        raise ValueError("covered headers are not an object")
+    seen = {}
+    for name, value in headers.items():
+        if not isinstance(name, str) or not name or any(
+                not (33 <= ord(ch) <= 57 or 59 <= ord(ch) <= 126)
+                for ch in name):
+            raise ValueError(
+                f"covered header name {name!r} is not an RFC 5322 "
+                "field name (printable ASCII except ':')")
+        if not isinstance(value, str) or any(
+                (ord(ch) < 32 and ch != "\t") or ord(ch) == 127
+                for ch in value):
+            raise ValueError(
+                f"covered header {name!r} value is not a string "
+                "free of control characters")
+        lowered = name.lower()
+        if lowered in seen:
+            raise ValueError(
+                f"covered header {lowered!r} appears more than "
+                "once under case-insensitive comparison")
+        seen[lowered] = " ".join(value.split())
     parts = []
-    for name in sorted(headers):
-        value = " ".join(str(headers[name]).split())
-        parts.append(f"{name.lower()}:{value}")
-    return "\n".join(parts).encode("utf-8")
+    for lowered in sorted(seen):
+        name_bytes = lowered.encode("ascii")
+        value_bytes = seen[lowered].encode("utf-8")
+        parts.append(len(name_bytes).to_bytes(4, "big") + name_bytes
+                     + len(value_bytes).to_bytes(8, "big") + value_bytes)
+    return b"".join(parts)
+
+
+def _framed(data: bytes) -> bytes:
+    """Length-prefix one hash-input field (round 33)."""
+    return len(data).to_bytes(8, "big") + data
 
 
 def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes,
                  freshness_block_hash: bytes | None = None) -> bytes:
-    """H = SHA-256("FE1" || 0x00 || body || 0x00 || headers || 0x00 || att_hashes || 0x00 || [B_F || 0x00] || salt)
+    """H = SHA-256("FE2" || framed(body) || framed(headers) ||
+    count || att_hashes || freshness_flag [|| B_F] || framed(salt))
+
+    Round 33 replaces the FE1 NUL-separated concatenation: a
+    separator byte that field content may itself contain is not a
+    boundary, so bytes could in principle be shifted between body,
+    headers and the attachment-hash run without changing the hash
+    input, and the attachment count / freshness presence were
+    implicit in lengths a presenter also controls. Every field is
+    now length-prefixed, the attachment count and the freshness
+    presence are explicit, and the domain tag is FE2 -- FE1 hashes
+    do not verify under this formula and there is no legacy form,
+    as with the receipt and author-signature upgrades (rounds
+    26-28): accepting both encodings would keep the ambiguous one
+    alive for exactly the bundles an attacker presents.
 
     In the CronoHash issuance form (HASH_TIME_BINDING.md §8) the
     freshness block hash B_F is hashed in as well: the hash then
     commits to the freshness block, so the signed form cannot have
-    been created before block h_F existed. Without freshness the
-    formula is exactly the original one (backward compatible).
+    been created before block h_F existed.
     """
-    att_hashes = b"".join(hashlib.sha256(a).digest() for a in attachments)
+    if freshness_block_hash is not None and (
+            not isinstance(freshness_block_hash, bytes)
+            or len(freshness_block_hash) != 32):
+        raise ValueError("freshness block hash must be 32 bytes")
     data = (
-        b"FE1" + b"\x00"
-        + canonical_body(body) + b"\x00"
-        + covered_headers(headers) + b"\x00"
-        + att_hashes + b"\x00"
+        b"FE2"
+        + _framed(canonical_body(body))
+        + _framed(covered_headers(headers))
+        + len(attachments).to_bytes(8, "big")
+        + b"".join(hashlib.sha256(a).digest() for a in attachments)
+        + (b"\x01" + freshness_block_hash
+           if freshness_block_hash is not None else b"\x00")
+        + _framed(salt)
     )
-    if freshness_block_hash is not None:
-        data += freshness_block_hash + b"\x00"
-    data += salt
     return hashlib.sha256(data).digest()
 
 
@@ -3125,8 +3199,18 @@ def verify_issued_bundle(body, headers, attachments, salt,
     if malformed:
         result["reason"] = f"malformed bundle: {malformed}"
         return result
-    digest = message_hash(body, headers, attachments, salt,
-                          _canonical_hex(freshness["block_hash"], 32))
+    try:
+        digest = message_hash(body, headers, attachments, salt,
+                              _canonical_hex(freshness["block_hash"], 32))
+    except ValueError as exc:
+        # Round 33: a covered-header name that is not an RFC 5322
+        # field name (or a case-variant duplicate, or a control
+        # character in a value) is malformed bundle input, not a
+        # verifier crash -- and never a hash the author could have
+        # meant, since the old encoding let such a name forge
+        # whole covered fields.
+        result["reason"] = f"malformed bundle: {exc}"
+        return result
     leaf = bind_signature(digest, author_signature)
     result["message_hash"] = digest.hex()
     result["author_leaf"] = leaf.hex()
