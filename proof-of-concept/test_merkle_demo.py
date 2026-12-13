@@ -3533,3 +3533,90 @@ def test_anchor_cannot_occupy_coinbase_slot():
         pass
     else:
         raise AssertionError("embed_anchor built a coinbase-slot anchor")
+
+
+def test_anchor_transaction_must_be_final_in_claimed_block():
+    # Round 38: a real anchor transaction with a future locktime
+    # and a non-final sequence is not final in the claimed block --
+    # no node accepts it there -- but reproduced before the fix, it
+    # verified as included with an honest branch (height locktime,
+    # time locktime, and locktime exactly h_A alike). Time
+    # locktimes compare against the median-time-past of the
+    # previous block (BIP 113), so a locktime after that median but
+    # before the block's raw stamp is still not final.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at, median_time_past,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    h_a = 900_026
+
+    def block_with(tx):
+        chain = simulated_chain(900_000, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, h_a)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, h_a, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=h_a)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return chain, anchor
+
+    def anchor_tx(locktime, sequence=0xFFFFFFFD):
+        return build_op_return_anchor_transaction(
+            root, prev_txid=secrets.token_bytes(32),
+            locktime=locktime, sequence=sequence)
+
+    probe = simulated_chain(900_000, 1_700_000_000, 40)
+    mtp_prev = median_time_past(probe, h_a - 1)
+    block_time = header_at(probe, h_a)["time"]
+    assert mtp_prev < block_time
+    for locktime in (h_a, h_a + 10_000, mtp_prev, mtp_prev + 1,
+                     block_time, 2_000_000_000):
+        chain, anchor = block_with(anchor_tx(locktime))
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert not ok and "not final" in why, (locktime, why)
+    # Honest final forms still verify: no locktime, passed height
+    # and time locktimes, and a future locktime with every input
+    # sequence final (the locktime is then ignored by consensus).
+    for tx in (anchor_tx(0), anchor_tx(h_a - 1),
+               anchor_tx(mtp_prev - 1),
+               anchor_tx(h_a + 10_000, sequence=0xFFFFFFFF)):
+        chain, anchor = block_with(tx)
+        ok, why = verify_anchor_inclusion(anchor, chain,
+                                          require_real_tx=True)
+        assert ok, why
+    # A time locktime without the median window supplied is
+    # uncheckable, never silently final.
+    chain, anchor = block_with(anchor_tx(mtp_prev - 1))
+    short = [h for h in chain if h["height"] >= h_a - 5]
+    ok, why = verify_anchor_inclusion(anchor, short,
+                                      require_real_tx=True)
+    assert not ok and "uncheckable" in why
+    # The constructor refuses to model the impossible block, and
+    # the builder refuses out-of-range locktime/sequence values.
+    try:
+        embed_anchor(simulated_chain(900_000, 1_700_000_000, 40),
+                     h_a, root, tx_bytes=anchor_tx(h_a + 10_000))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("embed_anchor built a non-final anchor")
+    for kwargs in ({"locktime": -1}, {"locktime": 2 ** 32},
+                   {"sequence": -1}, {"sequence": True}):
+        try:
+            build_op_return_anchor_transaction(
+                root, prev_txid=secrets.token_bytes(32), **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"builder accepted {kwargs}")

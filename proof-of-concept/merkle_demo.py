@@ -2542,6 +2542,10 @@ def build_op_return_anchor_transaction(root: bytes, prev_txid: bytes,
         raise ValueError("previous txid must be 32 nonzero bytes")
     if not _is_int(prev_vout) or not (0 <= prev_vout < 0xFFFFFFFF):
         raise ValueError("previous vout out of range")
+    if not _is_int(sequence) or not (0 <= sequence <= 0xFFFFFFFF):
+        raise ValueError("sequence out of range")
+    if not _is_int(locktime) or not (0 <= locktime <= 0xFFFFFFFF):
+        raise ValueError("locktime out of range")
     if change_value and not change_script:
         raise ValueError("change value needs a change script")
     if not (0 <= change_value <= _MAX_MONEY_SAT):
@@ -2566,6 +2570,59 @@ def build_op_return_anchor_transaction(root: bytes, prev_txid: bytes,
         raw += varint(len(script)) + script
     raw += locktime.to_bytes(4, "little")
     return raw
+
+
+_LOCKTIME_THRESHOLD = 500_000_000  # below: block height; at/above: Unix time
+_SEQUENCE_FINAL = 0xFFFFFFFF
+
+
+def _anchor_tx_final_at(parsed: dict, height: int,
+                        chain: list[dict]) -> tuple[bool, str]:
+    """Consensus finality of a real anchor tx in block `height` (round 38).
+
+    A transaction whose locktime has not yet been reached, with at
+    least one non-final input sequence, is not final and no node
+    accepts it in that block -- however honest its Merkle branch is.
+    Height locktimes compare against the block height; time
+    locktimes compare against the median-time-past of the PREVIOUS
+    block (BIP 113), not the anchor block's raw, miner-chosen stamp:
+    a locktime between that median and the stamp is still not final.
+    Locktime zero, a locktime already passed, and the all-final-
+    sequences form are final. A time locktime whose median window
+    was not supplied is uncheckable and rejects: in the full bundle
+    the relied-on range (h_F - 10 .. h_A + K_A, gap >= 1) always
+    covers the median window ending at h_A - 1, so an honest bundle
+    can always show it.
+    """
+    locktime = parsed["locktime"]
+    if locktime == 0 or all(
+            txin["sequence"] == _SEQUENCE_FINAL
+            for txin in parsed["inputs"]):
+        return True, ""
+    if locktime < _LOCKTIME_THRESHOLD:
+        if locktime < height:
+            return True, ""
+        return False, (f"anchor transaction is not final in block "
+                       f"{height}: its height locktime {locktime} "
+                       "has not been reached and an input sequence "
+                       "is non-final, so no consensus node accepts "
+                       "it in that block")
+    try:
+        mtp_prev = median_time_past(chain, height - 1)
+    except ValueError:
+        return False, (f"anchor transaction carries a time locktime "
+                       f"({locktime}) but the supplied headers do not "
+                       f"cover the median-time-past window ending at "
+                       f"h_A - 1 ({height - 1}), so its finality in "
+                       "the claimed block is uncheckable")
+    if locktime < mtp_prev:
+        return True, ""
+    return False, (f"anchor transaction is not final in block "
+                   f"{height}: its time locktime {locktime} has not "
+                   f"been reached by the median-time-past of the "
+                   f"previous block ({mtp_prev}, BIP 113) and an "
+                   "input sequence is non-final, so no consensus "
+                   "node accepts it in that block")
 
 
 def tx_merkle_root(txids: list[bytes]) -> bytes:
@@ -2654,7 +2711,13 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
             raise ValueError("anchor transaction does not carry the "
                              "root in exactly one canonical OP_RETURN "
                              "output")
-        anchor_txid = parse_bitcoin_transaction(tx)["txid"]
+        parsed_tx = parse_bitcoin_transaction(tx)
+        anchor_txid = parsed_tx["txid"]
+        # Round 38: the honest constructor does not model a block
+        # containing a transaction that is not final there.
+        final, why = _anchor_tx_final_at(parsed_tx, height, chain)
+        if not final:
+            raise ValueError(why)
     coinbase = _dsha256(b"sim-coinbase" + height.to_bytes(8, "big"))
     others = [coinbase] + list(other_txids or [])
     # Round 37: index 0 is the coinbase slot. The first transaction
@@ -2784,6 +2847,15 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
+        # Round 38: inclusion is not finality. Reproduced before
+        # the fix, a real anchor transaction with a future height
+        # or time locktime (non-final sequence) embedded with an
+        # honest branch verified as included in a block no node
+        # could accept it in. Same class as rounds 34-37: evidence
+        # shaped like a block no node accepts must not verify.
+        final, why = _anchor_tx_final_at(parsed, h_a, chain)
+        if not final:
+            return False, why, False
         computed_txid, real_tx = parsed["txid"], True
     if not hmac.compare_digest(computed_txid, claimed_txid):
         return False, "anchor txid does not match the anchor transaction", False
@@ -2828,6 +2900,14 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     block no consensus node accepts; it rejects however well the
     branch leads to the header's Merkle root. The same check
     covers the receipt anchor, which shares this inclusion path.
+
+    Round 38: a real anchor transaction must also be FINAL in the
+    claimed block -- locktime zero or already passed (height
+    locktimes against h_A, time locktimes against the
+    median-time-past of h_A - 1 per BIP 113, never the raw stamp),
+    or every input sequence final. A future-locked anchor with an
+    honest branch previously verified as included in a block that
+    cannot contain it.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx)
