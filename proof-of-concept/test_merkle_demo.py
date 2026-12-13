@@ -4755,13 +4755,14 @@ def test_anchor_scriptsig_guaranteed_stack_depth_rejects():
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # Pushes inside a conditional may never execute, and a
-    # depth an unmodelled opcode completes (OP_SWAP is net
-    # zero, but unmodelled here) resets the guarantee --
-    # both still verify, the stated incompleteness.
+    # depth an unmodelled opcode completes (OP_EQUAL, net
+    # minus one but unmodelled here; OP_SWAP joined the
+    # priced set in round 50) resets the guarantee -- both
+    # still verify, the stated incompleteness.
     for script_sig in (b"\x00\x63" + push * 1001 + b"\x68",
                        b"\x51\x63\x51\x67" + push * 1001
                        + b"\x68",
-                       push * 1000 + b"\x7c" + push):  # OP_SWAP
+                       push * 1000 + b"\x87" + push):  # OP_EQUAL
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same pushes in the change output's scriptPubKey --
@@ -4769,5 +4770,123 @@ def test_anchor_scriptsig_guaranteed_stack_depth_rejects():
     tx = build_op_return_anchor_transaction(
         root, prev, change_value=1000,
         change_script=push * 1001)
+    ok, why = verdict(tx)
+    assert ok, why
+
+
+def test_anchor_scriptsig_stack_opcode_deltas_reject():
+    # Round 50: the remaining stack-manipulation opcodes
+    # have a fixed net effect on the combined main-plus-alt
+    # count whenever they succeed, so round 49's guaranteed
+    # floor prices them instead of resetting: OP_3DUP +3,
+    # OP_2DUP / OP_2OVER +2, OP_OVER / OP_TUCK / OP_DEPTH /
+    # OP_SIZE +1, the reorder forms (OP_SWAP / OP_2SWAP /
+    # OP_ROT / OP_2ROT), OP_PICK (index out, copy in) and
+    # OP_IFDUP (duplicates only a nonzero top) never shrink
+    # the floor, OP_NIP / OP_ROLL -1, OP_2DROP -2.
+    # Reproduced before the fix: 999 pushes then OP_2DUP,
+    # 998 then OP_3DUP, 999 then OP_2OVER, 1,000 then
+    # OP_OVER / OP_TUCK / OP_DEPTH / OP_SIZE, and 1,000
+    # pushes, OP_SWAP and one more push each verified as
+    # included past the 1,000-element limit. Exactly 1,000
+    # through the same opcodes, growth inside a conditional
+    # (may never execute), a depth only an unmodelled opcode
+    # completes, and the same shapes in the change output's
+    # scriptPubKey still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        if len(script_sig) >= 253:
+            varint = b"\xfd" + len(script_sig).to_bytes(
+                2, "little")
+        else:
+            varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "necessarily exceeds the stack size limit")
+
+    push = b"\x51"  # OP_1
+    for script_sig in (
+            push * 999 + b"\x6e",        # OP_2DUP
+            push * 998 + b"\x6f",        # OP_3DUP
+            push * 999 + b"\x70",        # OP_2OVER
+            push * 1000 + b"\x78",       # OP_OVER
+            push * 1000 + b"\x7d",       # OP_TUCK
+            push * 1000 + b"\x74",       # OP_DEPTH
+            push * 1000 + b"\x82",       # OP_SIZE
+            push * 1000 + b"\x7c" + push,   # OP_SWAP
+            push * 1000 + b"\x72" + push,   # OP_2SWAP
+            push * 1000 + b"\x7b" + push,   # OP_ROT
+            push * 1000 + b"\x71" + push,   # OP_2ROT
+            push * 1000 + b"\x79" + push,   # OP_PICK
+            push * 1000 + b"\x73" + push,   # OP_IFDUP
+            push * 1000 + b"\x77" + push * 2,  # OP_NIP priced
+            push * 1000 + b"\x7a" + push * 2,  # OP_ROLL priced
+            push * 1000 + b"\x6d" + push * 3):  # OP_2DROP
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "stack" in why and "1000" in why, why
+    embed_refuses(with_scriptsig(push * 999 + b"\x6e"))
+    embed_refuses(with_scriptsig(push * 1000 + b"\x7c" + push))
+    # Exactly at the limit through the same opcodes still
+    # verifies, including the shrinking forms making room.
+    for script_sig in (push * 998 + b"\x6e",
+                       push * 997 + b"\x6f",
+                       push * 999 + b"\x78",
+                       push * 1000 + b"\x7c",
+                       push * 999 + b"\x00\x73",  # OP_0, OP_IFDUP
+                       push * 1000 + b"\x77" + push,
+                       push * 1000 + b"\x6d" + push * 2):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # Growth inside a conditional may never execute, and an
+    # unmodelled opcode still resets the guarantee.
+    for script_sig in (b"\x00\x63" + push * 999 + b"\x6e\x68",
+                       push * 1000 + b"\x87" + push):  # OP_EQUAL
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same shape in the change output's scriptPubKey --
+    # not executed at creation -- still verifies.
+    tx = build_op_return_anchor_transaction(
+        root, prev, change_value=1000,
+        change_script=push * 999 + b"\x6e")
     ok, why = verdict(tx)
     assert ok, why

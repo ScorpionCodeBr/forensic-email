@@ -2597,6 +2597,39 @@ _OP_TOALTSTACK = 0x6B
 _OP_FROMALTSTACK = 0x6C
 _OP_DROP = 0x75
 _OP_DUP = 0x76
+# Round 50: the remaining stack-manipulation opcodes have a
+# fixed net effect on the combined count whenever they
+# succeed (an underflow or bad index fails, invalid anyway),
+# so the floor prices them too instead of resetting: OP_3DUP
+# adds three, OP_2DUP / OP_2OVER two, OP_OVER / OP_TUCK /
+# OP_DEPTH / OP_SIZE one; OP_SWAP / OP_2SWAP / OP_ROT /
+# OP_2ROT only reorder, OP_PICK pops its index and pushes a
+# copy, and OP_IFDUP duplicates only a nonzero top, so each
+# guarantees no decrease; OP_NIP and OP_ROLL (which pops its
+# index and moves the element) remove one, OP_2DROP two.
+# Reproduced before the fix: 999 pushes then OP_2DUP, 998
+# then OP_3DUP, 999 then OP_2OVER, and 1,000 then OP_OVER,
+# OP_TUCK, OP_DEPTH or OP_SIZE each verified as included
+# past the limit, as did 1,000 pushes, OP_SWAP and one more
+# push -- the shape round 49 recorded as still verifying.
+_STACK_OPCODE_DELTAS = {
+    0x6D: -2,  # OP_2DROP
+    0x6E: 2,   # OP_2DUP
+    0x6F: 3,   # OP_3DUP
+    0x70: 2,   # OP_2OVER
+    0x71: 0,   # OP_2ROT
+    0x72: 0,   # OP_2SWAP
+    0x73: 0,   # OP_IFDUP (floor: may add one, never removes)
+    0x74: 1,   # OP_DEPTH
+    0x77: -1,  # OP_NIP
+    0x78: 1,   # OP_OVER
+    0x79: 0,   # OP_PICK (index out, copy in)
+    0x7A: -1,  # OP_ROLL (index out, element moved)
+    0x7B: 0,   # OP_ROT
+    0x7C: 0,   # OP_SWAP
+    0x7D: 1,   # OP_TUCK
+    0x82: 1,   # OP_SIZE
+}
 _OP_CHECKSIG = 0xAC
 _OP_CHECKSIGVERIFY = 0xAD
 _OP_CHECKMULTISIG = 0xAE
@@ -2663,8 +2696,14 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     combined main-plus-alt count unchanged, while any other
     depth-zero opcode and every conditional reset the
     guarantee to zero (unmodelled pops, unexecuted branches).
-    A guaranteed depth past 1,000 elements fails execution
-    whatever output is spent; exactly 1,000 still passes.
+    Round 50 prices the remaining stack-manipulation opcodes
+    by their fixed net effect (OP_2DUP / OP_3DUP / OP_2OVER /
+    OP_OVER / OP_TUCK / OP_DEPTH / OP_SIZE grow the floor,
+    the reorder forms and OP_PICK / OP_IFDUP never shrink
+    it, OP_NIP / OP_ROLL / OP_2DROP shrink it) instead of
+    resetting at them. A guaranteed depth past 1,000
+    elements fails execution whatever output is spent;
+    exactly 1,000 still passes.
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
@@ -2756,6 +2795,9 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                 elif opcode in (_OP_NOP, _OP_TOALTSTACK,
                                 _OP_FROMALTSTACK):
                     stack_delta = 0
+                elif opcode in _STACK_OPCODE_DELTAS:
+                    # Round 50: fixed net stack effect.
+                    stack_delta = _STACK_OPCODE_DELTAS[opcode]
                 else:
                     stack_reset = True
         if element is not None and element > _MAX_SCRIPT_ELEMENT_SIZE:
@@ -3213,7 +3255,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     more push, each reproduced as verifying before the fix --
     fails execution whatever output is spent; exactly 1,000,
     pushes inside a conditional and pushes in an output
-    script still verify.
+    script still verify. Round 50 prices the remaining
+    stack-manipulation opcodes by fixed net effect instead
+    of resetting at them, so 999 pushes then OP_2DUP, 998
+    then OP_3DUP, 1,000 then OP_OVER / OP_DEPTH, and 1,000
+    pushes, OP_SWAP and one more push -- each reproduced as
+    verifying before the fix -- now reject too.
     What stays unchecked needs context
     this verifier does not have: input existence and value,
     signatures, relative locktimes (BIP 68), coinbase maturity,
@@ -3314,7 +3361,9 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # stack depth past 1,000 elements fails execution, priced
     # from depth-zero pushes / OP_DUP / OP_DROP / alt-stack
     # moves alone, with every conditional and unmodelled
-    # opcode resetting the guarantee.
+    # opcode resetting the guarantee. Round 50 joins them
+    # too: the remaining stack-manipulation opcodes are
+    # priced by fixed net effect, not reset at.
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(txin["script_sig"])
         if violation is not None:
@@ -3425,7 +3474,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-49: nor a block containing an
+        # Rounds 39-50: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -3579,7 +3628,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-49: inclusion is not intrinsic
+        # Rounds 39-50: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
@@ -3728,7 +3777,9 @@ def verify_anchor_inclusion(anchor: dict, chain: list[dict],
     priced from depth-zero pushes, OP_DUP, OP_DROP and
     alt-stack moves, reset by conditionals and unmodelled
     opcodes -- passes 1,000 elements; exactly 1,000 and
-    pushes inside a conditional still verify.
+    pushes inside a conditional still verify. Round 50
+    prices the remaining stack-manipulation opcodes by
+    fixed net effect in that floor.
     """
     ok, why, _ = _verify_anchor_inclusion_detail(
         anchor, chain, require_real_tx=require_real_tx,
