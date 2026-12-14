@@ -3876,7 +3876,17 @@ def _false_result_fails(script: bytes, pos: int,
     non-DER element the encoding check refuses,
     exactly the canonical unknown result's two
     readings, with a depth at offset >= 1 known
-    non-empty. Anything the
+    non-empty. Round 93 reads a depth element as a
+    multisig count where its offset alone decides:
+    the value is the unknown base (never negative)
+    plus the offset, so a key count at offset >= 21
+    is necessarily past the 20-key limit and a
+    signature count at an offset past the known key
+    count necessarily exceeds it -- either fails
+    execution whatever the base, while a count
+    whose offset leaves a legal value for some base
+    (key count at offset <= 20, signature count at
+    offset <= keys) still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4634,8 +4644,9 @@ def _false_result_fails(script: bytes, pos: int,
             # signature count under the resolved layout
             # and forks it the same way, so both counts
             # canonical fork in turn. A count of unknown
-            # bytes or a depth element stays unread
-            # below.
+            # bytes stays unread below; a depth-element
+            # count is read there where its offset alone
+            # puts it past the legal range (round 93).
             undecided = []
             for i in range(2):
                 if not executing[i] or not stacks[i]:
@@ -4678,10 +4689,18 @@ def _false_result_fails(script: bytes, pos: int,
             # operands, read per case like round 84's
             # check. Both counts simulated constants pop
             # exactly dummy + signatures + counts + keys;
-            # a count that is unknown bytes
-            # or a depth element, or operands reaching
-            # below the simulated stack, claims
-            # nothing. Round 92: a depth element in
+            # a count that is unknown bytes, or operands
+            # reaching below the simulated stack, claims
+            # nothing. Round 93: a depth element as a
+            # count is the unknown base (never negative)
+            # plus its offset, so a key count at offset
+            # >= 21 necessarily exceeds the 20-key limit
+            # and a signature count at an offset past
+            # the known key count necessarily exceeds
+            # it; either fails execution whatever the
+            # base, while an offset leaving a legal
+            # value for some base stays unread.
+            # Round 92: a depth element in
             # a signature or key slot is read like
             # the canonical unknown result -- at
             # most two bytes whatever the unknown
@@ -4724,8 +4743,12 @@ def _false_result_fails(script: bytes, pos: int,
                     outcomes.append("unread")
                     continue
                 keys_element = stack[-1]
-                if _unknown_element(keys_element) \
-                        or isinstance(keys_element, tuple):
+                if isinstance(keys_element, tuple):
+                    outcomes.append(
+                        "fail" if keys_element[1]
+                        > _MAX_MULTISIG_KEYS else "unread")
+                    continue
+                if _unknown_element(keys_element):
                     outcomes.append("unread")
                     continue
                 if len(keys_element) > 4:
@@ -4739,8 +4762,12 @@ def _false_result_fails(script: bytes, pos: int,
                     outcomes.append("unread")
                     continue
                 sigs_element = stack[-2 - keys]
-                if _unknown_element(sigs_element) \
-                        or isinstance(sigs_element, tuple):
+                if isinstance(sigs_element, tuple):
+                    outcomes.append(
+                        "fail" if sigs_element[1] > keys
+                        else "unread")
+                    continue
+                if _unknown_element(sigs_element):
                     outcomes.append("unread")
                     continue
                 if len(sigs_element) > 4:
