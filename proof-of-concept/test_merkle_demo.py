@@ -4992,7 +4992,8 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
             push * 1000 + b"\xac" + push * 2,    # OP_CHECKSIG
             push * 1000 + b"\x88" + push * 3,    # EQUALVERIFY
             push * 1000 + b"\x9d" + push * 3,    # NUMEQUALVERIFY
-            push * 998 + b"\x51\x21\x02" + _GENERATOR_X
+            push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+            + b"\x21\x02" + _GENERATOR_X
             + b"\xad" + push * 3,    # CHECKSIGVERIFY
             push * 1000 + b"\xa5" + push * 3):   # OP_WITHIN
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5008,7 +5009,8 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
                        push * 1000 + b"\x93" + push,
                        push * 1000 + b"\xac" + push,
                        push * 1000 + b"\xa5" + push * 2,
-                       push * 998 + b"\x51\x21\x02" + _GENERATOR_X
+                       push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+                       + b"\x21\x02" + _GENERATOR_X
                        + b"\xad" + push * 2):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
@@ -5018,9 +5020,11 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
     # count read off the stack -- still resets the
     # guarantee. (Plain pushes under the form made its
     # counts known, and since round 58 its malformed key
-    # makes the VERIFY form fail outright.)
-    unknown_count = (push * 998 + b"\x51\x21\x02"
-                     + _GENERATOR_X + b"\xac")
+    # makes the VERIFY form fail outright; the signature
+    # is a possible one, strict-DER r = s = 1, since
+    # round 61.)
+    unknown_count = (push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+                     + b"\x21\x02" + _GENERATOR_X + b"\xac")
     for script_sig in (b"\x00\x63" + push * 1000 + b"\xa8"
                        + push + b"\x68",
                        unknown_count + b"\xae" + push,
@@ -5404,11 +5408,13 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # the signature-result forms here used a malformed
     # one-byte key until round 58 made that result a
     # known false; they now sign against a well-formed
-    # key, which stays undecidable.)
+    # key, and since round 61 with a possible signature
+    # -- strict-DER r = s = 1 -- which stays
+    # undecidable.)
     for script_sig in (b"\x51\xa8\x69",
                        b"\x06\x01\x02\x03\x04\x05\x06\xb1",
-                       b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x00\x69\x68",
-                       b"\x00\x00\x51\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
+                       b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\x63\x00\x69\x68",
+                       b"\x00\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5620,12 +5626,13 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
         # 1-of-1: unknown result, exact pop count (the
         # key is well-formed; a malformed one is a known
         # false since round 58).
-        b"\x00\x51\x51\x21\x02" + _GENERATOR_X
-        + b"\x51\xae\x75\x00\x69": "OP_VERIFY",
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x21\x02"
+        + _GENERATOR_X + b"\x51\xae\x75\x00\x69":
+            "OP_VERIFY",
         # VERIFY form: if the check passes, the known
         # false below is what OP_VERIFY meets.
-        b"\x00\x00\x51\x51\x21\x02" + _GENERATOR_X
-        + b"\x51\xaf\x69": "OP_VERIFY",
+        b"\x00\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x21\x02"
+        + _GENERATOR_X + b"\x51\xaf\x69": "OP_VERIFY",
         b"\x00\x00\x00\xaf\x00\x69": "OP_VERIFY",
     }
     for script_sig, name in named.items():
@@ -5640,8 +5647,8 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
     # ending decidability before a known-false shape.
     for script_sig in (b"\x00\x00\x00\xae\x75",
                        b"\x00\x00\x00\xae\x69",
-                       b"\x00\x51\x51\x21\x02" + _GENERATOR_X + b"\x51\xae\x63\x6a\x68",
-                       b"\x00\x00\x51\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
+                       b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x21\x02" + _GENERATOR_X + b"\x51\xae\x63\x6a\x68",
+                       b"\x00\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5769,7 +5776,7 @@ def test_anchor_scriptsig_known_hash_digest_rejects():
             b"\x51\xa9\x14" + hash160_of_1 + b"\x88",
             b"\x51\xa8\x82\x01\x20\x88",
             b"\x51\xa8\x69",
-            b"\x51\x21\x02" + _GENERATOR_X + b"\xac\xa8\x8b"):
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\xa8\x8b"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5888,15 +5895,16 @@ def test_anchor_scriptsig_known_false_signature_check_rejects():
     embed_refuses(with_scriptsig(b"\x00" + key + b"\xad"))
     embed_refuses(with_scriptsig(
         b"\x00\x00\x51" + key + b"\x51\xaf"))
-    # Shapes that still verify: a non-empty signature
-    # against a well-formed or hybrid key (undecidable
-    # without the spent output), the known false negated,
+    # Shapes that still verify: a possible signature
+    # (strict-DER r = s = 1 since round 61) against a
+    # well-formed or hybrid key (undecidable without
+    # the spent output), the known false negated,
     # and a 1-of-2 form where one key could still match.
     for script_sig in (
-            b"\x51" + key + b"\xad",
-            b"\x51" + hybrid + b"\xac\x69",
+b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + key + b"\xad",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid + b"\xac\x69",
             b"\x00" + key + b"\xac\x91\x69",
-            b"\x00\x51\x51" + b"\x51" + key + b"\x52\xaf"):
+            b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + b"\x51" + key + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -6010,17 +6018,18 @@ def test_anchor_scriptsig_off_curve_key_check_rejects():
     embed_refuses(with_scriptsig(b"\x51" + off_curve + b"\xad"))
     embed_refuses(with_scriptsig(
         b"\x00\x51\x51" + off_curve + b"\x51\xaf"))
-    # Shapes that still verify: a non-empty signature
-    # against a key naming a real point, compressed,
+    # Shapes that still verify: a possible signature
+    # (strict-DER r = s = 1 since round 61) against a
+    # key naming a real point, compressed,
     # uncompressed or hybrid (undecidable without the
     # spent output), the known false negated, and a
     # 1-of-2 form where one key could still match.
     for script_sig in (
-            b"\x51" + key + b"\xad",
-            b"\x51" + uncompressed + b"\xac\x69",
-            b"\x51" + hybrid + b"\xac\x69",
+b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + key + b"\xad",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + uncompressed + b"\xac\x69",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid + b"\xac\x69",
             b"\x51" + off_curve + b"\xac\x91\x69",
-            b"\x00\x51\x51" + off_curve + key + b"\x52\xaf"):
+            b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + key + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -6140,16 +6149,17 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
         with_scriptsig(b"\x51" + mismatch_even + b"\xad"))
     embed_refuses(with_scriptsig(
         b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"))
-    # Shapes that still verify: a non-empty signature
-    # against a hybrid key whose parity agrees, even
+    # Shapes that still verify: a possible signature
+    # (strict-DER r = s = 1 since round 61) against a
+    # hybrid key whose parity agrees, even
     # or odd (undecidable without the spent output),
     # the known false negated, and a 1-of-2 form where
     # one key could still match.
     for script_sig in (
-            b"\x51" + hybrid_even + b"\xad",
-            b"\x51" + hybrid_odd + b"\xac\x69",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid_even + b"\xad",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid_odd + b"\xac\x69",
             b"\x51" + mismatch_even + b"\xac\x91\x69",
-            b"\x00\x51\x51" + mismatch_even + key + b"\x52\xaf"):
+            b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_even + key + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -6159,6 +6169,162 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
     assert ok, why
     for change in (b"\x51" + mismatch_even + b"\xad",
                    b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_impossible_signature_rejects():
+    # Round 61: a signature that cannot verify from
+    # its own bytes leaves a known false, not an
+    # unknown placeholder. The last byte is the
+    # sighash flag, so the DER form before it must
+    # carry two integers, r and s, each at least one
+    # nonzero byte: a known signature shorter than 9
+    # bytes either does not parse under any era's
+    # parser or names a zero scalar. A strict-DER
+    # signature -- the encoding every era parses
+    # identically -- whose r or s is zero or at or
+    # past the curve order fails ECDSA verification
+    # itself, which requires both scalars in
+    # [1, n - 1]. A non-strict encoding stays
+    # undecidable (the lax parser and pre-strict eras
+    # accept some), and so does a high s (eras
+    # without the low-s rule verify it). Reproduced
+    # before the fix: OP_1 as the signature against a
+    # well-formed key under OP_CHECKSIGVERIFY, a
+    # strict-DER r = 0 signature against the same
+    # key, and a 1-of-1 multisig form requiring the
+    # OP_1 signature each verified as included with
+    # an honest branch. An output script is not
+    # executed at creation, so those shapes still
+    # verify there.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_028
+    order = int("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6"
+                "AF48A03BBFD25E8CD0364141", 16)
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+
+    def der_push(r_bytes, s_bytes):
+        # Strict-DER signature plus sighash flag, pushed.
+        sig = (b"\x30" + bytes([len(r_bytes) + len(s_bytes) + 4])
+               + b"\x02" + bytes([len(r_bytes)]) + r_bytes
+               + b"\x02" + bytes([len(s_bytes)]) + s_bytes
+               + b"\x01")
+        return bytes([len(sig)]) + sig
+
+    possible = der_push(b"\x01", b"\x01")       # r = s = 1
+    r_zero = der_push(b"\x00", b"\x01")
+    s_zero = der_push(b"\x01", b"\x00")
+    # r / s at the curve order, sign-padded to 33 bytes.
+    at_order = b"\x00" + order.to_bytes(32, "big")
+    r_at_order = der_push(at_order, b"\x01")
+    s_at_order = der_push(b"\x01", at_order)
+    # High s, one below the order: verifies in eras
+    # without the low-s rule, so still undecidable.
+    high_s = der_push(
+        b"\x01", b"\x00" + (order - 1).to_bytes(32, "big"))
+    # Non-strict encodings the lax parser still reads
+    # as r = 1 / r = 129: undecidable here.
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    negative_r = b"\x09\x30\x06\x02\x01\x81\x02\x01\x01\x01"
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a signature that cannot verify")
+
+    named = {
+        # Sighash flag only, and an 8-byte signature:
+        # too short to carry two nonzero scalars.
+        b"\x51" + key + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x51" + key + b"\xac\x69": "OP_VERIFY",
+        b"\x08\x30\x05\x02\x01\x01\x02\x01\x01"
+        + key + b"\xad": "OP_CHECKSIGVERIFY",
+        # Strict-DER scalars outside [1, n - 1].
+        r_zero + key + b"\xad": "OP_CHECKSIGVERIFY",
+        s_zero + key + b"\xac\x69": "OP_VERIFY",
+        r_at_order + key + b"\xad": "OP_CHECKSIGVERIFY",
+        s_at_order + key + b"\xad": "OP_CHECKSIGVERIFY",
+        # The known false makes the ELSE branch decidable.
+        b"\x51" + key + b"\xac\x63\x51\x67\x6a\x68":
+            "OP_RETURN",
+        # 1-of-1 multisig requiring an impossible
+        # signature, and 2-of-2 with one of two.
+        b"\x00\x51\x51" + key + b"\x51\xae\x69":
+            "OP_VERIFY",
+        b"\x00" + r_zero + b"\x51" + key + b"\x51\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+        b"\x00" + possible + b"\x51\x52" + key + key
+        + b"\x52\xaf": "OP_CHECKMULTISIGVERIFY",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x51" + key + b"\xad"))
+    embed_refuses(with_scriptsig(
+        b"\x00\x51\x51" + key + b"\x51\xaf"))
+    # Shapes that still verify: a possible signature,
+    # a high s, non-strict encodings the lax parser
+    # reads, the known false negated, and a 1-of-2
+    # form requiring the possible signature.
+    for script_sig in (
+            possible + key + b"\xad",
+            high_s + key + b"\xac\x69",
+            padded_r + key + b"\xad",
+            negative_r + key + b"\xad",
+            b"\x51" + key + b"\xac\x91\x69",
+            b"\x00" + possible + b"\x51" + key + key
+            + b"\x52\xaf"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\x51\xad"))
+    assert ok, why
+    for change in (b"\x51" + key + b"\xad",
+                   r_zero + key + b"\xad"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)

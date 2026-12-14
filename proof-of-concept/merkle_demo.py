@@ -2958,6 +2958,32 @@ _OP_DEPTH = 0x74
 # a 1-of-1 multisig form with that key under
 # OP_VERIFY, each verified as included with an honest
 # branch.
+# Round 61: a signature that cannot verify from its
+# own bytes no longer leaves a placeholder either.
+# The last byte is the sighash flag, so what precedes
+# it must carry two integers, r and s, each at least
+# one nonzero byte under any parsing: a known
+# signature shorter than 9 bytes (the empty and
+# sighash-only forms included) either does not parse
+# or names a zero scalar. And a strict-DER signature
+# -- the one encoding every era parses identically --
+# whose r or s is zero or at or past the curve order
+# fails ECDSA verification itself, which requires
+# both scalars in [1, n - 1], whatever transaction is
+# signed and whatever key it is checked against. A
+# non-strict encoding stays a placeholder: the lax
+# parser and pre-strict eras accept some of those,
+# and a high s verifies in eras without the low-s
+# rule. So the known-false reading of rounds 58-60
+# extends to such a signature, in OP_CHECKSIG, its
+# VERIFY form and the required signatures of a
+# known-count multisig form. Reproduced before the
+# fix: scriptSigs carrying OP_1 as the signature
+# against a well-formed key under OP_CHECKSIGVERIFY,
+# a strict-DER r = 0 signature against the same key,
+# and a 1-of-1 multisig form requiring the OP_1
+# signature each verified as included with an honest
+# branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3133,6 +3159,9 @@ def _hash_opcode_digest(opcode: int, element: bytes) -> bytes:
 
 
 _SECP256K1_FIELD_PRIME = 2 ** 256 - 2 ** 32 - 977
+_SECP256K1_ORDER = int(
+    "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03B"
+    "BFD25E8CD0364141", 16)
 
 
 def _pubkey_form_possible(element) -> bool:
@@ -3175,14 +3204,71 @@ def _pubkey_form_possible(element) -> bool:
     return False
 
 
-def _checksig_known_false(signature, public_key) -> bool:
-    """Rounds 58-60: a check that cannot pass, from the bytes.
+def _signature_form_possible(element) -> bool:
+    """Could this element be a signature that verifies?
 
-    An empty signature never verifies, and neither does
-    any signature against a malformed, off-curve or
-    parity-mismatched hybrid public key.
+    Round 61: an unknown element counts as possible.
+    A known element shorter than 9 bytes cannot: the
+    last byte is the sighash flag, and the DER form
+    before it needs a sequence tag and length, two
+    integer tags and lengths, and at least one
+    nonzero byte each for r and s -- 8 bytes -- so a
+    shorter element either does not parse under any
+    era's parser or names a zero scalar, and ECDSA
+    verification requires both scalars in [1, n - 1].
+    A strict-DER element (the encoding every era
+    parses identically) whose r or s is zero or at
+    or past the curve order fails that same range
+    check. Anything else stays possible: a
+    non-strict encoding may still parse under the
+    lax parser or a pre-strict era, and a high s
+    verifies in eras without the low-s rule.
     """
-    return (signature == b""
+    if element is None:
+        return True
+    if len(element) < 9:
+        return False
+    # Strict-DER structure; a deviation is not decided
+    # here, for the reasons above.
+    if element[0] != 0x30 or element[1] != len(element) - 3:
+        return True
+    len_r = element[3]
+    if 5 + len_r >= len(element):
+        return True
+    len_s = element[5 + len_r]
+    if len_r + len_s + 7 != len(element):
+        return True
+    if element[2] != 0x02 or element[4 + len_r] != 0x02:
+        return True
+    if len_r == 0 or len_s == 0:
+        return True
+    r_bytes = element[4:4 + len_r]
+    s_bytes = element[6 + len_r:6 + len_r + len_s]
+    # Minimal positive encoding: no negative integer,
+    # no null byte at the start unless the next byte
+    # has its highest bit set.
+    for value in (r_bytes, s_bytes):
+        if value[0] & 0x80:
+            return True
+        if (len(value) > 1 and value[0] == 0x00
+                and not value[1] & 0x80):
+            return True
+    r = int.from_bytes(r_bytes, "big")
+    s_value = int.from_bytes(s_bytes, "big")
+    return (1 <= r < _SECP256K1_ORDER
+            and 1 <= s_value < _SECP256K1_ORDER)
+
+
+def _checksig_known_false(signature, public_key) -> bool:
+    """Rounds 58-61: a check that cannot pass, from the bytes.
+
+    A signature that cannot verify from its own bytes
+    (empty, too short, or strict-DER with r or s
+    outside [1, n - 1]) never verifies, and neither
+    does any signature against a malformed, off-curve
+    or parity-mismatched hybrid public key.
+    """
+    return (not _signature_form_possible(signature)
             or not _pubkey_form_possible(public_key))
 
 
@@ -3216,6 +3302,11 @@ def _known_stack_step(opcode: int, pushed, main: list,
     off-curve public key (no such point) reads the
     same way. Round 60: so does a hybrid key whose
     header parity disagrees with its y coordinate.
+    Round 61: a known signature that cannot verify
+    from its own bytes -- shorter than 9 bytes, or
+    strict-DER with r or s outside [1, n - 1] -- reads
+    the same way, in the check and in a known-count
+    multisig form's required signatures.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3385,19 +3476,23 @@ def _known_stack_step(opcode: int, pushed, main: list,
         if main[-1] is not None:
             main[-1] = _hash_opcode_digest(opcode, main[-1])
     elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
-        # Rounds 58-60: an empty signature or a
-        # malformed, off-curve or parity-mismatched
-        # hybrid public key cannot
-        # verify, so the result is a known false and
-        # the VERIFY form fails here.
+        # Rounds 58-61: a signature that cannot verify
+        # from its own bytes, or a malformed, off-curve
+        # or parity-mismatched hybrid public key,
+        # cannot verify, so the result is a known false
+        # and the VERIFY form fails here.
         signature, public_key = main[-2], main[-1]
         del main[-2:]
         if _checksig_known_false(signature, public_key):
-            reason = ("an empty signature"
-                      if signature == b""
-                      else "a malformed, off-curve or "
-                           "parity-mismatched hybrid "
-                           "public key")
+            if signature == b"":
+                reason = "an empty signature"
+            elif not _signature_form_possible(signature):
+                reason = ("a signature that cannot verify "
+                          "in any era")
+            else:
+                reason = ("a malformed, off-curve or "
+                          "parity-mismatched hybrid "
+                          "public key")
             if opcode == _OP_CHECKSIGVERIFY:
                 return ("carries OP_CHECKSIGVERIFY "
                         f"(0x{opcode:02x}) on {reason}, "
@@ -3468,8 +3563,10 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # an unknown placeholder. The VERIFY form
                 # pushes nothing -- if its check fails the
                 # script fails there either way.
-                # Rounds 58-60: a required signature
-                # known empty can never match, and
+                # Rounds 58-61: a required signature
+                # that cannot verify from its own bytes
+                # (round 61; empty included) can never
+                # match, and
                 # neither can a malformed, off-curve or
                 # parity-mismatched hybrid key, so with
                 # an empty
@@ -3481,7 +3578,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
                                   -needed + 1 + sigs]
                 keys_elements = main[-1 - keys:-1]
                 known_false = sigs > 0 and (
-                    b"" in signatures
+                    any(not _signature_form_possible(sig)
+                        for sig in signatures)
                     or sum(_pubkey_form_possible(key)
                            for key in keys_elements)
                     < sigs)
@@ -3490,9 +3588,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
                     if opcode == _OP_CHECKMULTISIGVERIFY:
                         return (f"carries {name} "
                                 f"(0x{opcode:02x}) that "
-                                "cannot pass -- a known "
-                                "empty required signature "
-                                "or too few possibly-"
+                                "cannot pass -- a required "
+                                "signature that cannot "
+                                "verify or too few possibly-"
                                 "matching keys -- which "
                                 "fails script execution"), True
                     main.append(b"")
@@ -4614,7 +4712,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-60: nor a block containing an
+        # Rounds 39-61: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4771,7 +4869,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-60: inclusion is not intrinsic
+        # Rounds 39-61: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
