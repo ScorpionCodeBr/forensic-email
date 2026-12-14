@@ -3886,7 +3886,16 @@ def _false_result_fails(script: bytes, pos: int,
     execution whatever the base, while a count
     whose offset leaves a legal value for some base
     (key count at offset <= 20, signature count at
-    offset <= keys) still claims nothing. Anything the
+    offset <= keys) still claims nothing. Round 94
+    reads a unary numeric consumer of a depth
+    element: OP_1ADD / OP_1SUB shift the offset
+    (OP_1SUB only at offset >= 1, OP_1ADD only while
+    the offset stays <= 1000, keeping the two-byte
+    encoding round 92 relies on), OP_ABS is the
+    element itself, and OP_NOT / OP_0NOTEQUAL are
+    known at offset >= 1 and canonical unknown at
+    offset 0, while OP_NEGATE still claims nothing.
+    Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4121,8 +4130,15 @@ def _false_result_fails(script: bytes, pos: int,
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
                                      or stacks[i][-1] is None
-                                     or isinstance(
+                                     or (isinstance(
                                          stacks[i][-1], tuple)
+                                         and (opcode == 0x8F
+                                              or (opcode == 0x8C
+                                                  and stacks[i][-1][1]
+                                                  == 0)
+                                              or (opcode == 0x8B
+                                                  and stacks[i][-1][1]
+                                                  > 1000)))
                                      or (stacks[i][-1]
                                          is _CANONICAL_UNKNOWN
                                          and opcode not in (
@@ -4132,7 +4148,22 @@ def _false_result_fails(script: bytes, pos: int,
                 # OP_0NOTEQUAL of a canonical unknown
                 # result (0 or 1) are canonical unknown
                 # again; OP_1ADD, OP_1SUB and OP_NEGATE
-                # leave {0, 1} and stay unread.
+                # leave {0, 1} and stay unread. Round
+                # 94: a depth element's value is the
+                # unknown base (never negative) plus
+                # its offset, so OP_1ADD / OP_1SUB
+                # shift the offset (OP_1SUB only at
+                # offset >= 1, where the result stays
+                # a depth form; OP_1ADD only while
+                # the offset stays <= 1000, so the
+                # value stays within the two-byte
+                # encoding round 92 relies on), OP_ABS
+                # is the element itself, and OP_NOT /
+                # OP_0NOTEQUAL are known at offset
+                # >= 1 (necessarily positive) and
+                # canonical unknown at offset 0 (the
+                # base decides zero or positive);
+                # OP_NEGATE stays unread.
                 return False
             if executing[1] \
                     and isinstance(stacks[1][-1], bytes) \
@@ -4148,6 +4179,21 @@ def _false_result_fails(script: bytes, pos: int,
                     continue
                 if stacks[i][-1] is _CANONICAL_UNKNOWN:
                     continue  # stays canonical unknown
+                if isinstance(stacks[i][-1], tuple):
+                    # Round 94: the depth readings
+                    # above; OP_NEGATE and OP_1SUB at
+                    # offset 0 never reach here.
+                    offset = stacks[i].pop()[1]
+                    stacks[i].append({
+                        0x8B: ("depth", offset + 1),
+                        0x8C: ("depth", offset - 1),
+                        0x90: ("depth", offset),
+                        0x91: b"" if offset else
+                        _CANONICAL_UNKNOWN,
+                        0x92: b"\x01" if offset else
+                        _CANONICAL_UNKNOWN,
+                    }[opcode])
+                    continue
                 value = _script_num_decode(stacks[i].pop())
                 stacks[i].append(_script_num_encode({
                     0x8B: value + 1, 0x8C: value - 1,
