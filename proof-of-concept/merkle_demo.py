@@ -5091,6 +5091,51 @@ def _witness_form_violation(txin: dict):
                             "match the 20-byte version-0 "
                             "witness program (P2WPKH) pushed "
                             "in its scriptSig (BIP 141)")
+                # Round 70: matching the hash is not
+                # enough -- BIP 141 then verifies the
+                # first item as a signature against the
+                # second as a public key with CHECKSIG,
+                # and the result must be a single TRUE.
+                # A signature that cannot verify from
+                # its own bytes (round 61: empty, under
+                # 9 bytes, or strict-DER with a zero or
+                # out-of-range scalar) and a public key
+                # naming no curve point (rounds 58-60:
+                # malformed, off-curve, or a hybrid
+                # header whose parity disagrees with
+                # its y) make that check false in every
+                # era, whatever the sighash -- yet a
+                # program built from the hash of such a
+                # key passed round 69. An uncompressed
+                # or hybrid key naming a real point
+                # still verifies: compressed-only in
+                # version-0 programs is relay policy
+                # (BIP 143), not consensus, and a
+                # non-strict-DER signature of plausible
+                # length stays unread here (its BIP 66
+                # reading needs the pinned era).
+                if not _signature_form_possible(witness[0]):
+                    return ("carries a witness whose "
+                            "first item is a signature that "
+                            "cannot verify in any era "
+                            "(empty, under 9 bytes, or a "
+                            "zero or out-of-range scalar), "
+                            "beside a push of a 20-byte "
+                            "version-0 witness program "
+                            "(P2WPKH) whose CHECKSIG must "
+                            "result in a single TRUE "
+                            "(BIP 141)")
+                if not _pubkey_form_possible(witness[1]):
+                    return ("carries a witness whose "
+                            "second item hashes to the "
+                            "20-byte version-0 witness "
+                            "program (P2WPKH) pushed in its "
+                            "scriptSig but is no public key "
+                            "naming a curve point "
+                            "(malformed, off-curve, or a "
+                            "parity-mismatched hybrid), so "
+                            "its CHECKSIG cannot result in "
+                            "a single TRUE (BIP 141)")
             else:  # 32-byte program (P2WSH)
                 if len(witness[-1]) > 10_000:
                     return ("carries a witnessScript over "

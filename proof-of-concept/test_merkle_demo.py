@@ -7484,7 +7484,6 @@ def test_anchor_nested_v0_witness_contents_rejects():
         b"\x00\x20" + hashlib.sha256(b"").digest())
     for script_sig, wit in (
             (p2wpkh, [sig, pubkey]),
-            (p2wpkh, [b"", pubkey]),
             (p2wsh, [witness_script]),
             (p2wsh, [b"\x01", witness_script]),
             (empty_script_program, [b"\x01", b""]),
@@ -7493,5 +7492,151 @@ def test_anchor_nested_v0_witness_contents_rejects():
         ok, why = verdict(tx_with(script_sig, wit))
         assert ok, why
     ok, why = verdict(tx_with(p2wpkh, [],
+                              second=(b"", [sig])))
+    assert ok, why
+
+
+def test_anchor_nested_p2wpkh_impossible_checksig_rejects():
+    # Round 70: round 69 matched the witness contents
+    # to the nested program by hash, but BIP 141 then
+    # verifies the first item as a signature against
+    # the second as a public key with CHECKSIG, and
+    # the result must be a single TRUE. A signature
+    # that cannot verify from its own bytes (round
+    # 61) or a key naming no curve point (rounds
+    # 58-60) makes that false in every era, whatever
+    # the sighash -- and a program built from such a
+    # key's HASH160 passed round 69. Reproduced
+    # before the fix: an empty signature, a 1-byte
+    # signature, a malformed key, an off-curve x = 0
+    # key and a parity-mismatched hybrid key, each
+    # with its hash as the nested program, verified
+    # as included with an honest branch (round 69's
+    # own still-verify list even carried the empty
+    # signature).
+    from merkle_demo import (_ripemd160, anchor_root,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def varint(n):
+        if n < 0xFD:
+            return bytes([n])
+        if n <= 0xFFFF:
+            return b"\xfd" + n.to_bytes(2, "little")
+        return b"\xfe" + n.to_bytes(4, "little")
+
+    def tx_with(script_sig, witness_items, second=None):
+        inputs = [(script_sig, witness_items)]
+        if second is not None:
+            inputs.append(second)
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + varint(len(inputs))
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + varint(len(sig)) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += varint(len(wit))
+            for item in wit:
+                raw += varint(len(item)) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def hash160(data):
+        return _ripemd160(hashlib.sha256(data).digest())
+
+    def nested_p2wpkh(pubkey):
+        program = b"\x00\x14" + hash160(pubkey)
+        return bytes([len(program)]) + program
+
+    pubkey = b"\x02" + _GENERATOR_X
+    # Strict DER with r = 0: encoding passes, the
+    # scalar range does not (round 61).
+    zero_r_sig = bytes.fromhex("300602010002010101")
+    sig = b"\x30" * 71
+    rejecting = [
+        (nested_p2wpkh(pubkey), [b"", pubkey]),
+        (nested_p2wpkh(pubkey), [b"\x01", pubkey]),
+        (nested_p2wpkh(pubkey), [zero_r_sig, pubkey]),
+        # Keys whose HASH160 is the program, naming
+        # no curve point.
+        (nested_p2wpkh(b"\x05" * 33), [sig, b"\x05" * 33]),
+        (nested_p2wpkh(b"\x02" + b"\x00" * 32),
+         [sig, b"\x02" + b"\x00" * 32]),
+        (nested_p2wpkh(b"\x07" + _GENERATOR_X + _GENERATOR_Y),
+         [sig, b"\x07" + _GENERATOR_X + _GENERATOR_Y]),
+    ]
+    for script_sig, wit in rejecting:
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert not ok and "witness" in why, why
+    # Unpinned and second input reject too.
+    ok, why = verdict(
+        tx_with(nested_p2wpkh(pubkey), [b"", pubkey]),
+        expected=None)
+    assert not ok and "witness" in why, why
+    ok, why = verdict(tx_with(
+        b"", [sig],
+        second=(nested_p2wpkh(b"\x02" + b"\x00" * 32),
+                [sig, b"\x02" + b"\x00" * 32])))
+    assert not ok and "witness" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root,
+            tx_bytes=tx_with(nested_p2wpkh(pubkey),
+                             [b"", pubkey]))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose nested "
+            "P2WPKH witness carries an empty signature")
+    # Still verify: a plausible signature against the
+    # compressed key (its sighash needs the spent
+    # output), an uncompressed and a parity-matching
+    # hybrid key naming a real point (compressed-only
+    # in version-0 programs is relay policy, BIP 143,
+    # not consensus), the native form (no program
+    # exposed to match), and an empty witness beside
+    # the same scriptSig.
+    uncompressed = b"\x04" + _GENERATOR_X + _GENERATOR_Y
+    hybrid = b"\x06" + _GENERATOR_X + _GENERATOR_Y
+    for script_sig, wit in (
+            (nested_p2wpkh(pubkey), [sig, pubkey]),
+            (nested_p2wpkh(uncompressed), [sig, uncompressed]),
+            (nested_p2wpkh(hybrid), [sig, hybrid]),
+            (b"", [b"", b"\x05" * 33])):
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert ok, why
+    ok, why = verdict(tx_with(nested_p2wpkh(pubkey), [],
                               second=(b"", [sig])))
     assert ok, why
