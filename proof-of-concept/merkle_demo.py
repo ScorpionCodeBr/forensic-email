@@ -3627,28 +3627,40 @@ def _checksig_known_false(signature, public_key) -> bool:
 def _result_verified_true(script: bytes, pos: int) -> bool:
     """Does the code at `pos` require the top element true?
 
-    Rounds 75-77: `pos` is the byte just after a plain
+    Rounds 75-78: `pos` is the byte just after a plain
     OP_CHECKMULTISIG in a necessarily-executed branch, so
     the following bytes are its next opcodes, necessarily
     executed in the same branch. The result it leaves is
     canonical -- b"\\x01" or b"" -- so an adjacent consumer
     built only from unary numeric opcodes and binary
-    numeric / equality opcodes against a pushed small
-    constant (OP_0, OP_1NEGATE, OP_1..OP_16) is decidable
-    exactly: simulate it on both canonical results and
-    read whether it succeeds -- at its closing OP_VERIFY,
-    OP_NUMEQUALVERIFY or OP_EQUALVERIFY -- only in the
-    true case. Round 75's immediate OP_VERIFY and round
-    76's truth-preserving unary run are the smallest
-    cases; round 77 adds the constant consumers
-    (OP_1 OP_BOOLAND OP_VERIFY, OP_0 OP_BOOLOR OP_VERIFY,
-    OP_1 OP_NUMEQUALVERIFY, OP_1 OP_EQUALVERIFY, ...),
-    which the truthiness-only reading could not see.
-    Anything else -- a data push, a stack move, a
-    conditional, a consumer that also succeeds on the
-    false result (an odd OP_NOT count, OP_1ADD turning
-    false truthy, OP_1 OP_BOOLOR) or one that fails on
-    both -- is not read here and claims nothing.
+    numeric / equality opcodes against a pushed constant
+    is decidable exactly: simulate it on both canonical
+    results and read whether it succeeds -- at its
+    closing OP_VERIFY, OP_NUMEQUALVERIFY or
+    OP_EQUALVERIFY -- only in the true case. Round 75's
+    immediate OP_VERIFY and round 76's truth-preserving
+    unary run are the smallest cases; round 77 adds the
+    small-constant consumers (OP_0, OP_1NEGATE,
+    OP_1..OP_16: OP_1 OP_BOOLAND OP_VERIFY, OP_0
+    OP_BOOLOR OP_VERIFY, OP_1 OP_NUMEQUALVERIFY, OP_1
+    OP_EQUALVERIFY, ...), which the truthiness-only
+    reading could not see; round 78 reads a data-pushed
+    constant the same way (a direct push or
+    OP_PUSHDATA1/2/4), where the pushed bytes are the
+    constant -- so a non-minimal encoding of 1
+    (b"\\x01\\x00") requires truth under OP_NUMEQUALVERIFY
+    but matches neither canonical result under
+    OP_EQUALVERIFY, and a negative zero (b"\\x80") is
+    numerically 0 while bytewise distinct from both.
+    Anything else -- a stack move, a conditional, a
+    truncated push, a consumer that also succeeds on
+    the false result (an odd OP_NOT count, OP_1ADD
+    turning false truthy, OP_1 OP_BOOLOR) or one that
+    fails on both -- is not read here and claims
+    nothing. A numeric consumer whose pushed constant
+    (or running value) passes the 4-byte script-number
+    limit claims nothing either: that operand fails
+    execution in both cases, a different reading.
     """
     # The two canonical results, true case first.
     cases = [b"\x01", b""]
@@ -3658,6 +3670,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             return (_cast_to_bool(cases[0])
                     and not _cast_to_bool(cases[1]))
         if opcode in _UNARY_NUMERIC_OPCODES:
+            if any(len(case) > 4 for case in cases):
+                return False
             values = [_script_num_decode(case)
                       for case in cases]
             results = {
@@ -3673,21 +3687,42 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             continue
         if opcode == 0x00:
             constant = b""
+            next_pos = pos + 1
         elif opcode == 0x4F:  # OP_1NEGATE
             constant = b"\x81"
+            next_pos = pos + 1
         elif 0x51 <= opcode <= _OP_16:
             constant = bytes([opcode - 0x50])
+            next_pos = pos + 1
+        elif 0x01 <= opcode <= 0x4B:  # direct data push
+            next_pos = pos + 1 + opcode
+            if next_pos > len(script):
+                return False
+            constant = script[pos + 1:next_pos]
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + 1 + width > len(script):
+                return False
+            size = int.from_bytes(
+                script[pos + 1:pos + 1 + width], "little")
+            next_pos = pos + 1 + width + size
+            if next_pos > len(script):
+                return False
+            constant = script[pos + 1 + width:next_pos]
         else:
             return False
-        if pos + 1 >= len(script):
+        if next_pos >= len(script):
             return False
-        consumer = script[pos + 1]
+        consumer = script[next_pos]
         if consumer in (_OP_EQUAL, _OP_EQUALVERIFY):
             equal = [case == constant for case in cases]
             if consumer == _OP_EQUALVERIFY:
                 return equal[0] and not equal[1]
             cases = [b"\x01" if eq else b"" for eq in equal]
         elif consumer in _BINARY_NUMERIC_OPCODES:
+            if len(constant) > 4 or any(
+                    len(case) > 4 for case in cases):
+                return False
             a_values = [_script_num_decode(case)
                         for case in cases]
             b_value = _script_num_decode(constant)
@@ -3719,7 +3754,7 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             cases = [_script_num_encode(v) for v in results]
         else:
             return False
-        pos += 2
+        pos = next_pos + 1
     return False
 
 
@@ -3799,13 +3834,14 @@ def _known_stack_step(opcode: int, pushed, main: list,
     either reached and refused by the encoding
     check or unreached only because an earlier
     signature failed to match, leaving the false
-    result the VERIFY refuses. Rounds 75-76: the
+    result the VERIFY refuses. Rounds 75-78: the
     plain form whose result the following bytes
     require true (`result_must_be_true`, read by the
     caller off the next opcodes in the same
     necessarily-executed branch: an immediate
-    OP_VERIFY, or a truth-preserving / even-OP_NOT
-    unary run ending in OP_VERIFY) reads the same
+    OP_VERIFY, a unary run ending in OP_VERIFY, or
+    an exactly simulated consumer against a pushed
+    small or data-pushed constant) reads the same
     way for the same either-way reason; a plain form
     whose result anything else consumes keeps the
     first-slot reading. Round 66: where `sighash_single_bug` (this
@@ -4596,12 +4632,13 @@ def _script_sig_limit_violation(
     extends the multisig reading to every slot of
     the CHECKMULTISIGVERIFY form, whose false
     result fails the VERIFY when a later slot is
-    never reached. Rounds 75-76 extend it to the
+    never reached. Rounds 75-78 extend it to the
     plain form whose following opcodes require its
-    result true (an immediate OP_VERIFY, or a
-    truth-preserving / even-OP_NOT unary run ending
-    in OP_VERIFY), read off the next bytes in the
-    same necessarily-executed branch. Round 66:
+    result true (an immediate OP_VERIFY, a unary
+    run ending in OP_VERIFY, or an exactly
+    simulated consumer against a pushed small or
+    data-pushed constant), read off the next bytes
+    in the same necessarily-executed branch. Round 66:
     where `sighash_single_bug` (this input's index has
     no corresponding output in the anchor
     transaction), a known strict-DER SIGHASH_SINGLE
@@ -4900,7 +4937,7 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-77: the bytes after a
+                    # Rounds 75-78: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
