@@ -3092,11 +3092,16 @@ _OP_DEPTH = 0x74
 # parser and stays a placeholder (or round 61's
 # known false when too short). In a known-count
 # multisig form only the first required signature
-# is decidable this way: the matching loop reaches
-# each later signature only if the previous one
-# matched a key, which the bundle cannot show, so a
-# non-DER signature in a later slot may never be
-# encoding-checked and stays a placeholder.
+# is decidable this way in the plain form: the
+# matching loop reaches each later signature only
+# if the previous one matched a key, which the
+# bundle cannot show, so a non-DER signature in a
+# later slot may never be encoding-checked and
+# stays a placeholder. Round 74 closes the VERIFY
+# form: there a later non-DER slot fails either
+# way -- reached, the encoding check refuses it;
+# unreached, an earlier signature failed to match
+# and the form's false result fails the VERIFY.
 # Reproduced before the fix: OP_1 as the signature
 # under OP_CHECKSIG recovered by OP_NOT OP_VERIFY,
 # a padded-r signature under OP_CHECKSIGVERIFY, and
@@ -3686,9 +3691,15 @@ def _known_stack_step(opcode: int, pushed, main: list,
     known false -- in a signature check and as the
     first required signature of a known-count
     multisig form (later slots may never be reached
-    by the matching loop, so they stay placeholders);
-    the empty signature is exempt and stays a known
-    false. Round 66: where `sighash_single_bug` (this
+    by the matching loop, so in the plain form they
+    stay placeholders); the empty signature is
+    exempt and stays a known false. Round 74: in
+    the CHECKMULTISIGVERIFY form every slot reads
+    the same way, because a later non-DER slot is
+    either reached and refused by the encoding
+    check or unreached only because an earlier
+    signature failed to match, leaving the false
+    result the VERIFY refuses. Round 66: where `sighash_single_bug` (this
     input's index has no corresponding output, read
     by the caller from the anchor transaction), a
     known strict-DER SIGHASH_SINGLE signature against
@@ -4019,19 +4030,49 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # matching; later slots are reached
                 # only if the previous signature
                 # matched, which is undecidable here.
-                if (dersig_enforced and signatures
-                        and signatures[0]
-                        and not _strict_der_signature(
-                            signatures[0])):
-                    return (f"carries {name} "
-                            f"(0x{opcode:02x}) whose "
-                            "first required signature "
-                            "is known, non-empty and "
-                            "not strict DER, which the "
-                            "strict-DER rule (BIP 66) "
-                            "refuses where it is "
-                            "enforced, failing script "
-                            "execution"), True
+                # Round 74: in the VERIFY form every
+                # slot is decidable anyway. A later
+                # non-DER signature is either reached
+                # -- every earlier signature matched,
+                # so the encoding check runs and
+                # refuses it -- or never reached
+                # because an earlier signature failed
+                # to match the remaining keys, so the
+                # form's result is false and the
+                # VERIFY fails on it. Either way the
+                # script fails where BIP 66 is
+                # enforced; the plain form keeps
+                # round 65's first-slot reading,
+                # because its false result can be
+                # negated and the later slot may
+                # never be encoding-checked.
+                dersig_slots = (
+                    signatures
+                    if opcode == _OP_CHECKMULTISIGVERIFY
+                    else signatures[:1])
+                for slot, sig in enumerate(dersig_slots):
+                    if (dersig_enforced and sig
+                            and not _strict_der_signature(
+                                sig)):
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) whose "
+                                "required signature in "
+                                f"slot {slot + 1} is "
+                                "known, non-empty and "
+                                "not strict DER, which "
+                                "the strict-DER rule "
+                                "(BIP 66) refuses where "
+                                "it is enforced"
+                                + (" -- reached, the "
+                                   "encoding check "
+                                   "refuses it; unreached, "
+                                   "an earlier signature "
+                                   "failed to match and "
+                                   "the VERIFY form fails "
+                                   "on the false result"
+                                   if slot else "")
+                                + ", failing script "
+                                "execution"), True
                 # Round 66: a required SIGHASH_SINGLE
                 # signature with no corresponding output
                 # that matches no key -- every key known,
@@ -4435,7 +4476,11 @@ def _script_sig_limit_violation(
     non-empty non-strict-DER signature in a check --
     or as a known-count multisig form's first
     required signature -- rejects (BIP 66); the
-    empty signature stays a known false. Round 66:
+    empty signature stays a known false. Round 74
+    extends the multisig reading to every slot of
+    the CHECKMULTISIGVERIFY form, whose false
+    result fails the VERIFY when a later slot is
+    never reached. Round 66:
     where `sighash_single_bug` (this input's index has
     no corresponding output in the anchor
     transaction), a known strict-DER SIGHASH_SINGLE
@@ -5681,7 +5726,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # non-empty non-DER signature in a check and as a
     # known-count multisig form's first required
     # signature -- a script error, not a recoverable
-    # false; the empty signature is exempt. Round 66
+    # false; the empty signature is exempt. Round 74
+    # joins them: every slot of a
+    # CHECKMULTISIGVERIFY form reads the same way,
+    # since a later non-DER slot is either reached
+    # and refused or unreached only on the false
+    # result the VERIFY refuses. Round 66
     # joins them: an input whose index has no
     # corresponding output signs, under legacy
     # SIGHASH_SINGLE, the constant hash 1, so a known
