@@ -6938,3 +6938,160 @@ def test_anchor_scriptsig_strict_der_signature_rejects():
         change_script=padded_r + key + b"\xad")
     ok, why = verdict(tx)
     assert ok, why
+
+
+def test_anchor_scriptsig_sighash_single_bug_rejects():
+    # Round 66: legacy SIGHASH_SINGLE (0x03, or 0x83
+    # with ANYONECANPAY) on an input whose index has no
+    # corresponding output signs the constant hash 1 --
+    # the original error return, kept as consensus --
+    # so a known strict-DER such signature against a
+    # known real-point key decides exactly, true or
+    # false, with no spent-output context. The check
+    # opcode can only be executing in a legacy spend
+    # (a witness scriptSig is empty, a P2SH scriptSig
+    # is push-only), so the legacy sighash applies. A
+    # known-count multisig form requiring such a
+    # signature that matches no known key is a known
+    # false. Any other flag, an input with a
+    # corresponding output, a non-strict encoding and
+    # an unknown signature or key stay placeholders.
+    # Reproduced before the fix: the rejecting forms
+    # below each verified as included with an honest
+    # branch.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_029
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    # Strict DER r = s = 1: does not verify against
+    # hash 1 for the generator key.
+    false_single = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x03"
+    false_single_acp = \
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x83"
+    false_all = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    # Strict DER signature over hash 1 for private key
+    # 1 (nonce 1: r = Gx, s = 1 + r), flag SIGHASH_SINGLE.
+    true_single = b"\x47" + bytes.fromhex(
+        "3044022079be667ef9dcbbac55a06295ce870b07029bfc"
+        "db2dce28d959f2815b16f81798022079be667ef9dcbbac"
+        "55a06295ce870b07029bfcdb2dce28d959f2815b16f81"
+        "79903")
+
+    def verdict(tx, at=height):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def tx_with(script_sigs, change=b"\x51", extra_output=False):
+        raw = (2).to_bytes(4, "little") \
+            + bytes([len(script_sigs)])
+        for i, script_sig in enumerate(script_sigs):
+            raw += bytes([i + 1]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + bytes([len(script_sig)]) + script_sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        outputs = [(0, b"\x6a\x20" + root), (1000, change)]
+        if extra_output:
+            outputs.append((1000, b"\x51"))
+        raw += bytes([len(outputs)])
+        for value, script in outputs:
+            raw += value.to_bytes(8, "little") \
+                + bytes([len(script)]) + script
+        return raw + (0).to_bytes(4, "little")
+
+    def at_input_2(script_sig, **kwargs):
+        return tx_with([b"\x51", b"\x51", script_sig], **kwargs)
+
+    rejecting = [
+        false_single + key + b"\xad",
+        false_single_acp + key + b"\xad",
+        false_single + key + b"\xac\x69",
+        # A known true cannot be negated away either.
+        true_single + key + b"\xac\x91\x69",
+        # Required signature matching no known key.
+        b"\x00" + false_single + b"\x51" + key + b"\x51\xaf",
+        b"\x00" + false_single + b"\x51" + key
+        + b"\x51\xae\x69",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63" + false_single + key + b"\xad\x68\x51",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(at_input_2(script_sig))
+        assert not ok and "scriptSig" in why, why
+    ok, why = verdict(at_input_2(false_single + key + b"\xad"))
+    assert "SIGHASH_SINGLE" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root,
+            tx_bytes=at_input_2(false_single + key + b"\xad"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose third "
+            "input carries a SIGHASH_SINGLE signature "
+            "that does not verify against hash 1")
+    # Shapes that still verify: the known false
+    # negated, the known true required, a matching
+    # multisig signature, another sighash flag, an
+    # unknown signature or key, a necessarily
+    # unexecuted branch.
+    for script_sig in (
+            false_single + key + b"\xac\x91\x69",
+            true_single + key + b"\xad",
+            b"\x00" + true_single + b"\x51" + key + b"\x51\xaf",
+            false_all + key + b"\xad",
+            # An unknown signature / key: a placeholder
+            # signature-check result in that slot.
+            false_all + key + b"\xac" + key + b"\xad",
+            false_single + false_all + key + b"\xac\xad",
+            b"\x00\x63" + false_single + key + b"\xad\x68\x51"):
+        ok, why = verdict(at_input_2(script_sig))
+        assert ok, why
+    # An input with a corresponding output signs a
+    # real digest: index 1 of two outputs, and index 2
+    # once a third output exists.
+    ok, why = verdict(tx_with(
+        [b"\x51", false_single + key + b"\xad"]))
+    assert ok, why
+    ok, why = verdict(at_input_2(false_single + key + b"\xad",
+                                 extra_output=True))
+    assert ok, why
+    # A non-strict encoding stays a placeholder where
+    # BIP 66 is not enforced (before activation): the
+    # lax parser might read other scalars.
+    padded_single = \
+        b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x03"
+    ok, why = verdict(at_input_2(padded_single + key + b"\xad"),
+                      at=363_724)
+    assert ok, why
+    # The same bytes in the change output's
+    # scriptPubKey -- not executed at creation -- and
+    # inside a push payload still verify.
+    ok, why = verdict(tx_with(
+        [b"\x51"],
+        change=false_single + key + b"\xad"))
+    assert ok, why
+    ok, why = verdict(at_input_2(b"\x03\x51\xac\x91"))
+    assert ok, why

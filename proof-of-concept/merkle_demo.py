@@ -3103,6 +3103,42 @@ _OP_DEPTH = 0x74
 # the same as the required signature of a 1-of-1
 # multisig form each verified as included at a
 # modern pinned-mainnet height.
+# Round 66: a signature check whose sighash is known
+# no longer leaves a placeholder. Legacy SIGHASH_SINGLE
+# (flag 0x03, or 0x83 with ANYONECANPAY) on an input
+# whose index has no corresponding output signs the
+# constant hash 1 -- the original implementation's
+# error return, kept as consensus -- instead of a
+# digest of the transaction, so neither the spent
+# output nor the scriptCode enters the verification.
+# The anchor transaction itself carries both numbers
+# (this input's index, its output count), so where
+# the index reaches the output count a known
+# strict-DER SIGHASH_SINGLE signature against a known
+# real-point key is decidable exactly: ECDSA against
+# z = 1 either verifies (a known true OP_NOT cannot
+# revive) or it does not (a known false, rounds
+# 58-61's reading). A scriptSig carrying the check
+# opcode at all can only be spending a legacy output
+# -- a witness spend has an empty scriptSig and a
+# P2SH scriptSig is push-only -- so the legacy
+# sighash is the one that applies, and every other
+# spend type fails the script anyway. In a
+# known-count multisig form whose required
+# signatures are all such signatures and whose keys
+# are all known, the matching loop is decidable the
+# same way. A signature with any other flag, a
+# non-strict encoding the lax parser might read
+# differently, an unknown signature or key, and an
+# input with a corresponding output all stay
+# placeholders. Reproduced before the fix: a
+# three-input, two-output anchor whose third input
+# carries a strict-DER r = s = 1 SIGHASH_SINGLE
+# signature against the generator key under
+# OP_CHECKSIGVERIFY, and the same as the required
+# signature of a 1-of-1 multisig form, each verified
+# as included with an honest branch, although the
+# signature does not verify against hash 1.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3415,6 +3451,161 @@ def _strict_der_signature(element) -> bool:
     return True
 
 
+_SECP256K1_GENERATOR = (
+    int("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d"
+        "959f2815b16f81798", 16),
+    int("483ada7726a3c4655da4fbfc0e1108a8fd17b448a685541"
+        "99c47d08ffb10d4b8", 16))
+
+
+def _pubkey_point(element):
+    """The curve point a known key element names, or None.
+
+    Round 66: None for an unknown element and for every
+    form rounds 58-60 already read as never verifying
+    (malformed, off-curve, parity-mismatched hybrid);
+    the affine point otherwise. A compressed key's y is
+    the square root of x^3 + 7 with the header's parity
+    (the field prime is 3 mod 4, so the root is one
+    exponentiation).
+    """
+    if element is None or not _pubkey_form_possible(element):
+        return None
+    prime = _SECP256K1_FIELD_PRIME
+    x = int.from_bytes(element[1:33], "big")
+    if len(element) == 33:
+        y = pow((pow(x, 3, prime) + 7) % prime,
+                (prime + 1) // 4, prime)
+        if (y & 1) != (element[0] & 1):
+            y = prime - y
+        return x, y
+    return x, int.from_bytes(element[33:], "big")
+
+
+def _scalar_mul(scalar: int, point):
+    """scalar * point on secp256k1, affine or None (infinity).
+
+    Jacobian coordinates with mixed addition, so the
+    256-step ladder needs one field inversion, at the
+    end, not one per step.
+    """
+    prime = _SECP256K1_FIELD_PRIME
+
+    def double(acc):
+        x, y, z = acc
+        if not z or not y:
+            return 0, 1, 0
+        y_sq = y * y % prime
+        s_value = 4 * x * y_sq % prime
+        m_value = 3 * x * x % prime
+        new_x = (m_value * m_value - 2 * s_value) % prime
+        new_y = (m_value * (s_value - new_x)
+                 - 8 * y_sq * y_sq) % prime
+        return new_x, new_y, 2 * y * z % prime
+
+    def add_affine(acc, other):
+        x, y, z = acc
+        if not z:
+            return other[0], other[1], 1
+        z_sq = z * z % prime
+        u2 = other[0] * z_sq % prime
+        s2 = other[1] * z % prime * z_sq % prime
+        h = (u2 - x) % prime
+        r_value = (s2 - y) % prime
+        if h == 0:
+            return double(acc) if r_value == 0 else (0, 1, 0)
+        h_sq = h * h % prime
+        h_cu = h * h_sq % prime
+        new_x = (r_value * r_value - h_cu
+                 - 2 * x * h_sq) % prime
+        new_y = (r_value * (x * h_sq - new_x)
+                 - y * h_cu) % prime
+        return new_x, new_y, h * z % prime
+
+    acc = (0, 1, 0)
+    for bit in bin(scalar)[2:]:
+        acc = double(acc)
+        if bit == "1":
+            acc = add_affine(acc, point)
+    if not acc[2]:
+        return None
+    z_inv = pow(acc[2], -1, prime)
+    z_inv_sq = z_inv * z_inv % prime
+    return (acc[0] * z_inv_sq % prime,
+            acc[1] * z_inv_sq % prime * z_inv % prime)
+
+
+def _is_single_bug_signature(signature) -> bool:
+    """A known strict-DER SIGHASH_SINGLE signature, scalars in range.
+
+    Round 66: the form whose verification against the
+    constant legacy sighash 1 is decidable; the caller
+    separately establishes that the input index has no
+    corresponding output.
+    """
+    if signature is None or not _strict_der_signature(signature):
+        return False
+    if signature[-1] not in (0x03, 0x83):
+        return False
+    len_r = signature[3]
+    r = int.from_bytes(signature[4:4 + len_r], "big")
+    len_s = signature[5 + len_r]
+    s_value = int.from_bytes(
+        signature[6 + len_r:6 + len_r + len_s], "big")
+    return (1 <= r < _SECP256K1_ORDER
+            and 1 <= s_value < _SECP256K1_ORDER)
+
+
+def _single_bug_signature_result(signature, public_key):
+    """ECDSA result where the sighash is the constant 1.
+
+    Round 66: True / False when decidable -- a known
+    strict-DER signature (the encoding every era parses
+    identically) whose flag is SIGHASH_SINGLE (0x03 or
+    0x83), with r and s in [1, n - 1], against a known
+    key naming a real point -- and None otherwise (an
+    unknown element, another flag, a non-strict
+    encoding, or a key that never verifies, which
+    rounds 58-60 already decide). The caller applies
+    this only where the input index has no
+    corresponding output, the case whose legacy sighash
+    is 1 whatever output is spent.
+    """
+    if public_key is None \
+            or not _is_single_bug_signature(signature):
+        return None
+    len_r = signature[3]
+    r = int.from_bytes(signature[4:4 + len_r], "big")
+    len_s = signature[5 + len_r]
+    s_value = int.from_bytes(
+        signature[6 + len_r:6 + len_r + len_s], "big")
+    order = _SECP256K1_ORDER
+    point = _pubkey_point(public_key)
+    if point is None:
+        return None
+    # z = 1: u1 = s^-1, u2 = r * s^-1 (mod n).
+    w = pow(s_value, -1, order)
+    summed = _scalar_mul(w, _SECP256K1_GENERATOR)
+    other = _scalar_mul(r * w % order, point)
+    if summed is None:
+        total = other
+    elif other is None:
+        total = summed
+    elif summed[0] == other[0] and (
+            summed[1] + other[1]) % _SECP256K1_FIELD_PRIME == 0:
+        total = None
+    elif summed == other:
+        total = _scalar_mul(2, summed)
+    else:
+        prime = _SECP256K1_FIELD_PRIME
+        slope = (other[1] - summed[1]) * pow(
+            other[0] - summed[0], -1, prime) % prime
+        x = (slope * slope - summed[0] - other[0]) % prime
+        total = (x, (slope * (summed[0] - x)
+                     - summed[1]) % prime)
+    return total is not None and total[0] % order == r
+
+
 def _checksig_known_false(signature, public_key) -> bool:
     """Rounds 58-61: a check that cannot pass, from the bytes.
 
@@ -3435,7 +3626,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       cltv_enforced: bool = False,
                       csv_enforced: bool = False,
                       tx_version=None, tx_locktime=None,
-                      input_sequence=None):
+                      input_sequence=None,
+                      sighash_single_bug: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3496,7 +3688,16 @@ def _known_stack_step(opcode: int, pushed, main: list,
     multisig form (later slots may never be reached
     by the matching loop, so they stay placeholders);
     the empty signature is exempt and stays a known
-    false.
+    false. Round 66: where `sighash_single_bug` (this
+    input's index has no corresponding output, read
+    by the caller from the anchor transaction), a
+    known strict-DER SIGHASH_SINGLE signature against
+    a known real-point key is decided exactly against
+    the constant legacy sighash 1 -- a known true or
+    a known false, not a placeholder -- and a
+    known-count multisig form whose required
+    signature is one that matches no known key (all
+    keys known) is a known false.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3687,9 +3888,24 @@ def _known_stack_step(opcode: int, pushed, main: list,
                     "where it is enforced, failing "
                     "script execution"), True
         del main[-2:]
-        if _checksig_known_false(signature, public_key):
+        # Round 66: with no corresponding output the
+        # legacy SIGHASH_SINGLE sighash is the constant
+        # 1, so a known strict-DER such signature
+        # against a known real-point key decides
+        # exactly, true or false.
+        single_result = (
+            _single_bug_signature_result(signature,
+                                         public_key)
+            if sighash_single_bug else None)
+        if _checksig_known_false(signature, public_key) \
+                or single_result is False:
             if signature == b"":
                 reason = "an empty signature"
+            elif single_result is False:
+                reason = ("a SIGHASH_SINGLE signature "
+                          "with no corresponding output "
+                          "that does not verify against "
+                          "the known legacy sighash 1")
             elif not _signature_form_possible(signature):
                 reason = ("a signature that cannot verify "
                           "in any era")
@@ -3704,7 +3920,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                         "script execution"), True
             main.append(b"")
         elif opcode == _OP_CHECKSIG:
-            main.append(None)
+            main.append(b"\x01" if single_result else None)
     elif opcode in (_OP_CHECKMULTISIG,
                     _OP_CHECKMULTISIGVERIFY):
         name = ("OP_CHECKMULTISIG"
@@ -3816,9 +4032,27 @@ def _known_stack_step(opcode: int, pushed, main: list,
                             "refuses where it is "
                             "enforced, failing script "
                             "execution"), True
+                # Round 66: a required SIGHASH_SINGLE
+                # signature with no corresponding output
+                # that matches no key -- every key known,
+                # so none is left it could match -- can
+                # never be matched by the loop.
+                single_unmatched = (
+                    sighash_single_bug
+                    and all(key is not None
+                            for key in keys_elements)
+                    and any(
+                        _is_single_bug_signature(sig)
+                        and not any(
+                            _single_bug_signature_result(
+                                sig, key)
+                            for key in keys_elements)
+                        for sig in signatures)
+                    if keys_elements else False)
                 known_false = sigs > 0 and (
                     any(not _signature_form_possible(sig)
                         for sig in signatures)
+                    or single_unmatched
                     or sum(_pubkey_form_possible(key)
                            for key in keys_elements)
                     < sigs)
@@ -4020,7 +4254,8 @@ def _script_sig_limit_violation(
         cltv_enforced: bool = False,
         csv_enforced: bool = False,
         tx_version=None, tx_locktime=None,
-        input_sequence=None) -> str | None:
+        input_sequence=None,
+        sighash_single_bug: bool = False) -> str | None:
     """Execution-limit violation in one input scriptSig (round 45).
 
     Returns a description, or None within the limits: script
@@ -4121,7 +4356,14 @@ def _script_sig_limit_violation(
     non-empty non-strict-DER signature in a check --
     or as a known-count multisig form's first
     required signature -- rejects (BIP 66); the
-    empty signature stays a known false.
+    empty signature stays a known false. Round 66:
+    where `sighash_single_bug` (this input's index has
+    no corresponding output in the anchor
+    transaction), a known strict-DER SIGHASH_SINGLE
+    signature against a known real-point key decides
+    exactly against the constant legacy sighash 1,
+    and a known-count multisig form requiring one
+    that matches no known key is a known false.
     Round 56 carries
     the known contents through a CHECKMULTISIG form with
     both counts known: it pops exactly keys + signatures
@@ -4399,7 +4641,8 @@ def _script_sig_limit_violation(
                     csv_enforced=csv_enforced,
                     tx_version=tx_version,
                     tx_locktime=tx_locktime,
-                    input_sequence=input_sequence)
+                    input_sequence=input_sequence,
+                    sighash_single_bug=sighash_single_bug)
                 if violation:
                     return violation
                 if not still_known:
@@ -5032,7 +5275,17 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # non-empty non-DER signature in a check and as a
     # known-count multisig form's first required
     # signature -- a script error, not a recoverable
-    # false; the empty signature is exempt.
+    # false; the empty signature is exempt. Round 66
+    # joins them: an input whose index has no
+    # corresponding output signs, under legacy
+    # SIGHASH_SINGLE, the constant hash 1, so a known
+    # strict-DER such signature against a known
+    # real-point key in that input's scriptSig decides
+    # exactly (the check opcode can only be executing
+    # in a legacy spend: a witness scriptSig is empty
+    # and a P2SH scriptSig is push-only), and a
+    # known-count multisig form there requiring one
+    # that matches no known key is a known false.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -5049,7 +5302,7 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
             and height >= _CSV_ACTIVATION_HEIGHT))
-    for txin in parsed["inputs"]:
+    for input_index, txin in enumerate(parsed["inputs"]):
         violation = _script_sig_limit_violation(
             txin["script_sig"],
             nulldummy_enforced=nulldummy_enforced,
@@ -5058,7 +5311,9 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
             csv_enforced=csv_enforced,
             tx_version=parsed["version"],
             tx_locktime=parsed["locktime"],
-            input_sequence=txin["sequence"])
+            input_sequence=txin["sequence"],
+            sighash_single_bug=(
+                input_index >= len(parsed["outputs"])))
         if violation is not None:
             return False, (f"anchor transaction input scriptSig "
                            f"{violation}, so script execution "
@@ -5167,7 +5422,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-65: nor a block containing an
+        # Rounds 39-66: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -5324,7 +5579,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-65: inclusion is not intrinsic
+        # Rounds 39-66: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
