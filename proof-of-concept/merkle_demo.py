@@ -3833,7 +3833,21 @@ def _false_result_fails(script: bytes, pos: int,
     OP_IFDUP OP_VERIFY OP_0 OP_VERIFY on its digest,
     and nested OP_IFDUP forms, fail the
     false case either way, while a fork the false case
-    may survive still claims nothing. Anything the
+    may survive still claims nothing. Round 90 follows
+    a timelock consumer the same way: OP_CHECKLOCKTIME-
+    VERIFY / OP_CHECKSEQUENCEVERIFY only peek at the
+    top element, so enforced each either fails the
+    script outright or leaves the stack exactly as it
+    was, and unenforced each is a NOP that also leaves
+    it -- OP_CHECKLOCKTIMEVERIFY OP_VERIFY on the
+    result, a known negative argument peeked and
+    dropped before OP_VERIFY, and a canonical unknown
+    or depth element peeked before the false result is
+    verified all fail the false case either way,
+    whatever the transaction's locktime, sequence or
+    version, while a peek the false case may survive
+    (the result dropped after it, then a known true
+    verified) still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -3974,6 +3988,24 @@ def _false_result_fails(script: bytes, pos: int,
                       0xB6, 0xB7, 0xB8, 0xB9):
             # OP_NOP, OP_CODESEPARATOR, OP_NOP1 and
             # OP_NOP4..OP_NOP10 move nothing.
+            continue
+        if opcode in (0xB1, 0xB2):
+            # Round 90: OP_CHECKLOCKTIMEVERIFY /
+            # OP_CHECKSEQUENCEVERIFY only peek at the
+            # top element. Enforced (BIP 65 / BIP 112)
+            # each either fails the script outright --
+            # empty stack, negative or oversized
+            # argument, the comparison against the
+            # transaction's locktime, sequence or
+            # version -- or leaves the stack exactly
+            # as it was; unenforced each is a NOP
+            # (NOP2 / NOP3) that also leaves it. So
+            # the simulation follows the passing case
+            # with the stack untouched, and a later
+            # opcode that necessarily fails the false
+            # case claims either way: the false case
+            # fails at the peek or at that opcode,
+            # whatever the peeked argument is.
             continue
         if opcode == 0x00:
             constant = b""

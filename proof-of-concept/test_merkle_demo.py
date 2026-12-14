@@ -10457,3 +10457,143 @@ def test_anchor_checkmultisig_unknown_ifdup_strict_der_rejects():
     assert ok, why
     ok, why = verdict(with_scriptsig(consumed), expected=None)
     assert ok, why
+
+
+def test_anchor_checkmultisig_timelock_consumer_strict_der_rejects():
+    # Round 90: a timelock consumer after the plain form
+    # claimed nothing, although OP_CHECKLOCKTIMEVERIFY /
+    # OP_CHECKSEQUENCEVERIFY only peek at the top element:
+    # enforced (BIP 65 / BIP 112) each either fails the
+    # script outright or leaves the stack exactly as it
+    # was, and unenforced each is a NOP that also leaves
+    # it -- so following code that necessarily fails the
+    # false case fails it either way, whatever the
+    # transaction's locktime, sequence or version, and
+    # whatever the peeked argument is. Reproduced before
+    # the fix: every rejecting form below verified as
+    # included at pinned mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    # A canonical unknown result above the multisig result.
+    canon = base + possible + key + b"\xac"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    rejecting = [
+        # The peek leaves the false result for OP_VERIFY,
+        # or fails the script itself first.
+        base + b"\xb1\x69",   # CLTV VERIFY
+        base + b"\xb2\x69",   # CSV VERIFY
+        base + b"\xb1\xb2\xb1\x69",
+        # A known negative argument: enforced, the peek
+        # fails; unenforced, it is dropped and the false
+        # result is verified.
+        base + b"\x4f\xb1\x75\x69",
+        base + b"\x4f\xb2\x75\x69",
+        # A canonical unknown result peeked, verified
+        # (may pass or fail), then the false result.
+        canon + b"\xb1\x69\x69",
+        # A depth element at offset 0 peeked and dropped,
+        # then a known false verified.
+        base + b"\x6b\x74\xb2\x75\x00\x69",
+        # Non-DER in slot 3 of 3, then the same consumer.
+        b"\x00" + possible + possible + padded_r + b"\x53"
+        + key + key + key + b"\x53\xae\xb1\x69",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63" + base + b"\xb2\x69\x68\x51",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = base + b"\xb1\x69"
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a timelock consumer "
+            "carries a non-DER signature in a later slot")
+    # The same form inside a nested P2WSH witnessScript
+    # rejects on the witness path too (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a peek the false case may survive
+    # (the result dropped after it, then a known true
+    # verified; the peek alone at the end); a strict-DER
+    # second slot under the consumer; a necessarily
+    # unexecuted branch; and the form before activation
+    # or unpinned.
+    for script_sig in (
+            base + b"\xb1\x75\x51\x69",
+            base + b"\xb1",
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae\xb1\x69",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
