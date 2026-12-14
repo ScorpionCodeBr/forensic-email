@@ -2890,6 +2890,32 @@ _OP_DEPTH = 0x74
 # OP_EQUALVERIFY, and OP_1 OP_SHA256 <32 zero bytes>
 # OP_EQUALVERIFY each verified as included with an
 # honest branch.
+# Round 58: a signature check that cannot pass no
+# longer leaves an unknown placeholder. An empty
+# signature never verifies, and a public key that is
+# neither a 33-byte compressed form (0x02/0x03 header)
+# nor a 65-byte uncompressed/hybrid form (0x04/0x06/
+# 0x07 header) can never verify either, whatever
+# transaction is being signed and whatever output is
+# spent; in eras whose encoding flags refuse such a
+# key outright the script fails there instead, which
+# only strengthens the rejection. So OP_CHECKSIG on a
+# known empty signature or a known malformed key
+# leaves a known false, OP_CHECKSIGVERIFY on one
+# fails necessarily, and a known-count multisig form
+# requiring signatures leaves a known false (its
+# VERIFY form fails) when a required signature is
+# known empty or fewer keys could possibly match
+# than signatures are required. A non-empty signature
+# against a well-formed key stays a placeholder: only
+# the spent output and the transaction could decide
+# it. Reproduced before the fix: scriptSigs carrying
+# an empty signature and a well-formed key under
+# OP_CHECKSIGVERIFY, the same under OP_CHECKSIG
+# OP_VERIFY, OP_1 OP_1 OP_CHECKSIG OP_VERIFY, and
+# 1-of-1 multisig forms with an empty signature or a
+# malformed key under OP_VERIFY each verified as
+# included with an honest branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3064,6 +3090,35 @@ def _hash_opcode_digest(opcode: int, element: bytes) -> bytes:
         hashlib.sha256(element).digest()).digest()
 
 
+def _pubkey_form_possible(element) -> bool:
+    """Could this element be a public key that verifies?
+
+    Round 58: only the two encodings the interpreter
+    accepts can ever verify -- 33 bytes with a 0x02/0x03
+    header, or 65 bytes with a 0x04/0x06/0x07 header
+    (hybrid included: eras without the strict-encoding
+    flag accept it). An unknown element counts as
+    possible; a known element of any other shape never
+    verifies, and eras that refuse its encoding fail
+    the script there instead.
+    """
+    if element is None:
+        return True
+    return ((len(element) == 33 and element[0] in (0x02, 0x03))
+            or (len(element) == 65
+                and element[0] in (0x04, 0x06, 0x07)))
+
+
+def _checksig_known_false(signature, public_key) -> bool:
+    """Round 58: a check that cannot pass, from the bytes.
+
+    An empty signature never verifies, and neither does
+    any signature against a malformed public key.
+    """
+    return (signature == b""
+            or not _pubkey_form_possible(public_key))
+
+
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list):
     """Apply one necessarily-executed opcode to the known stacks.
@@ -3084,7 +3139,13 @@ def _known_stack_step(opcode: int, pushed, main: list,
     are required, an unknown placeholder otherwise (the
     VERIFY form pushes nothing). Round 57: a hash opcode
     on a known element leaves the known digest; only a
-    hash of an unknown element is a placeholder.
+    hash of an unknown element is a placeholder. Round
+    58: a signature check that cannot pass -- a known
+    empty signature, or a known malformed public key --
+    leaves a known false (its VERIFY form fails
+    necessarily), and so does a known-count multisig
+    form with a known empty required signature or too
+    few possibly-matching keys.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3253,11 +3314,24 @@ def _known_stack_step(opcode: int, pushed, main: list,
         # unknown element stays a placeholder.
         if main[-1] is not None:
             main[-1] = _hash_opcode_digest(opcode, main[-1])
-    elif opcode == _OP_CHECKSIG:
+    elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
+        # Round 58: an empty signature or a malformed
+        # public key cannot verify, so the result is a
+        # known false and the VERIFY form fails here.
+        signature, public_key = main[-2], main[-1]
         del main[-2:]
-        main.append(None)
-    elif opcode == _OP_CHECKSIGVERIFY:
-        del main[-2:]
+        if _checksig_known_false(signature, public_key):
+            reason = ("an empty signature"
+                      if signature == b""
+                      else "a malformed public key")
+            if opcode == _OP_CHECKSIGVERIFY:
+                return ("carries OP_CHECKSIGVERIFY "
+                        f"(0x{opcode:02x}) on {reason}, "
+                        "which cannot verify and fails "
+                        "script execution"), True
+            main.append(b"")
+        elif opcode == _OP_CHECKSIG:
+            main.append(None)
     elif opcode in (_OP_CHECKMULTISIG,
                     _OP_CHECKMULTISIGVERIFY):
         name = ("OP_CHECKMULTISIG"
@@ -3320,8 +3394,33 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # an unknown placeholder. The VERIFY form
                 # pushes nothing -- if its check fails the
                 # script fails there either way.
+                # Round 58: a required signature known
+                # empty can never match, and neither can
+                # a malformed key, so with an empty
+                # required signature or fewer possibly-
+                # matching keys than signatures required
+                # the form's result is a known false and
+                # its VERIFY form fails here.
+                signatures = main[-needed + 1:
+                                  -needed + 1 + sigs]
+                keys_elements = main[-1 - keys:-1]
+                known_false = sigs > 0 and (
+                    b"" in signatures
+                    or sum(_pubkey_form_possible(key)
+                           for key in keys_elements)
+                    < sigs)
                 del main[-needed:]
-                if opcode == _OP_CHECKMULTISIG:
+                if known_false:
+                    if opcode == _OP_CHECKMULTISIGVERIFY:
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) that "
+                                "cannot pass -- a known "
+                                "empty required signature "
+                                "or too few possibly-"
+                                "matching keys -- which "
+                                "fails script execution"), True
+                    main.append(b"")
+                elif opcode == _OP_CHECKMULTISIG:
                     main.append(b"\x01" if sigs == 0
                                 else None)
                 return None, True
@@ -4439,7 +4538,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-57: nor a block containing an
+        # Rounds 39-58: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4596,7 +4695,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-57: inclusion is not intrinsic
+        # Rounds 39-58: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
