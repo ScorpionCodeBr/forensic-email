@@ -5244,7 +5244,7 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     # decidable, and OP_1 OP_IF OP_DROP OP_ENDIF until
     # round 55 made the known branch decidable; both reject
     # in their rounds now.)
-    for script_sig in (push + b"\xa8\x63\x75\x68",
+    for script_sig in (b"\x51\x51\xac\x63\x75\x68",
                        b"\x00\x00\x00\xae\x75",
                        b"\xb1", b"\xb2"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5374,19 +5374,22 @@ def test_anchor_scriptsig_known_stack_values_reject():
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # Unknown results, era-dependent peeks and shapes past
-    # the decidable prefix still verify: a hash result
-    # under OP_VERIFY, a 6-byte timelock peek operand, and
-    # known-false shapes inside an unknown branch or after
-    # a CHECKMULTISIG form with an unknown count. (OP_1
-    # OP_IF OP_0 OP_VERIFY OP_ENDIF was in this list until
-    # round 55 made the known branch decidable, and dummy
-    # / 0 / 0 OP_CHECKMULTISIG OP_0 OP_VERIFY until round
-    # 56 carried the known contents through a known-count
-    # form; both reject in their rounds now.)
+    # the decidable prefix still verify: a known digest
+    # (nonzero) under OP_VERIFY, a 6-byte timelock peek
+    # operand, and known-false shapes inside an unknown
+    # branch or after a CHECKMULTISIG form with an unknown
+    # count. (OP_1 OP_IF OP_0 OP_VERIFY OP_ENDIF was in
+    # this list until round 55 made the known branch
+    # decidable, dummy / 0 / 0 OP_CHECKMULTISIG OP_0
+    # OP_VERIFY until round 56 carried the known contents
+    # through a known-count form, and the unknown-branch /
+    # unknown-count shapes here read a hash result until
+    # round 57 made digests of known elements known; the
+    # signature-result forms reject in no round yet.)
     for script_sig in (b"\x51\xa8\x69",
                        b"\x06\x01\x02\x03\x04\x05\x06\xb1",
-                       b"\x51\xa8\x63\x00\x69\x68",
-                       b"\x00\x00\x51\xaa\xae\x00\x69"):
+                       b"\x51\x51\xac\x63\x00\x69\x68",
+                       b"\x00\x00\x51\x51\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5502,7 +5505,7 @@ def test_anchor_scriptsig_known_conditional_branch_rejects():
     for script_sig in (b"\x00\x63\x6a\x67\x51\x68",
                        b"\x51\x63\x51\x67\x6a\x68",
                        b"\x00\x63\x63\x67\x6a\x68\x68",
-                       b"\x51\xa8\x63\x6a\x68",
+                       b"\x51\x51\xac\x63\x6a\x68",
                        b"\x00\x63\x52\x67\x53\x68\x53\x88",
                        b"\x52\x51\x63\x75\x68"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5610,12 +5613,12 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
     embed_refuses(with_scriptsig(b"\x00\x00\x00\xae\x63\x6a\x68"))
     # Shapes that still verify: the known true consumed
     # exactly, the 1-of-1 result testing an unknown
-    # branch, and an unknown key count (hash result)
+    # branch, and an unknown key count (signature result)
     # ending decidability before a known-false shape.
     for script_sig in (b"\x00\x00\x00\xae\x75",
                        b"\x00\x00\x00\xae\x69",
                        b"\x00\x51\x51\x52\x51\xae\x63\x6a\x68",
-                       b"\x00\x00\x51\xaa\xae\x00\x69"):
+                       b"\x00\x00\x51\x51\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5625,6 +5628,133 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
     assert ok, why
     for change in (b"\x00\x00\x00\xae\x75\x75",
                    b"\x00\x00\x00\xae\x63\x6a\x68"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_known_hash_digest_rejects():
+    # Round 57: a hash opcode on a known element leaves a
+    # known digest -- the verifier runs OP_RIPEMD160,
+    # OP_SHA1, OP_SHA256, OP_HASH160 and OP_HASH256 itself
+    # (RIPEMD-160 in pure Python, so the verdict does not
+    # depend on the platform crypto library offering it).
+    # Every digest is 20 or 32 bytes, past the 4-byte
+    # script-number limit, so a numeric opcode or a
+    # multisig count reading one fails necessarily, and a
+    # branch testing one is decidable. Reproduced before
+    # the fix: OP_1 OP_SHA256 OP_1ADD (likewise OP_SHA1,
+    # OP_RIPEMD160, OP_HASH160, OP_HASH256), dummy / 0 /
+    # OP_1 OP_HASH256 OP_CHECKMULTISIG OP_0 OP_VERIFY,
+    # OP_1 OP_SHA256 OP_IF OP_RETURN OP_ENDIF, OP_1
+    # OP_SHA256 OP_SIZE <31> OP_EQUALVERIFY, and OP_1
+    # OP_SHA256 <32 zero bytes> OP_EQUALVERIFY each
+    # verified as included with an honest branch. A hash
+    # of an unknown element stays a placeholder, and an
+    # output script is not executed at creation, so those
+    # shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_027
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "fails on a known hash digest")
+
+    # Pinned digests of the one-byte element 0x01.
+    sha256_of_1 = bytes.fromhex(
+        "4bf5122f344554c53bde2ebb8cd2b7e3d"
+        "1600ad631c385a5d7cce23c7785459a")
+    ripemd160_of_1 = bytes.fromhex(
+        "f291ba5015df348c80853fa5bb0f7946f5c9e1b3")
+    hash160_of_1 = bytes.fromhex(
+        "c51b66bced5e4491001bd702669770dccf440982")
+    named = {
+        # A 20- or 32-byte digest is past the 4-byte
+        # script-number limit for OP_1ADD.
+        b"\x51\xa8\x8b": "OP_1ADD",   # OP_SHA256
+        b"\x51\xa7\x8b": "OP_1ADD",   # OP_SHA1
+        b"\x51\xa6\x8b": "OP_1ADD",   # OP_RIPEMD160
+        b"\x51\xa9\x8b": "OP_1ADD",   # OP_HASH160
+        b"\x51\xaa\x8b": "OP_1ADD",   # OP_HASH256
+        # A digest as the multisig key count.
+        b"\x00\x00\x51\xaa\xae\x00\x69": "OP_CHECKMULTISIG",
+        # The known nonzero digest makes the branch
+        # decidable.
+        b"\x51\xa8\x63\x6a\x68": "OP_RETURN",
+        # OP_SIZE of a SHA-256 digest is 32, not 31.
+        b"\x51\xa8\x82\x01\x1f\x88": "OP_EQUALVERIFY",
+        # The digest is not 32 zero bytes.
+        b"\x51\xa8\x20" + bytes(32) + b"\x88":
+            "OP_EQUALVERIFY",
+        # Nor is the RIPEMD-160 digest 20 zero bytes.
+        b"\x51\xa6\x14" + bytes(20) + b"\x88":
+            "OP_EQUALVERIFY",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x51\xa8\x8b"))
+    embed_refuses(with_scriptsig(b"\x51\xa8\x63\x6a\x68"))
+    # Shapes that still verify: the exact pinned digests
+    # under OP_EQUALVERIFY, OP_SIZE reading 32, the
+    # nonzero digest under OP_VERIFY, and a hash of an
+    # unknown (signature) result feeding OP_1ADD.
+    for script_sig in (
+            b"\x51\xa8\x20" + sha256_of_1 + b"\x88",
+            b"\x51\xa6\x14" + ripemd160_of_1 + b"\x88",
+            b"\x51\xa9\x14" + hash160_of_1 + b"\x88",
+            b"\x51\xa8\x82\x01\x20\x88",
+            b"\x51\xa8\x69",
+            b"\x51\x51\xac\xa8\x8b"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\xa8\x8b"))
+    assert ok, why
+    for change in (b"\x51\xa8\x8b", b"\x51\xa8\x63\x6a\x68"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)

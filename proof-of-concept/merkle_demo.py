@@ -2870,6 +2870,26 @@ _OP_DEPTH = 0x74
 # OP_CHECKMULTISIGVERIFY then OP_VERIFY, and dummy / 0 /
 # 0 OP_CHECKMULTISIGVERIFY OP_0 OP_VERIFY each verified
 # as included with an honest branch.
+# Round 57: a hash opcode on a known element no longer
+# ends the known-contents tracking either. The digest of
+# a known input is itself known -- OP_RIPEMD160, OP_SHA1,
+# OP_SHA256, OP_HASH160 and OP_HASH256 are deterministic
+# functions the verifier can simply run (RIPEMD-160 in
+# pure Python below, so the verdict does not depend on
+# whether the platform's crypto library still offers it)
+# -- and every digest is 20 or 32 bytes, past the 4-byte
+# script-number limit, so a numeric opcode, a multisig
+# count or a PICK/ROLL index reading one fails execution
+# necessarily, and a branch testing one is decidable.
+# Only a hash of an unknown element stays a placeholder.
+# Reproduced before the fix: scriptSigs carrying OP_1
+# OP_SHA256 OP_1ADD (likewise OP_SHA1, OP_RIPEMD160,
+# OP_HASH160), dummy / 0 / OP_1 OP_HASH256
+# OP_CHECKMULTISIG OP_0 OP_VERIFY, OP_1 OP_SHA256 OP_IF
+# OP_RETURN OP_ENDIF, OP_1 OP_SHA256 OP_SIZE <31>
+# OP_EQUALVERIFY, and OP_1 OP_SHA256 <32 zero bytes>
+# OP_EQUALVERIFY each verified as included with an
+# honest branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -2885,7 +2905,10 @@ _BINARY_NUMERIC_OPCODES = {
     0xA2: "OP_GREATERTHANOREQUAL", 0xA3: "OP_MIN",
     0xA4: "OP_MAX",
 }
-_HASH_OPCODES = {0xA6, 0xA7, 0xA8, 0xA9, 0xAA}
+_HASH_OPCODES = {
+    0xA6: "OP_RIPEMD160", 0xA7: "OP_SHA1", 0xA8: "OP_SHA256",
+    0xA9: "OP_HASH160", 0xAA: "OP_HASH256",
+}
 _OP_VERIFY = 0x69
 _OP_EQUAL = 0x87
 _OP_EQUALVERIFY = 0x88
@@ -2933,13 +2956,122 @@ def _numeric_operand_violation(name: str, opcode: int,
     return None
 
 
+_RIPEMD160_R = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+    (7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8),
+    (3, 10, 14, 4, 9, 15, 8, 1, 2, 7, 0, 6, 13, 11, 5, 12),
+    (1, 9, 11, 10, 0, 8, 12, 4, 13, 3, 7, 15, 14, 5, 6, 2),
+    (4, 0, 5, 9, 7, 12, 2, 10, 14, 1, 3, 8, 11, 6, 15, 13))
+_RIPEMD160_RP = (
+    (5, 14, 7, 0, 9, 2, 11, 4, 13, 6, 15, 8, 1, 10, 3, 12),
+    (6, 11, 3, 7, 0, 13, 5, 10, 14, 15, 8, 12, 4, 9, 1, 2),
+    (15, 5, 1, 3, 7, 14, 6, 9, 11, 8, 12, 2, 10, 0, 4, 13),
+    (8, 6, 4, 1, 3, 11, 15, 0, 5, 12, 2, 13, 9, 7, 10, 14),
+    (12, 15, 10, 4, 1, 5, 8, 7, 6, 2, 13, 14, 0, 3, 9, 11))
+_RIPEMD160_S = (
+    (11, 14, 15, 12, 5, 8, 7, 9, 11, 13, 14, 15, 6, 7, 9, 8),
+    (7, 6, 8, 13, 11, 9, 7, 15, 7, 12, 15, 9, 11, 7, 13, 12),
+    (11, 13, 6, 7, 14, 9, 13, 15, 14, 8, 13, 6, 5, 12, 7, 5),
+    (11, 12, 14, 15, 14, 15, 9, 8, 9, 14, 5, 6, 8, 6, 5, 12),
+    (9, 15, 5, 11, 6, 8, 13, 12, 5, 12, 13, 14, 11, 8, 5, 6))
+_RIPEMD160_SP = (
+    (8, 9, 9, 11, 13, 15, 15, 5, 7, 7, 8, 11, 14, 14, 12, 6),
+    (9, 13, 15, 7, 12, 8, 9, 11, 7, 7, 12, 7, 6, 15, 13, 11),
+    (9, 7, 15, 11, 8, 6, 6, 14, 12, 13, 5, 14, 13, 13, 7, 5),
+    (15, 5, 8, 11, 14, 14, 6, 14, 6, 9, 12, 9, 12, 5, 15, 8),
+    (8, 5, 12, 9, 12, 5, 14, 6, 8, 13, 6, 5, 15, 13, 11, 11))
+_RIPEMD160_K = (0x00000000, 0x5A827999, 0x6ED9EBA1,
+                0x8F1BBCDC, 0xA953FD4E)
+_RIPEMD160_KP = (0x50A28BE6, 0x5C4DD124, 0x6D703EF3,
+                 0x7A6D76E9, 0x00000000)
+
+
+def _ripemd160(data: bytes) -> bytes:
+    """RIPEMD-160 in pure Python (round 57).
+
+    The known-contents tracking runs the hash opcodes on
+    known elements; hashlib only offers RIPEMD-160 where
+    the platform crypto library still enables it, and the
+    verdict must not depend on that. Pinned to the
+    published vectors: empty input hashes to
+    9c1185a5c5e9fc54612808977ee8f548b2258d31.
+    """
+    mask = 0xFFFFFFFF
+
+    def f(round_index, x, y, z):
+        if round_index == 0:
+            return x ^ y ^ z
+        if round_index == 1:
+            return (x & y) | (~x & z)
+        if round_index == 2:
+            return (x | ~y) ^ z
+        if round_index == 3:
+            return (x & z) | (y & ~z)
+        return x ^ (y | ~z)
+
+    padded = bytearray(data)
+    bit_length = len(data) * 8
+    padded.append(0x80)
+    while len(padded) % 64 != 56:
+        padded.append(0)
+    padded += bit_length.to_bytes(8, "little")
+    state = [0x67452301, 0xEFCDAB89, 0x98BADCFE,
+             0x10325476, 0xC3D2E1F0]
+    for offset in range(0, len(padded), 64):
+        words = [int.from_bytes(
+            padded[offset + 4 * i:offset + 4 * i + 4],
+            "little") for i in range(16)]
+        a, b, c, d, e = state
+        ap, bp, cp, dp, ep = state
+        for j in range(5):
+            for i in range(16):
+                t = (a + f(j, b, c, d)
+                     + words[_RIPEMD160_R[j][i]]
+                     + _RIPEMD160_K[j]) & mask
+                s = _RIPEMD160_S[j][i]
+                t = (((t << s) | (t >> (32 - s))) + e) & mask
+                a, e, d, c, b = (e, d,
+                                 ((c << 10) | (c >> 22)) & mask,
+                                 b, t)
+                t = (ap + f(4 - j, bp, cp, dp)
+                     + words[_RIPEMD160_RP[j][i]]
+                     + _RIPEMD160_KP[j]) & mask
+                s = _RIPEMD160_SP[j][i]
+                t = (((t << s) | (t >> (32 - s))) + ep) & mask
+                ap, ep, dp, cp, bp = (
+                    ep, dp, ((cp << 10) | (cp >> 22)) & mask,
+                    bp, t)
+        state = [(state[1] + c + dp) & mask,
+                 (state[2] + d + ep) & mask,
+                 (state[3] + e + ap) & mask,
+                 (state[4] + a + bp) & mask,
+                 (state[0] + b + cp) & mask]
+    return b"".join(v.to_bytes(4, "little") for v in state)
+
+
+def _hash_opcode_digest(opcode: int, element: bytes) -> bytes:
+    """The digest a hash opcode leaves for a known element."""
+    if opcode == 0xA6:  # OP_RIPEMD160
+        return _ripemd160(element)
+    if opcode == 0xA7:  # OP_SHA1
+        return hashlib.sha1(element).digest()
+    if opcode == 0xA8:  # OP_SHA256
+        return hashlib.sha256(element).digest()
+    if opcode == 0xA9:  # OP_HASH160
+        return _ripemd160(hashlib.sha256(element).digest())
+    # OP_HASH256
+    return hashlib.sha256(
+        hashlib.sha256(element).digest()).digest()
+
+
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
-    results (hash, signature) as None; their lengths are
-    the exact depths. Returns (violation, still_known):
+    results (signature, hash of an unknown) as None; their
+    lengths are the exact depths. Returns
+    (violation, still_known):
     a description when the known values make execution
     fail necessarily, and False once depth or values stop
     being decidable here (a CHECKMULTISIG form with an
@@ -2950,7 +3082,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
     exactly keys + signatures + 3, keeps the contents
     below, and pushes a known true when no signatures
     are required, an unknown placeholder otherwise (the
-    VERIFY form pushes nothing).
+    VERIFY form pushes nothing). Round 57: a hash opcode
+    on a known element leaves the known digest; only a
+    hash of an unknown element is a placeholder.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3114,7 +3248,11 @@ def _known_stack_step(opcode: int, pushed, main: list,
             hi = _script_num_decode(maximum)
             main.append(b"\x01" if lo <= x < hi else b"")
     elif opcode in _HASH_OPCODES:
-        main[-1] = None
+        # Round 57: the digest of a known element is
+        # known -- run the hash. Only a hash of an
+        # unknown element stays a placeholder.
+        if main[-1] is not None:
+            main[-1] = _hash_opcode_digest(opcode, main[-1])
     elif opcode == _OP_CHECKSIG:
         del main[-2:]
         main.append(None)
@@ -4301,7 +4439,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-56: nor a block containing an
+        # Rounds 39-57: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4458,7 +4596,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-56: inclusion is not intrinsic
+        # Rounds 39-57: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
