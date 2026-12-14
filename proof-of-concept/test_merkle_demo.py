@@ -9385,14 +9385,18 @@ def test_anchor_checkmultisig_depth_consumer_strict_der_rejects():
     assert not ok and "witnessScript" in why \
         and "strict DER" in why, why
     # Still verify: a depth element compared with a
-    # constant, read numerically, hashed or sized (its
-    # value depends on the unknown base); a depth before
-    # the result is discarded; a strict-DER second slot
-    # under the consumer; a necessarily unexecuted
-    # branch; and the form before activation or unpinned.
+    # constant some base satisfies, hashed or sized
+    # (its value depends on the unknown base); a depth
+    # before the result is discarded; a strict-DER
+    # second slot under the consumer; a necessarily
+    # unexecuted branch; and the form before activation
+    # or unpinned. (Round 95 reads the binary form
+    # OP_DEPTH OP_1 OP_NUMEQUALVERIFY OP_VERIFY: the
+    # verifier may pass, then the result verifier
+    # fails the false case either way.)
     for script_sig in (
             base + b"\x74\x01\x01\x88\x69",
-            base + b"\x74\x51\x9d\x69",
+            base + b"\x74\x52\xa3\x69\x69",
             base + b"\x74\xa8\x75\x69",
             base + b"\x74\x82\x75\x69",
             base + b"\x74\x75\x75\x51\x69",
@@ -11261,6 +11265,184 @@ def test_anchor_checkmultisig_depth_unary_strict_der_rejects():
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63\x74\x91\x69\x69"
+            + b"\x67\x6a\x68",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_depth_binary_strict_der_rejects():
+    # Round 95: a binary numeric consumer of a depth
+    # element claimed nothing, although the value is
+    # the unknown base (never negative, the same base
+    # for every depth element) plus its offset, so
+    # most binary readings are exact where the offset
+    # decides: adding a constant or subtracting one
+    # shifts the offset, subtracting one depth
+    # element from another cancels the base, a
+    # comparison against a constant or a canonical
+    # unknown result is known past the offset and
+    # canonical unknown otherwise, OP_BOOLAND /
+    # OP_BOOLOR follow truthiness, and OP_MIN /
+    # OP_MAX keep the operand the offset decides.
+    # OP_ADD of two depth elements, a constant minus
+    # a depth element, and a minimum or maximum the
+    # offset does not decide stay unread. The
+    # consumer sits inside a conditional testing a
+    # canonical unknown result, where exact stack
+    # tracking is lost and the false-result
+    # simulation (round 88's fork; the other branch
+    # returns) is the only reading. Reproduced
+    # before the fix: every rejecting form below
+    # verified as included at pinned mainnet height
+    # 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = base + possible + key + b"\xac"
+
+    def wrap(inner):
+        return canon + b"\x63" + inner + b"\x67\x6a\x68"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    rejecting = [
+        # Depth (offset 1) plus 0 is the depth element
+        # itself; OP_NOT of it is a known false.
+        wrap(b"\x74\x00\x93\x91\x69"),
+        # Depth minus depth cancels the shared base:
+        # offset 1 minus offset 2 is -1, whose OP_NOT
+        # is a known false.
+        wrap(b"\x74\x74\x94\x91\x69"),
+        # A depth at offset 1 is necessarily >= 1 and
+        # necessarily != 0.
+        wrap(b"\x74\x51\xa2\x69\x69"),
+        wrap(b"\x74\x00\x9d"),
+        # OP_MIN keeps the constant, OP_MAX keeps the
+        # depth element, where the offset decides.
+        wrap(b"\x74\x51\xa3\x69\x69"),
+        wrap(b"\x74\x51\xa4\x91\x69"),
+        # A necessarily positive depth element
+        # OP_BOOLAND 0 is a known false.
+        wrap(b"\x74\x00\x9a\x69"),
+        # Adding 20 shifts the offset past the 20-key
+        # limit as a multisig key count (round 93).
+        wrap(b"\x74\x01\x14\x93\xae\x69\x69"),
+        # Subtracting 1 shifts it to offset 0, whose
+        # conditional returning in both branches
+        # fails either way.
+        wrap(b"\x74\x51\x94\x63\x6a\x67\x6a\x68"),
+        # A canonical unknown result (0 or 1) is
+        # necessarily < a depth at offset 2, so
+        # canonical >= depth is a known false.
+        wrap(possible + key + b"\xac\x74\xa2\x69"),
+        # Non-DER in slot 3 of 3, then the same consumer.
+        b"\x00" + possible + possible + padded_r + b"\x53"
+        + key + key + key + b"\x53\xae"
+        + possible + key + b"\xac\x63\x74\x00\x9d"
+        + b"\x67\x6a\x68",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63" + wrap(b"\x74\x00\x9d") + b"\x68\x51",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = wrap(b"\x74\x00\x9d")
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a depth-binary consumer "
+            "carries a non-DER signature in a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: OP_ADD of two depth elements
+    # (twice the unknown base) and a constant minus
+    # a depth element (a negative value of unknown
+    # magnitude); a minimum or maximum the offset
+    # does not decide; a depth element
+    # OP_NUMEQUALVERIFY 1, which some base satisfies;
+    # a strict-DER second slot under the consumer; a
+    # necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    for script_sig in (
+            wrap(b"\x74\x74\x93\x69\x69"),
+            wrap(b"\x51\x74\x94\x69\x69"),
+            wrap(b"\x74\x52\xa3\x69\x69"),
+            wrap(b"\x74\x52\xa4\x91\x69"),
+            wrap(b"\x74\x51\x9d"),
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + possible + key + b"\xac\x63\x74\x00\x9d"
             + b"\x67\x6a\x68",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))

@@ -3895,7 +3895,27 @@ def _false_result_fails(script: bytes, pos: int,
     element itself, and OP_NOT / OP_0NOTEQUAL are
     known at offset >= 1 and canonical unknown at
     offset 0, while OP_NEGATE still claims nothing.
-    Anything the
+    Round 95 reads a binary numeric consumer of a
+    depth element where the offset decides: adding
+    a constant to it or subtracting one from it
+    shifts the offset (only while the result stays
+    a depth form at offset 0..1000), subtracting
+    one depth element from another cancels the
+    shared unknown base and leaves the known offset
+    difference, a comparison against a constant or
+    a canonical unknown result is known where the
+    offset puts the depth element past it and
+    canonical unknown otherwise (OP_NUMEQUALVERIFY
+    fails outright where equality is impossible),
+    OP_BOOLAND / OP_BOOLOR follow the operands'
+    truthiness (known at offset >= 1, undecided at
+    offset 0, correlated between two depth
+    elements), and OP_MIN / OP_MAX keep the depth
+    element or the constant where the offset
+    decides, while OP_ADD of two depth elements, a
+    constant minus a depth element, and arithmetic
+    against a canonical unknown result still claim
+    nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4265,17 +4285,13 @@ def _false_result_fails(script: bytes, pos: int,
                         b"\x01" if equal[i] else b"")
             continue
         if opcode in _BINARY_NUMERIC_OPCODES:
-            if any(executing[i] and (len(stacks[i]) < 2
-                                     or isinstance(
-                                         stacks[i][-2], tuple)
-                                     or isinstance(
-                                         stacks[i][-1], tuple))
+            if any(executing[i] and len(stacks[i]) < 2
                    for i in range(2)):
                 return False
             oversized = [executing[i] and (
-                (not _unknown_element(stacks[i][-2])
+                (isinstance(stacks[i][-2], bytes)
                  and len(stacks[i][-2]) > 4)
-                or (not _unknown_element(stacks[i][-1])
+                or (isinstance(stacks[i][-1], bytes)
                     and len(stacks[i][-1]) > 4))
                 for i in range(2)]
             if oversized[1]:
@@ -4283,6 +4299,214 @@ def _false_result_fails(script: bytes, pos: int,
             if oversized[0]:
                 alive[0] = False
                 executing[0] = False
+            if any(executing[i] and (
+                    isinstance(stacks[i][-2], tuple)
+                    or isinstance(stacks[i][-1], tuple))
+                   for i in range(2)):
+                # Round 95: a binary numeric consumer
+                # of a depth element. Its value is the
+                # unknown base (never negative, the
+                # same base for every depth element)
+                # plus its offset, so: adding a
+                # constant, or subtracting one, shifts
+                # the offset while the result stays a
+                # depth form at offset 0..1000 (the
+                # two-byte encoding round 92 relies
+                # on); subtracting one depth element
+                # from another cancels the base and
+                # leaves the known offset difference;
+                # a comparison against a constant or a
+                # canonical unknown result (0 or 1) is
+                # known where the offset puts the
+                # depth element past it and canonical
+                # unknown otherwise, with
+                # OP_NUMEQUALVERIFY failing outright
+                # where equality is impossible and
+                # followed on assumed passing
+                # otherwise; OP_BOOLAND / OP_BOOLOR
+                # follow truthiness (known at offset
+                # >= 1, undecided at offset 0, and
+                # correlated between two depth
+                # elements sharing the base); OP_MIN /
+                # OP_MAX keep whichever operand the
+                # offset decides. OP_ADD of two depth
+                # elements (twice the base), a constant
+                # minus a depth element (a negative
+                # value of unknown magnitude),
+                # arithmetic against a canonical
+                # unknown result, and a minimum or
+                # maximum the offset does not decide
+                # stay unread.
+                def _depth_binary(first, second):
+                    if first is None or second is None:
+                        # Round 84: only the verifying
+                        # form on unknown bytes is
+                        # followed, assumed passing.
+                        return ("pass",) if opcode == 0x9D \
+                            else ("unread",)
+                    if opcode in (0x9C, 0x9D, 0x9E, 0x9F,
+                                  0xA0, 0xA1, 0xA2):
+                        if isinstance(first, tuple) \
+                                and isinstance(second, tuple):
+                            a, b = first[1], second[1]
+                            outcome = {
+                                0x9C: a == b, 0x9D: a == b,
+                                0x9E: a != b, 0x9F: a < b,
+                                0xA0: a > b, 0xA1: a <= b,
+                                0xA2: a >= b,
+                            }[opcode]
+                            if opcode == 0x9D:
+                                return ("pass",) if outcome \
+                                    else ("fail",)
+                            return ("value",
+                                    b"\x01" if outcome
+                                    else b"")
+                        def _bounds(element):
+                            if isinstance(element, tuple):
+                                return element[1], None
+                            if element is _CANONICAL_UNKNOWN:
+                                return 0, 1
+                            value = _script_num_decode(
+                                element)
+                            return value, value
+
+                        a_lo, a_hi = _bounds(first)
+                        b_lo, b_hi = _bounds(second)
+                        # None as a bound is unbounded
+                        # above (a depth element).
+                        always = {
+                            0x9C: a_lo == a_hi == b_lo == b_hi,
+                            0x9E: (a_hi is not None
+                                   and a_hi < b_lo)
+                            or (b_hi is not None
+                                and b_hi < a_lo),
+                            0x9F: a_hi is not None
+                            and a_hi < b_lo,
+                            0xA0: b_hi is not None
+                            and b_hi < a_lo,
+                            0xA1: a_hi is not None
+                            and a_hi <= b_lo,
+                            0xA2: b_hi is not None
+                            and b_hi <= a_lo,
+                        }
+                        never = {
+                            0x9C: always[0x9E],
+                            0x9E: always[0x9C],
+                            0x9F: b_hi is not None
+                            and a_lo >= b_hi,
+                            0xA0: a_hi is not None
+                            and b_lo >= a_hi,
+                            0xA1: b_hi is not None
+                            and a_lo > b_hi,
+                            0xA2: a_hi is not None
+                            and b_lo > a_hi,
+                        }
+                        if opcode == 0x9D:
+                            return ("fail",) \
+                                if always[0x9E] else ("pass",)
+                        if always[opcode]:
+                            return ("value", b"\x01")
+                        if never[opcode]:
+                            return ("value", b"")
+                        return ("value", _CANONICAL_UNKNOWN)
+                    if opcode in (0x9A, 0x9B):
+                        def _truth(element):
+                            if isinstance(element, tuple):
+                                return True \
+                                    if element[1] >= 1 else None
+                            if element is _CANONICAL_UNKNOWN:
+                                return None
+                            return _script_num_decode(
+                                element) != 0
+
+                        a, b = _truth(first), _truth(second)
+                        if opcode == 0x9A:  # OP_BOOLAND
+                            if a is False or b is False:
+                                return ("value", b"")
+                            if a is True and b is True:
+                                return ("value", b"\x01")
+                        else:  # OP_BOOLOR
+                            if a is True or b is True:
+                                return ("value", b"\x01")
+                            if a is False and b is False:
+                                return ("value", b"")
+                        return ("value", _CANONICAL_UNKNOWN)
+                    if opcode in (0x93, 0x94):
+                        if isinstance(first, tuple) \
+                                and isinstance(second, tuple):
+                            if opcode == 0x94:
+                                return ("value",
+                                        _script_num_encode(
+                                            first[1]
+                                            - second[1]))
+                            return ("unread",)
+                        if isinstance(first, tuple) \
+                                and isinstance(second, bytes):
+                            offset = first[1] + (
+                                _script_num_decode(second)
+                                if opcode == 0x93 else
+                                -_script_num_decode(second))
+                            if 0 <= offset <= 1000:
+                                return ("value",
+                                        ("depth", offset))
+                            return ("unread",)
+                        if opcode == 0x93 \
+                                and isinstance(first, bytes) \
+                                and isinstance(second, tuple):
+                            offset = second[1] \
+                                + _script_num_decode(first)
+                            if 0 <= offset <= 1000:
+                                return ("value",
+                                        ("depth", offset))
+                        return ("unread",)
+                    # OP_MIN / OP_MAX.
+                    if isinstance(first, tuple) \
+                            and isinstance(second, tuple):
+                        offset = min(first[1], second[1]) \
+                            if opcode == 0xA3 else \
+                            max(first[1], second[1])
+                        return ("value", ("depth", offset))
+                    depth = first if isinstance(first, tuple) \
+                        else second
+                    other = second if depth is first else first
+                    if other is _CANONICAL_UNKNOWN:
+                        if opcode == 0xA3:
+                            # The minimum of a depth
+                            # element and 0-or-1 is 0 or 1.
+                            return ("value",
+                                    _CANONICAL_UNKNOWN)
+                        if depth[1] >= 1:
+                            return ("value", depth)
+                        return ("unread",)
+                    constant = _script_num_decode(other)
+                    if depth[1] >= constant:
+                        return ("value", depth) \
+                            if opcode == 0xA4 else \
+                            ("value",
+                             _script_num_encode(constant))
+                    return ("unread",)
+
+                outcomes = [
+                    _depth_binary(stacks[i][-2],
+                                  stacks[i][-1])
+                    if executing[i] else None
+                    for i in range(2)]
+                if any(executing[i]
+                       and outcomes[i] == ("unread",)
+                       for i in range(2)):
+                    return False
+                if executing[1] \
+                        and outcomes[1] == ("fail",):
+                    return True
+                for i in range(2):
+                    if not executing[i]:
+                        continue
+                    del stacks[i][-2:]
+                    if outcomes[i] == ("fail",):
+                        alive[i] = False
+                    elif outcomes[i][0] == "value":
+                        stacks[i].append(outcomes[i][1])
+                continue
             if any(executing[i] and (
                     stacks[i][-2] is None
                     or stacks[i][-1] is None)
