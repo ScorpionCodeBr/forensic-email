@@ -3659,6 +3659,23 @@ _CANONICAL_UNKNOWN = object()
 # reading claims. The value, truthiness, comparisons
 # and exact encoding sizes are read off the affine
 # form itself, at any coefficient and offset.
+# Round 103: the offset is signed along the
+# coefficient's direction, so a constant opposing
+# the coefficient (a depth element minus more than
+# its offset, a shift crossing zero) is the same
+# form at a negative offset: ("depth", -3) is the
+# base minus 3, ("negdepth", -3) is 3 minus the
+# base. Every consumer already read the value
+# through _affine_form or a one-sided bound the
+# signed offset still gives; what changes is
+# truthiness (known exactly when the form never
+# hits zero over a non-negative base -- 32*base-1
+# never does, base-1 does at base 1), OP_ABS
+# (unread at a negative offset, where the sign
+# crosses), and the consumers that keyed
+# non-emptiness, a negative count or index, or a
+# minimum/maximum against a canonical result on
+# the offset's sign alone.
 
 
 def _affine_form(element):
@@ -3677,6 +3694,18 @@ def _affine_kind(coefficient: int) -> str:
             else f"depth{coefficient}"
     return "negdepth" if coefficient == -1 \
         else f"negdepth{-coefficient}"
+
+
+def _affine_never_zero(element) -> bool:
+    """An affine form is non-zero for every base >= 0.
+
+    Round 103: coefficient * base + constant hits
+    zero exactly when the constant is a multiple of
+    the coefficient naming a non-negative base.
+    """
+    coefficient, constant = _affine_form(element)
+    return constant % coefficient != 0 \
+        or -constant // coefficient < 0
 
 
 def _unknown_element(element) -> bool:
@@ -4091,12 +4120,16 @@ def _false_result_fails(script: bytes, pos: int,
     therefore reads any coefficient and offset by
     value, truthiness and exact encoding size
     (OP_SIZE's fork now sizes past four bytes too),
-    and only a result whose constant's sign opposes
-    its coefficient (a depth element minus more than
-    its offset), arithmetic against a canonical
-    unknown result, and an affine form at offset 0
-    verified, counted or used as an index still
-    claim nothing. Anything the
+    Round 103 reads a constant opposing the
+    coefficient's sign too, as the same form at a
+    negative offset (see the affine-form note
+    above): truthiness is known exactly when the
+    form never hits zero over a non-negative base,
+    and only OP_ABS of a sign-crossing form,
+    arithmetic against a canonical unknown result,
+    and an affine form that can be zero verified,
+    counted or used as an index still claim
+    nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4161,7 +4194,8 @@ def _false_result_fails(script: bytes, pos: int,
                 if executing[i] and (
                     _unknown_element(stacks[i][-1])
                     or (isinstance(stacks[i][-1], tuple)
-                        and stacks[i][-1][1] == 0))]
+                        and not _affine_never_zero(
+                            stacks[i][-1])))]
             if undecided:
                 if len(undecided) > _forks:
                     return False
@@ -4306,7 +4340,8 @@ def _false_result_fails(script: bytes, pos: int,
                 return False
             if any(executing[i]
                    and isinstance(stacks[i][-1], tuple)
-                   and stacks[i][-1][1] == 0
+                   and not _affine_never_zero(
+                       stacks[i][-1])
                    for i in range(2)):
                 return False
             # Round 84: a placeholder top (unknown
@@ -4333,17 +4368,8 @@ def _false_result_fails(script: bytes, pos: int,
                                      or stacks[i][-1] is None
                                      or (isinstance(
                                          stacks[i][-1], tuple)
-                                         and ((opcode == 0x8C
-                                               and not stacks[i][-1][0]
-                                               .startswith("neg")
-                                               and stacks[i][-1][1]
-                                               == 0)
-                                              or (opcode == 0x8B
-                                                  and stacks[i][-1][0]
-                                                  .startswith("neg")
-                                                  and stacks[i][-1][1]
-                                                  == 0)
-                                              ))
+                                         and opcode == 0x90
+                                         and stacks[i][-1][1] < 0)
                                      or (stacks[i][-1]
                                          is _CANONICAL_UNKNOWN
                                          and opcode not in (
@@ -4395,10 +4421,14 @@ def _false_result_fails(script: bytes, pos: int,
                 # flip and OP_ABS preserving it.
                 # Round 102: the shift no longer stops
                 # at offset 1,000 either (see the
-                # affine-form note above); only a
-                # shift crossing zero, whose constant
-                # would oppose the coefficient's
-                # sign, stays unread.
+                # affine-form note above). Round 103:
+                # a shift crossing zero is the same
+                # form at a negative offset and reads
+                # the same way; only OP_ABS there,
+                # whose sign crosses with the base,
+                # stays unread, and OP_NOT /
+                # OP_0NOTEQUAL are known exactly when
+                # the form never hits zero.
                 return False
             if executing[1] \
                     and isinstance(stacks[1][-1], bytes) \
@@ -4434,9 +4464,11 @@ def _false_result_fails(script: bytes, pos: int,
                         0x90: (kind if positive
                                else kind[len("neg"):],
                                offset),
-                        0x91: b"" if offset else
+                        0x91: b"" if _affine_never_zero(
+                            (kind, offset)) else
                         _CANONICAL_UNKNOWN,
-                        0x92: b"\x01" if offset else
+                        0x92: b"\x01" if _affine_never_zero(
+                            (kind, offset)) else
                         _CANONICAL_UNKNOWN,
                     }[opcode])
                     continue
@@ -4763,7 +4795,8 @@ def _false_result_fails(script: bytes, pos: int,
                         def _truth(element):
                             if isinstance(element, tuple):
                                 return True \
-                                    if element[1] >= 1 else None
+                                    if _affine_never_zero(
+                                        element) else None
                             if element is _CANONICAL_UNKNOWN:
                                 return None
                             return _script_num_decode(
@@ -4792,11 +4825,13 @@ def _false_result_fails(script: bytes, pos: int,
                         # would pass four bytes at
                         # this opcode fails execution
                         # here), 0 a known constant;
-                        # a constant whose sign
-                        # opposes the coefficient and
+                        # round 103: a constant whose
+                        # sign opposes the coefficient
+                        # is the same form at a
+                        # negative offset, and only
                         # arithmetic against a
                         # canonical unknown result
-                        # stay unread.
+                        # stays unread.
                         if first is _CANONICAL_UNKNOWN \
                                 or second is \
                                 _CANONICAL_UNKNOWN:
@@ -4819,15 +4854,10 @@ def _false_result_fails(script: bytes, pos: int,
                         if coeff == 0:
                             return ("value",
                                     _script_num_encode(const))
-                        if coeff >= 1 and const >= 0:
-                            return ("value",
-                                    (_affine_kind(coeff),
-                                     const))
-                        if coeff <= -1 and const <= 0:
-                            return ("value",
-                                    (_affine_kind(coeff),
-                                     -const))
-                        return ("unread",)
+                        return ("value",
+                                (_affine_kind(coeff),
+                                 const if coeff >= 1
+                                 else -const))
                     # OP_MIN / OP_MAX.
                     if isinstance(first, tuple) \
                             and isinstance(second, tuple):
@@ -4872,14 +4902,25 @@ def _false_result_fails(script: bytes, pos: int,
                         if depth[0].startswith("neg"):
                             # Round 98: a negated
                             # element is never past
-                            # 0-or-1.
+                            # 0-or-1; round 103: at a
+                            # negative offset it can
+                            # pass 1 for a small base,
+                            # and the reading claims
+                            # nothing.
+                            if depth[1] < 0:
+                                return ("unread",)
                             return ("value", depth) \
                                 if opcode == 0xA3 else \
                                 ("value",
                                  _CANONICAL_UNKNOWN)
                         if opcode == 0xA3:
                             # The minimum of a depth
-                            # element and 0-or-1 is 0 or 1.
+                            # element and 0-or-1 is 0
+                            # or 1, while it never goes
+                            # negative (round 103: a
+                            # negative offset can).
+                            if depth[1] < 0:
+                                return ("unread",)
                             return ("value",
                                     _CANONICAL_UNKNOWN)
                         if depth[1] >= 1:
@@ -5305,7 +5346,8 @@ def _false_result_fails(script: bytes, pos: int,
                     if executing[i] and (
                         _unknown_element(stacks[i][-1])
                         or (isinstance(stacks[i][-1], tuple)
-                            and stacks[i][-1][1] == 0))]
+                            and not _affine_never_zero(
+                                stacks[i][-1])))]
                 if undecided:
                     if len(undecided) > _forks:
                         return False
@@ -5497,7 +5539,7 @@ def _false_result_fails(script: bytes, pos: int,
                         and not _strict_der_signature(
                             signature)) or (
                         isinstance(signature, tuple)
-                        and signature[1] >= 1):
+                        and _affine_never_zero(signature)):
                     if i == 1:
                         return True
                     alive[0] = False
@@ -5693,7 +5735,7 @@ def _false_result_fails(script: bytes, pos: int,
                     (isinstance(sig, bytes) and sig
                      and not _strict_der_signature(sig))
                     or (isinstance(sig, tuple)
-                        and sig[1] >= 1)
+                        and _affine_never_zero(sig))
                     for sig in signatures]
                 known_false = sigs > 0 and (
                     any(non_der)
