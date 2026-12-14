@@ -3632,7 +3632,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       csv_enforced: bool = False,
                       tx_version=None, tx_locktime=None,
                       input_sequence=None,
-                      sighash_single_bug: bool = False):
+                      sighash_single_bug: bool = False,
+                      followed_by_verify: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3699,7 +3700,13 @@ def _known_stack_step(opcode: int, pushed, main: list,
     either reached and refused by the encoding
     check or unreached only because an earlier
     signature failed to match, leaving the false
-    result the VERIFY refuses. Round 66: where `sighash_single_bug` (this
+    result the VERIFY refuses. Round 75: the plain
+    form immediately followed by OP_VERIFY (the
+    caller reads the next byte, which is necessarily
+    executed in the same branch) reads the same way
+    for the same either-way reason; a plain form
+    whose result anything else consumes keeps the
+    first-slot reading. Round 66: where `sighash_single_bug` (this
     input's index has no corresponding output, read
     by the caller from the anchor transaction), a
     known strict-DER SIGHASH_SINGLE signature against
@@ -4031,7 +4038,13 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # only if the previous signature
                 # matched, which is undecidable here.
                 # Round 74: in the VERIFY form every
-                # slot is decidable anyway. A later
+                # slot is decidable anyway. Round 75:
+                # so is the plain form immediately
+                # followed by OP_VERIFY -- the next
+                # opcode necessarily executes in the
+                # same branch, so an unreached later
+                # slot still leaves the false result
+                # that OP_VERIFY refuses. A later
                 # non-DER signature is either reached
                 # -- every earlier signature matched,
                 # so the encoding check runs and
@@ -4049,6 +4062,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 dersig_slots = (
                     signatures
                     if opcode == _OP_CHECKMULTISIGVERIFY
+                    or followed_by_verify
                     else signatures[:1])
                 for slot, sig in enumerate(dersig_slots):
                     if (dersig_enforced and sig
@@ -4068,7 +4082,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                                    "refuses it; unreached, "
                                    "an earlier signature "
                                    "failed to match and "
-                                   "the VERIFY form fails "
+                                   "the VERIFY fails "
                                    "on the false result"
                                    if slot else "")
                                 + ", failing script "
@@ -4480,7 +4494,10 @@ def _script_sig_limit_violation(
     extends the multisig reading to every slot of
     the CHECKMULTISIGVERIFY form, whose false
     result fails the VERIFY when a later slot is
-    never reached. Round 66:
+    never reached. Round 75 extends it to the
+    plain form immediately followed by OP_VERIFY,
+    read off the next byte in the same necessarily-
+    executed branch. Round 66:
     where `sighash_single_bug` (this input's index has
     no corresponding output in the anchor
     transaction), a known strict-DER SIGHASH_SINGLE
@@ -4778,7 +4795,17 @@ def _script_sig_limit_violation(
                     tx_version=tx_version,
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
-                    sighash_single_bug=sighash_single_bug)
+                    sighash_single_bug=sighash_single_bug,
+                    # Round 75: the byte after a plain
+                    # CHECKMULTISIG is its next opcode,
+                    # necessarily executed in this same
+                    # branch; OP_VERIFY there refuses
+                    # the false result an unreached
+                    # later slot would leave.
+                    followed_by_verify=(
+                        opcode == _OP_CHECKMULTISIG
+                        and pos < len(script)
+                        and script[pos] == _OP_VERIFY))
                 if violation:
                     return violation
                 if not still_known:
