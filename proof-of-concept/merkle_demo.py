@@ -2916,6 +2916,27 @@ _OP_DEPTH = 0x74
 # 1-of-1 multisig forms with an empty signature or a
 # malformed key under OP_VERIFY each verified as
 # included with an honest branch.
+# Round 59: a well-formed key encoding whose point is
+# not on the curve no longer leaves a placeholder
+# either. A compressed key whose x is at or past the
+# field prime, or whose x^3 + 7 is a quadratic
+# non-residue modulo the prime (x = 0 is one: 7 has no
+# square root there), names no point; neither does an
+# uncompressed/hybrid key with a coordinate at or past
+# the prime or with y^2 != x^3 + 7. No signature
+# verifies against a point that does not exist,
+# whatever transaction is being signed, in any era --
+# the encoding flags only ever refuse the shape, and
+# point parsing fails the verification itself. So the
+# known-false reading of round 58 extends to off-curve
+# keys, in OP_CHECKSIG, its VERIFY form and the
+# possibly-matching count of a known-count multisig
+# form. A key naming a real point stays a placeholder.
+# Reproduced before the fix: scriptSigs carrying OP_1
+# against a compressed x = 0 key under
+# OP_CHECKSIGVERIFY, and a 1-of-1 multisig form with
+# that key under OP_VERIFY, each verified as included
+# with an honest branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3090,6 +3111,9 @@ def _hash_opcode_digest(opcode: int, element: bytes) -> bytes:
         hashlib.sha256(element).digest()).digest()
 
 
+_SECP256K1_FIELD_PRIME = 2 ** 256 - 2 ** 32 - 977
+
+
 def _pubkey_form_possible(element) -> bool:
     """Could this element be a public key that verifies?
 
@@ -3100,20 +3124,36 @@ def _pubkey_form_possible(element) -> bool:
     flag accept it). An unknown element counts as
     possible; a known element of any other shape never
     verifies, and eras that refuse its encoding fail
-    the script there instead.
+    the script there instead. Round 59: the encoding
+    must also name a point on the curve -- a compressed
+    x at or past the field prime, or with x^3 + 7 a
+    quadratic non-residue modulo the prime, and an
+    uncompressed/hybrid pair with a coordinate at or
+    past the prime or y^2 != x^3 + 7, name no point,
+    and no signature verifies against one in any era.
     """
     if element is None:
         return True
-    return ((len(element) == 33 and element[0] in (0x02, 0x03))
-            or (len(element) == 65
-                and element[0] in (0x04, 0x06, 0x07)))
+    prime = _SECP256K1_FIELD_PRIME
+    if len(element) == 33 and element[0] in (0x02, 0x03):
+        x = int.from_bytes(element[1:], "big")
+        return x < prime and pow(
+            (pow(x, 3, prime) + 7) % prime,
+            (prime - 1) // 2, prime) == 1
+    if len(element) == 65 and element[0] in (0x04, 0x06, 0x07):
+        x = int.from_bytes(element[1:33], "big")
+        y = int.from_bytes(element[33:], "big")
+        return (x < prime and y < prime
+                and (y * y - pow(x, 3, prime) - 7) % prime == 0)
+    return False
 
 
 def _checksig_known_false(signature, public_key) -> bool:
-    """Round 58: a check that cannot pass, from the bytes.
+    """Rounds 58-59: a check that cannot pass, from the bytes.
 
     An empty signature never verifies, and neither does
-    any signature against a malformed public key.
+    any signature against a malformed or off-curve
+    public key.
     """
     return (signature == b""
             or not _pubkey_form_possible(public_key))
@@ -3145,7 +3185,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
     leaves a known false (its VERIFY form fails
     necessarily), and so does a known-count multisig
     form with a known empty required signature or too
-    few possibly-matching keys.
+    few possibly-matching keys. Round 59: a known
+    off-curve public key (no such point) reads the
+    same way.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3315,15 +3357,17 @@ def _known_stack_step(opcode: int, pushed, main: list,
         if main[-1] is not None:
             main[-1] = _hash_opcode_digest(opcode, main[-1])
     elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
-        # Round 58: an empty signature or a malformed
-        # public key cannot verify, so the result is a
-        # known false and the VERIFY form fails here.
+        # Rounds 58-59: an empty signature or a
+        # malformed or off-curve public key cannot
+        # verify, so the result is a known false and
+        # the VERIFY form fails here.
         signature, public_key = main[-2], main[-1]
         del main[-2:]
         if _checksig_known_false(signature, public_key):
             reason = ("an empty signature"
                       if signature == b""
-                      else "a malformed public key")
+                      else "a malformed or off-curve "
+                           "public key")
             if opcode == _OP_CHECKSIGVERIFY:
                 return ("carries OP_CHECKSIGVERIFY "
                         f"(0x{opcode:02x}) on {reason}, "
@@ -3394,9 +3438,10 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # an unknown placeholder. The VERIFY form
                 # pushes nothing -- if its check fails the
                 # script fails there either way.
-                # Round 58: a required signature known
-                # empty can never match, and neither can
-                # a malformed key, so with an empty
+                # Rounds 58-59: a required signature
+                # known empty can never match, and
+                # neither can a malformed or off-curve
+                # key, so with an empty
                 # required signature or fewer possibly-
                 # matching keys than signatures required
                 # the form's result is a known false and
@@ -4538,7 +4583,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-58: nor a block containing an
+        # Rounds 39-59: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4695,7 +4740,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-58: inclusion is not intrinsic
+        # Rounds 39-59: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the

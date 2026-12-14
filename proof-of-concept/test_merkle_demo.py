@@ -4,6 +4,14 @@
 import hashlib
 import secrets
 
+# The curve generator's coordinates: a real point, for
+# signature-check shapes that must stay undecidable
+# (rounds 58-59 -- an x = 0 key names no point).
+_GENERATOR_X = bytes.fromhex(
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+_GENERATOR_Y = bytes.fromhex(
+    "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")
+
 from merkle_demo import (
     author_sign,
     author_verify,
@@ -4984,7 +4992,7 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
             push * 1000 + b"\xac" + push * 2,    # OP_CHECKSIG
             push * 1000 + b"\x88" + push * 3,    # EQUALVERIFY
             push * 1000 + b"\x9d" + push * 3,    # NUMEQUALVERIFY
-            push * 998 + b"\x51\x21\x02" + bytes(32)
+            push * 998 + b"\x51\x21\x02" + _GENERATOR_X
             + b"\xad" + push * 3,    # CHECKSIGVERIFY
             push * 1000 + b"\xa5" + push * 3):   # OP_WITHIN
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5000,7 +5008,7 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
                        push * 1000 + b"\x93" + push,
                        push * 1000 + b"\xac" + push,
                        push * 1000 + b"\xa5" + push * 2,
-                       push * 998 + b"\x51\x21\x02" + bytes(32)
+                       push * 998 + b"\x51\x21\x02" + _GENERATOR_X
                        + b"\xad" + push * 2):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
@@ -5012,7 +5020,7 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
     # counts known, and since round 58 its malformed key
     # makes the VERIFY form fail outright.)
     unknown_count = (push * 998 + b"\x51\x21\x02"
-                     + bytes(32) + b"\xac")
+                     + _GENERATOR_X + b"\xac")
     for script_sig in (b"\x00\x63" + push * 1000 + b"\xa8"
                        + push + b"\x68",
                        unknown_count + b"\xae" + push,
@@ -5252,7 +5260,7 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     # decidable, and OP_1 OP_IF OP_DROP OP_ENDIF until
     # round 55 made the known branch decidable; both reject
     # in their rounds now.)
-    for script_sig in (b"\x51\x21\x02" + bytes(32) + b"\xac\x63\x75\x68",
+    for script_sig in (b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x75\x68",
                        b"\x00\x00\x00\xae\x75",
                        b"\xb1", b"\xb2"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5399,8 +5407,8 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # key, which stays undecidable.)
     for script_sig in (b"\x51\xa8\x69",
                        b"\x06\x01\x02\x03\x04\x05\x06\xb1",
-                       b"\x51\x21\x02" + bytes(32) + b"\xac\x63\x00\x69\x68",
-                       b"\x00\x00\x51\x21\x02" + bytes(32) + b"\xac\xae\x00\x69"):
+                       b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x00\x69\x68",
+                       b"\x00\x00\x51\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5516,7 +5524,7 @@ def test_anchor_scriptsig_known_conditional_branch_rejects():
     for script_sig in (b"\x00\x63\x6a\x67\x51\x68",
                        b"\x51\x63\x51\x67\x6a\x68",
                        b"\x00\x63\x63\x67\x6a\x68\x68",
-                       b"\x51\x21\x02" + bytes(32) + b"\xac\x63\x6a\x68",
+                       b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x6a\x68",
                        b"\x00\x63\x52\x67\x53\x68\x53\x88",
                        b"\x52\x51\x63\x75\x68"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5612,11 +5620,11 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
         # 1-of-1: unknown result, exact pop count (the
         # key is well-formed; a malformed one is a known
         # false since round 58).
-        b"\x00\x51\x51\x21\x02" + bytes(32)
+        b"\x00\x51\x51\x21\x02" + _GENERATOR_X
         + b"\x51\xae\x75\x00\x69": "OP_VERIFY",
         # VERIFY form: if the check passes, the known
         # false below is what OP_VERIFY meets.
-        b"\x00\x00\x51\x51\x21\x02" + bytes(32)
+        b"\x00\x00\x51\x51\x21\x02" + _GENERATOR_X
         + b"\x51\xaf\x69": "OP_VERIFY",
         b"\x00\x00\x00\xaf\x00\x69": "OP_VERIFY",
     }
@@ -5632,8 +5640,8 @@ def test_anchor_scriptsig_known_multisig_continuation_rejects():
     # ending decidability before a known-false shape.
     for script_sig in (b"\x00\x00\x00\xae\x75",
                        b"\x00\x00\x00\xae\x69",
-                       b"\x00\x51\x51\x21\x02" + bytes(32) + b"\x51\xae\x63\x6a\x68",
-                       b"\x00\x00\x51\x21\x02" + bytes(32) + b"\xac\xae\x00\x69"):
+                       b"\x00\x51\x51\x21\x02" + _GENERATOR_X + b"\x51\xae\x63\x6a\x68",
+                       b"\x00\x00\x51\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5761,7 +5769,7 @@ def test_anchor_scriptsig_known_hash_digest_rejects():
             b"\x51\xa9\x14" + hash160_of_1 + b"\x88",
             b"\x51\xa8\x82\x01\x20\x88",
             b"\x51\xa8\x69",
-            b"\x51\x21\x02" + bytes(32) + b"\xac\xa8\x8b"):
+            b"\x51\x21\x02" + _GENERATOR_X + b"\xac\xa8\x8b"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5807,8 +5815,9 @@ def test_anchor_scriptsig_known_false_signature_check_rejects():
     prev = secrets.token_bytes(32)
     coinbase = secrets.token_bytes(32)
     height = 900_028
-    key = b"\x21\x02" + bytes(32)       # 33-byte form
-    hybrid = b"\x41\x06" + bytes(64)    # 65-byte hybrid form
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    hybrid = (b"\x41\x06" + _GENERATOR_X + _GENERATOR_Y
+              )  # 65-byte hybrid form, on-curve
     bad_key = b"\x21\x05" + bytes(32)   # 33 bytes, bad header
 
     def verdict(tx):
@@ -5897,6 +5906,130 @@ def test_anchor_scriptsig_known_false_signature_check_rejects():
     assert ok, why
     for change in (b"\x00" + key + b"\xad",
                    b"\x51\x51\xac\x69"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_off_curve_key_check_rejects():
+    # Round 59: a well-formed key encoding that names no
+    # point on the curve leaves a known false, not an
+    # unknown placeholder. A compressed x at or past the
+    # field prime, or with x^3 + 7 a quadratic
+    # non-residue modulo the prime (x = 0: 7 has no
+    # square root there), and an uncompressed/hybrid
+    # pair with a coordinate at or past the prime or
+    # y^2 != x^3 + 7, can never verify any signature, in
+    # any era. Reproduced before the fix: OP_1 against a
+    # compressed x = 0 key under OP_CHECKSIGVERIFY, and
+    # a 1-of-1 multisig form with that key under
+    # OP_VERIFY, each verified as included with an
+    # honest branch. A key naming a real point stays
+    # undecidable here, and an output script is not
+    # executed at creation, so those shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_028
+    prime = (2 ** 256 - 2 ** 32 - 977).to_bytes(32, "big")
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    uncompressed = (b"\x41\x04" + _GENERATOR_X
+                    + _GENERATOR_Y)
+    hybrid = (b"\x41\x06" + _GENERATOR_X + _GENERATOR_Y)
+    off_curve = b"\x21\x02" + bytes(32)      # x = 0: no point
+    past_prime = b"\x21\x02" + prime         # x = p: no point
+    zero_pair = b"\x41\x04" + bytes(64)      # y^2 != x^3 + 7
+    y_past_prime = (b"\x41\x04" + _GENERATOR_X + prime)
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a check against an off-curve key")
+
+    named = {
+        # Compressed keys naming no point.
+        b"\x51" + off_curve + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x51" + off_curve + b"\xac\x69": "OP_VERIFY",
+        b"\x51" + past_prime + b"\xad": "OP_CHECKSIGVERIFY",
+        # Uncompressed keys naming no point.
+        b"\x51" + zero_pair + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x51" + y_past_prime + b"\xac\x69": "OP_VERIFY",
+        # The known false makes the ELSE branch decidable.
+        b"\x51" + off_curve + b"\xac\x63\x51\x67\x6a\x68":
+            "OP_RETURN",
+        # 1-of-1 multisig, off-curve key.
+        b"\x00\x51\x51" + off_curve + b"\x51\xae\x69":
+            "OP_VERIFY",
+        b"\x00\x51\x51" + off_curve + b"\x51\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+        # 2 required, only one key names a point.
+        b"\x00\x51\x51\x52" + key + off_curve + b"\x52\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x51" + off_curve + b"\xad"))
+    embed_refuses(with_scriptsig(
+        b"\x00\x51\x51" + off_curve + b"\x51\xaf"))
+    # Shapes that still verify: a non-empty signature
+    # against a key naming a real point, compressed,
+    # uncompressed or hybrid (undecidable without the
+    # spent output), the known false negated, and a
+    # 1-of-2 form where one key could still match.
+    for script_sig in (
+            b"\x51" + key + b"\xad",
+            b"\x51" + uncompressed + b"\xac\x69",
+            b"\x51" + hybrid + b"\xac\x69",
+            b"\x51" + off_curve + b"\xac\x91\x69",
+            b"\x00\x51\x51" + off_curve + key + b"\x52\xaf"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\x51\xad"))
+    assert ok, why
+    for change in (b"\x51" + off_curve + b"\xad",
+                   b"\x00\x51\x51" + off_curve + b"\x51\xaf"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
