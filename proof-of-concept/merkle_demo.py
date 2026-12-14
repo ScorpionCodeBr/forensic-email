@@ -2439,6 +2439,8 @@ _MAX_BLOCK_WEIGHT = 4_000_000  # BIP 141: whole-block weight cap (WU)
 #   claim of block validity.
 _BIP34_ENFORCEMENT_HEIGHT = 227_931
 _SEGWIT_ACTIVATION_HEIGHT = 481_824  # mainnet, BIPs 141/143/144
+_CLTV_ACTIVATION_HEIGHT = 388_381  # mainnet, BIP 65
+_CSV_ACTIVATION_HEIGHT = 419_328  # mainnet, BIPs 68/112/113
 _MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
 # Round 44: a block's signature-operation cost is capped too --
 # 80,000 weighted units (MAX_BLOCK_SIGOPS_COST; before SegWit the
@@ -3007,6 +3009,33 @@ _OP_DEPTH = 0x74
 # modern pinned-mainnet height and on pinned
 # Signet, in blocks whose validation fails on that
 # input.
+# Round 63: the timelock peeks are no longer wholly
+# uncharged where they are enforced. OP_CHECKLOCKTIME-
+# VERIFY (BIP 65) and OP_CHECKSEQUENCEVERIFY (BIP 112)
+# redefine NOP2 / NOP3, so before activation they are
+# no-ops that read nothing; where enforced, each peeks
+# at the top element as a script number of at most 5
+# bytes and fails execution when the stack is empty,
+# the argument is longer than 5 bytes, or its value is
+# negative -- all decidable from the known contents
+# alone, whatever transaction fields follow. Era is
+# read the round-43/62 way, from the verifier-pinned
+# chain and claimed height: pinned mainnet at or after
+# 388,381 (CLTV) / 419,328 (CSV), pinned Signet at
+# every height an anchor can sit at (both heights are
+# 1 there). Before activation, unpinned, or on an
+# unmodelled chain the peeks stay no-ops; an unknown
+# top element stays a placeholder. What the argument
+# is then compared against -- the transaction's
+# nLockTime and input sequence (CLTV), its version
+# and input sequence (CSV) -- is transaction context
+# this slice does not read yet. Reproduced before the
+# fix: scriptSigs carrying OP_1NEGATE OP_CHECKLOCK-
+# TIMEVERIFY, the same under OP_CHECKSEQUENCEVERIFY,
+# either opcode on an empty stack, a 6-byte argument
+# under either, and OP_1 OP_SHA256 OP_CHECKLOCKTIME-
+# VERIFY (a known 32-byte argument) each verified as
+# included at a modern pinned-mainnet height.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3297,7 +3326,9 @@ def _checksig_known_false(signature, public_key) -> bool:
 
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list,
-                      nulldummy_enforced: bool = False):
+                      nulldummy_enforced: bool = False,
+                      cltv_enforced: bool = False,
+                      csv_enforced: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3335,7 +3366,12 @@ def _known_stack_step(opcode: int, pushed, main: list,
     the pinned chain and claimed height by the
     caller), a known-count form whose known dummy
     element is not the empty byte array fails
-    execution immediately.
+    execution immediately. Round 63: where
+    `cltv_enforced` / `csv_enforced` (BIPs 65/112,
+    read the same way), a timelock peek on an empty
+    stack, or on a known argument longer than the
+    5-byte script-number limit or negative, fails
+    execution; the peek itself pops nothing.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3645,8 +3681,43 @@ def _known_stack_step(opcode: int, pushed, main: list,
                                 else None)
                 return None, True
         return None, False
+    elif opcode in (0xB1, 0xB2):
+        # Round 63: the timelock peeks. Unenforced they
+        # are NOP2 / NOP3 and read nothing; enforced
+        # (BIP 65 / BIP 112, era read by the caller)
+        # each fails on an empty stack or a known
+        # argument past the 5-byte script-number limit
+        # or negative. The argument stays on the stack.
+        enforced = (cltv_enforced if opcode == 0xB1
+                    else csv_enforced)
+        if enforced:
+            name = ("OP_CHECKLOCKTIMEVERIFY"
+                    if opcode == 0xB1
+                    else "OP_CHECKSEQUENCEVERIFY")
+            if not main:
+                return (f"carries {name} "
+                        f"(0x{opcode:02x}) on an empty "
+                        "main stack, which fails script "
+                        "execution"), True
+            top = main[-1]
+            if top is not None and len(top) > 5:
+                return (f"carries {name} "
+                        f"(0x{opcode:02x}) on a known "
+                        f"{len(top)}-byte argument, past "
+                        "the 5-byte script-number limit "
+                        "for a timelock argument, which "
+                        "fails script execution"), True
+            if top is not None:
+                value = _script_num_decode(top)
+                if value < 0:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) on a known "
+                            f"negative argument {value}, "
+                            "which fails script "
+                            "execution"), True
     # Anything else here (the NOP forms, OP_CODESEPARATOR,
-    # the timelock peeks) leaves the known stacks unchanged.
+    # the unenforced timelock peeks) leaves the known
+    # stacks unchanged.
     return None, True
 
 
@@ -3685,7 +3756,9 @@ def _legacy_sigop_count(script: bytes) -> int:
 
 def _script_sig_limit_violation(
         script: bytes,
-        nulldummy_enforced: bool = False) -> str | None:
+        nulldummy_enforced: bool = False,
+        cltv_enforced: bool = False,
+        csv_enforced: bool = False) -> str | None:
     """Execution-limit violation in one input scriptSig (round 45).
 
     Returns a description, or None within the limits: script
@@ -3773,7 +3846,12 @@ def _script_sig_limit_violation(
     branch claims nothing either way. Round 62:
     where `nulldummy_enforced`, a known-count
     CHECKMULTISIG form with a known non-empty
-    dummy element rejects (BIP 147). Round 56 carries
+    dummy element rejects (BIP 147). Round 63:
+    where `cltv_enforced` / `csv_enforced`, a
+    timelock peek on an empty stack or a known
+    argument past 5 bytes or negative rejects
+    (BIPs 65/112); unenforced, the peeks are the
+    NOP2 / NOP3 no-ops they replaced. Round 56 carries
     the known contents through a CHECKMULTISIG form with
     both counts known: it pops exactly keys + signatures
     + 3, the contents below survive, and the result is a
@@ -4044,7 +4122,9 @@ def _script_sig_limit_violation(
                             "execution")
                 violation, still_known = _known_stack_step(
                     opcode, pushed, known_main, known_alt,
-                    nulldummy_enforced=nulldummy_enforced)
+                    nulldummy_enforced=nulldummy_enforced,
+                    cltv_enforced=cltv_enforced,
+                    csv_enforced=csv_enforced)
                 if violation:
                     return violation
                 if not still_known:
@@ -4660,15 +4740,30 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # unpinned or before activation the dummy stays
     # uninspected), refuses a known-count
     # CHECKMULTISIG form whose known dummy element is
-    # not empty.
+    # not empty. Round 63 joins them: the timelock
+    # peeks, era read the same way (CLTV from mainnet
+    # 388,381, CSV from 419,328, both from height 1 on
+    # Signet; unpinned or before activation they are
+    # NOP2 / NOP3 no-ops), refuse an empty stack and a
+    # known argument past 5 bytes or negative.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
             and height >= _SEGWIT_ACTIVATION_HEIGHT))
+    cltv_enforced = (
+        chain_name == "signet"
+        or (chain_name == "bitcoin" and _is_int(height)
+            and height >= _CLTV_ACTIVATION_HEIGHT))
+    csv_enforced = (
+        chain_name == "signet"
+        or (chain_name == "bitcoin" and _is_int(height)
+            and height >= _CSV_ACTIVATION_HEIGHT))
     for txin in parsed["inputs"]:
         violation = _script_sig_limit_violation(
             txin["script_sig"],
-            nulldummy_enforced=nulldummy_enforced)
+            nulldummy_enforced=nulldummy_enforced,
+            cltv_enforced=cltv_enforced,
+            csv_enforced=csv_enforced)
         if violation is not None:
             return False, (f"anchor transaction input scriptSig "
                            f"{violation}, so script execution "
@@ -4777,7 +4872,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-62: nor a block containing an
+        # Rounds 39-63: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4934,7 +5029,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-62: inclusion is not intrinsic
+        # Rounds 39-63: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
