@@ -3624,6 +3624,33 @@ def _checksig_known_false(signature, public_key) -> bool:
             or not _pubkey_form_possible(public_key))
 
 
+def _result_verified_true(script: bytes, pos: int) -> bool:
+    """Does the code at `pos` require the top element true?
+
+    Rounds 75-76: `pos` is the byte just after a plain
+    OP_CHECKMULTISIG in a necessarily-executed branch, so
+    the following bytes are its next opcodes, necessarily
+    executed in the same branch. A run of unary numeric
+    opcodes that only preserve or invert truthiness --
+    OP_NEGATE (0x8f), OP_ABS (0x90) and OP_0NOTEQUAL
+    (0x92) preserve it, OP_NOT (0x91) inverts it -- ending
+    in OP_VERIFY therefore succeeds only when the result
+    it consumes is true exactly when the OP_NOT count is
+    even (round 75's immediate OP_VERIFY is the empty
+    run). Anything else -- an odd OP_NOT count, OP_1ADD
+    turning a false result true, a push, a conditional --
+    is not read here and claims nothing.
+    """
+    inverted = False
+    while pos < len(script) and script[pos] in (
+            0x8F, 0x90, 0x91, 0x92):
+        if script[pos] == 0x91:  # OP_NOT
+            inverted = not inverted
+        pos += 1
+    return (not inverted and pos < len(script)
+            and script[pos] == _OP_VERIFY)
+
+
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list,
                       nulldummy_enforced: bool = False,
@@ -3633,7 +3660,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       tx_version=None, tx_locktime=None,
                       input_sequence=None,
                       sighash_single_bug: bool = False,
-                      followed_by_verify: bool = False):
+                      result_must_be_true: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3700,11 +3727,14 @@ def _known_stack_step(opcode: int, pushed, main: list,
     either reached and refused by the encoding
     check or unreached only because an earlier
     signature failed to match, leaving the false
-    result the VERIFY refuses. Round 75: the plain
-    form immediately followed by OP_VERIFY (the
-    caller reads the next byte, which is necessarily
-    executed in the same branch) reads the same way
-    for the same either-way reason; a plain form
+    result the VERIFY refuses. Rounds 75-76: the
+    plain form whose result the following bytes
+    require true (`result_must_be_true`, read by the
+    caller off the next opcodes in the same
+    necessarily-executed branch: an immediate
+    OP_VERIFY, or a truth-preserving / even-OP_NOT
+    unary run ending in OP_VERIFY) reads the same
+    way for the same either-way reason; a plain form
     whose result anything else consumes keeps the
     first-slot reading. Round 66: where `sighash_single_bug` (this
     input's index has no corresponding output, read
@@ -4038,13 +4068,13 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # only if the previous signature
                 # matched, which is undecidable here.
                 # Round 74: in the VERIFY form every
-                # slot is decidable anyway. Round 75:
-                # so is the plain form immediately
-                # followed by OP_VERIFY -- the next
-                # opcode necessarily executes in the
-                # same branch, so an unreached later
-                # slot still leaves the false result
-                # that OP_VERIFY refuses. A later
+                # slot is decidable anyway. Rounds
+                # 75-76: so is the plain form whose
+                # following opcodes require its result
+                # true -- they necessarily execute in
+                # the same branch, so an unreached
+                # later slot still leaves the false
+                # result they refuse. A later
                 # non-DER signature is either reached
                 # -- every earlier signature matched,
                 # so the encoding check runs and
@@ -4062,7 +4092,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 dersig_slots = (
                     signatures
                     if opcode == _OP_CHECKMULTISIGVERIFY
-                    or followed_by_verify
+                    or result_must_be_true
                     else signatures[:1])
                 for slot, sig in enumerate(dersig_slots):
                     if (dersig_enforced and sig
@@ -4494,10 +4524,12 @@ def _script_sig_limit_violation(
     extends the multisig reading to every slot of
     the CHECKMULTISIGVERIFY form, whose false
     result fails the VERIFY when a later slot is
-    never reached. Round 75 extends it to the
-    plain form immediately followed by OP_VERIFY,
-    read off the next byte in the same necessarily-
-    executed branch. Round 66:
+    never reached. Rounds 75-76 extend it to the
+    plain form whose following opcodes require its
+    result true (an immediate OP_VERIFY, or a
+    truth-preserving / even-OP_NOT unary run ending
+    in OP_VERIFY), read off the next bytes in the
+    same necessarily-executed branch. Round 66:
     where `sighash_single_bug` (this input's index has
     no corresponding output in the anchor
     transaction), a known strict-DER SIGHASH_SINGLE
@@ -4796,16 +4828,17 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Round 75: the byte after a plain
-                    # CHECKMULTISIG is its next opcode,
-                    # necessarily executed in this same
-                    # branch; OP_VERIFY there refuses
-                    # the false result an unreached
-                    # later slot would leave.
-                    followed_by_verify=(
+                    # Rounds 75-76: the bytes after a
+                    # plain CHECKMULTISIG are its next
+                    # opcodes, necessarily executed in
+                    # this same branch; a following run
+                    # that requires the result true
+                    # refuses the false result an
+                    # unreached later slot would leave.
+                    result_must_be_true=(
                         opcode == _OP_CHECKMULTISIG
-                        and pos < len(script)
-                        and script[pos] == _OP_VERIFY))
+                        and _result_verified_true(
+                            script, pos)))
                 if violation:
                     return violation
                 if not still_known:
