@@ -3624,8 +3624,8 @@ def _checksig_known_false(signature, public_key) -> bool:
             or not _pubkey_form_possible(public_key))
 
 
-def _result_verified_true(script: bytes, pos: int) -> bool:
-    """Does the code at `pos` require the top element true?
+def _false_result_fails(script: bytes, pos: int) -> bool:
+    """Does the code at `pos` necessarily fail on a false top?
 
     Rounds 75-80: `pos` is the byte just after a plain
     OP_CHECKMULTISIG in a necessarily-executed branch, so
@@ -3705,19 +3705,37 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     constant, reading it numerically, hashing or sizing
     it, or verifying a depth taken at offset zero --
     whose value the unknown base decides -- claims
-    nothing. Anything the simulation
-    cannot follow exactly also claims nothing: a stack
-    move, consumer, conditional test or
-    OP_FROMALTSTACK reaching below the simulated stack
-    into elements this reading does not know (OP_SWAP
-    or OP_2DUP on the bare result, OP_DROP discarding
-    it and verifying what lay below, OP_IFDUP OP_DROP
-    OP_VERIFY), an OP_ELSE / OP_ENDIF closing a
-    conditional opened before the form, a truncated
-    push, or a
-    numeric operand or result past the 4-byte
-    script-number limit -- that operand fails execution
-    in both cases, a different reading.
+    nothing. Round 83 drops the stronger-than-needed
+    half of the reading: rounds 75-82 claimed a
+    consumer only when it succeeded in the true case
+    and failed in the false case, but the either-way
+    argument never needed the true case to succeed --
+    a later non-DER slot is either reached, and the
+    encoding check refuses it, or unreached because an
+    earlier signature failed to match, leaving the
+    false result for the following code. So this
+    simulation now claims exactly when the false case
+    necessarily fails at a followed opcode, whether or
+    not the true case fails there too (OP_0 OP_BOOLAND
+    OP_VERIFY, OP_2 OP_NUMEQUALVERIFY, a non-minimal 1
+    under OP_EQUALVERIFY, OP_WITHIN over [2, 3), a
+    conditional returning in both branches), and a
+    true case that fails first (OP_NOT OP_VERIFY) is
+    simply dead while the false case is followed on
+    (OP_NOT OP_VERIFY OP_0 OP_VERIFY). A known numeric
+    operand past the 4-byte script-number limit, a
+    known negative OP_PICK / OP_ROLL index, and a
+    simulated stack alone past the size limit fail
+    the executing case the same way. Anything the
+    simulation cannot follow exactly also claims
+    nothing: a stack move, consumer, conditional test
+    or OP_FROMALTSTACK reaching below the simulated
+    stack into elements this reading does not know
+    (OP_SWAP or OP_2DUP on the bare result, OP_DROP
+    discarding it and verifying what lay below,
+    OP_IFDUP OP_DROP OP_VERIFY), an OP_ELSE / OP_ENDIF
+    closing a conditional opened before the form, or
+    a truncated push.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -3726,17 +3744,24 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     # below and claims nothing. Round 81: each case also
     # carries its own conditional stack, as the
     # interpreter's vfExec; a case executes exactly when
-    # every level on it is true.
+    # every level on it is true. Round 83: each case is
+    # also alive or dead -- the true case may fail at a
+    # followed opcode while the false case runs on, and
+    # only the false case's necessary failure claims.
     stacks = [[b"\x01"], [b""]]
     alts: list = [[], []]
     conds: list = [[], []]
+    alive = [True, True]
     while pos < len(script):
-        if any(len(stack) + len(alt) > _MAX_STACK_SIZE
-               for stack, alt in zip(stacks, alts)):
-            return False
+        if alive[1] and len(stacks[1]) + len(alts[1]) \
+                > _MAX_STACK_SIZE:
+            return True
+        if len(stacks[0]) + len(alts[0]) > _MAX_STACK_SIZE:
+            alive[0] = False
         opcode = script[pos]
         pos += 1
-        executing = [all(cond) for cond in conds]
+        executing = [alive[i] and all(conds[i])
+                     for i in range(2)]
         if opcode in (_OP_IF, _OP_NOTIF):
             for i in range(2):
                 if not executing[i]:
@@ -3776,10 +3801,13 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
         if opcode in _EXECUTED_FAILURE_OPCODES:
             # Round 81: OP_RETURN / the reserved forms
             # fail only the case that executes them.
-            if executing == [False, True]:
+            # Round 83: the false case executing one
+            # claims, whatever the true case does; the
+            # true case executing one alone is dead.
+            if executing[1]:
                 return True
-            if any(executing):
-                return False
+            if executing[0]:
+                alive[0] = False
             continue
         if opcode in (0x61, 0xAB, 0xB0, 0xB3, 0xB4, 0xB5,
                       0xB6, 0xB7, 0xB8, 0xB9):
@@ -3843,21 +3871,27 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                       or isinstance(stacks[i][-1], tuple)
                       or _cast_to_bool(stacks[i][-1])
                       for i in range(2)]
-            if passes == [True, False]:
+            if executing[1] and not passes[1]:
                 return True
-            if passes != [True, True]:
-                return False
             for i in range(2):
-                if executing[i]:
+                if not executing[i]:
+                    continue
+                if passes[i]:
                     stacks[i].pop()
+                else:
+                    alive[i] = False
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
                                      or isinstance(
-                                         stacks[i][-1], tuple)
-                                     or len(stacks[i][-1]) > 4)
+                                         stacks[i][-1], tuple))
                    for i in range(2)):
                 return False
+            if executing[1] and len(stacks[1][-1]) > 4:
+                return True
+            if executing[0] and len(stacks[0][-1]) > 4:
+                alive[0] = False
+                executing[0] = False
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -3884,13 +3918,15 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                      or stacks[i][-2] == stacks[i][-1]
                      for i in range(2)]
             if opcode == _OP_EQUALVERIFY:
-                if equal == [True, False]:
+                if executing[1] and not equal[1]:
                     return True
-                if equal != [True, True]:
-                    return False
                 for i in range(2):
-                    if executing[i]:
+                    if not executing[i]:
+                        continue
+                    if equal[i]:
                         del stacks[i][-2:]
+                    else:
+                        alive[i] = False
             else:
                 for i in range(2):
                     if not executing[i]:
@@ -3904,11 +3940,18 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                                      or isinstance(
                                          stacks[i][-2], tuple)
                                      or isinstance(
-                                         stacks[i][-1], tuple)
-                                     or len(stacks[i][-2]) > 4
-                                     or len(stacks[i][-1]) > 4)
+                                         stacks[i][-1], tuple))
                    for i in range(2)):
                 return False
+            oversized = [executing[i] and (
+                len(stacks[i][-2]) > 4
+                or len(stacks[i][-1]) > 4)
+                for i in range(2)]
+            if oversized[1]:
+                return True
+            if oversized[0]:
+                alive[0] = False
+                executing[0] = False
             pairs = [(_script_num_decode(stacks[i][-2]),
                       _script_num_decode(stacks[i][-1]))
                      if executing[i] else (0, 0)
@@ -3917,13 +3960,15 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 equal = [not executing[i]
                          or pairs[i][0] == pairs[i][1]
                          for i in range(2)]
-                if equal == [True, False]:
+                if executing[1] and not equal[1]:
                     return True
-                if equal != [True, True]:
-                    return False
                 for i in range(2):
-                    if executing[i]:
+                    if not executing[i]:
+                        continue
+                    if equal[i]:
                         del stacks[i][-2:]
+                    else:
+                        alive[i] = False
                 continue
             results = [{
                 0x93: a + b, 0x94: a - b,
@@ -3934,13 +3979,10 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 0xA1: int(a <= b), 0xA2: int(a >= b),
                 0xA3: min(a, b), 0xA4: max(a, b),
             }[opcode] for a, b in pairs]
-            # A value past the 4-byte script-number limit
-            # fails the next numeric opcode in ways this
-            # reading does not model; claim nothing.
-            if any(executing[i]
-                   and len(_script_num_encode(results[i])) > 4
-                   for i in range(2)):
-                return False
+            # Round 83: a result past the 4-byte
+            # script-number limit stays on the simulated
+            # stack; a later numeric opcode reading it
+            # fails that case above.
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -3950,15 +3992,22 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             continue
         if opcode == _OP_WITHIN:
             # Round 80: x min max -> min <= x < max, all
-            # three operands simulated; an operand past
-            # the 4-byte script-number limit fails in
-            # both cases and claims nothing.
+            # three operands simulated; round 83, an
+            # operand past the 4-byte script-number
+            # limit fails the executing case.
             if any(executing[i] and (len(stacks[i]) < 3
                                      or any(isinstance(e, tuple)
-                                            or len(e) > 4
                                             for e in stacks[i][-3:]))
                    for i in range(2)):
                 return False
+            oversized = [executing[i] and any(
+                len(e) > 4 for e in stacks[i][-3:])
+                for i in range(2)]
+            if oversized[1]:
+                return True
+            if oversized[0]:
+                alive[0] = False
+                executing[0] = False
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -4019,15 +4068,32 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                     and stacks[i][-1][1] == 0
                     for i in range(2)):
                 return False
-            if opcode in (_OP_PICK, _OP_ROLL) and any(
-                    executing[i] and (
-                        isinstance(stacks[i][-1], tuple)
-                        or len(stacks[i][-1]) > 4
-                        or not 0 <= _script_num_decode(
-                            stacks[i][-1])
-                        < len(stacks[i]) - 1)
-                    for i in range(2)):
-                return False
+            if opcode in (_OP_PICK, _OP_ROLL):
+                # Round 83: a known index past the
+                # script-number limit, or a known
+                # negative index, fails the executing
+                # case whatever lies below; an index
+                # reaching below the simulated stack
+                # claims nothing.
+                if any(executing[i] and isinstance(
+                        stacks[i][-1], tuple)
+                       for i in range(2)):
+                    return False
+                bad_index = [executing[i] and (
+                    len(stacks[i][-1]) > 4
+                    or _script_num_decode(stacks[i][-1]) < 0)
+                    for i in range(2)]
+                if bad_index[1]:
+                    return True
+                if bad_index[0]:
+                    alive[0] = False
+                    executing[0] = False
+                if any(executing[i]
+                       and _script_num_decode(
+                           stacks[i][-1])
+                       >= len(stacks[i]) - 1
+                       for i in range(2)):
+                    return False
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -4089,7 +4155,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       tx_version=None, tx_locktime=None,
                       input_sequence=None,
                       sighash_single_bug: bool = False,
-                      result_must_be_true: bool = False):
+                      false_result_fails: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -4156,9 +4222,10 @@ def _known_stack_step(opcode: int, pushed, main: list,
     either reached and refused by the encoding
     check or unreached only because an earlier
     signature failed to match, leaving the false
-    result the VERIFY refuses. Rounds 75-79: the
-    plain form whose result the following bytes
-    require true (`result_must_be_true`, read by the
+    result the VERIFY refuses. Rounds 75-83: the
+    plain form whose following bytes necessarily
+    fail on its false result (`false_result_fails`,
+    read by the
     caller off the next opcodes in the same
     necessarily-executed branch: an immediate
     OP_VERIFY, a unary run ending in OP_VERIFY, an
@@ -4501,12 +4568,13 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # matched, which is undecidable here.
                 # Round 74: in the VERIFY form every
                 # slot is decidable anyway. Rounds
-                # 75-76: so is the plain form whose
-                # following opcodes require its result
-                # true -- they necessarily execute in
-                # the same branch, so an unreached
+                # 75-83: so is the plain form whose
+                # following opcodes necessarily fail
+                # on its false result -- they execute
+                # in the same branch, so an unreached
                 # later slot still leaves the false
-                # result they refuse. A later
+                # result they refuse (round 83: the
+                # true result need not succeed). A later
                 # non-DER signature is either reached
                 # -- every earlier signature matched,
                 # so the encoding check runs and
@@ -4514,7 +4582,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # because an earlier signature failed
                 # to match the remaining keys, so the
                 # form's result is false and the
-                # VERIFY fails on it. Either way the
+                # following code fails on it. Either
+                # way the
                 # script fails where BIP 66 is
                 # enforced; the plain form keeps
                 # round 65's first-slot reading,
@@ -4524,7 +4593,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 dersig_slots = (
                     signatures
                     if opcode == _OP_CHECKMULTISIGVERIFY
-                    or result_must_be_true
+                    or false_result_fails
                     else signatures[:1])
                 for slot, sig in enumerate(dersig_slots):
                     if (dersig_enforced and sig
@@ -4544,8 +4613,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
                                    "refuses it; unreached, "
                                    "an earlier signature "
                                    "failed to match and "
-                                   "the VERIFY fails "
-                                   "on the false result"
+                                   "the following code "
+                                   "necessarily fails on "
+                                   "the false result"
                                    if slot else "")
                                 + ", failing script "
                                 "execution"), True
@@ -5263,16 +5333,16 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-79: the bytes after a
+                    # Rounds 75-83: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
-                    # that requires the result true
-                    # refuses the false result an
-                    # unreached later slot would leave.
-                    result_must_be_true=(
+                    # that necessarily fails on the
+                    # false result refuses the result
+                    # an unreached later slot leaves.
+                    false_result_fails=(
                         opcode == _OP_CHECKMULTISIG
-                        and _result_verified_true(
+                        and _false_result_fails(
                             script, pos)))
                 if violation:
                     return violation

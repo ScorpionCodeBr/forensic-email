@@ -8636,17 +8636,16 @@ def test_anchor_checkmultisig_constant_consumer_strict_der_rejects():
     # Still verify: consumers that succeed on the
     # false result (OP_0 NUMEQUAL inverts it, OP_1
     # BOOLOR is always true, OP_0 EQUAL matches the
-    # false result's bytes), one that fails on both
-    # results (OP_0 BOOLAND VERIFY -- an always-failing
-    # consumer is not read here), a strict-DER second
+    # false result's bytes), a strict-DER second
     # slot under the consumer, a necessarily
     # unexecuted branch, and the form before
-    # activation or unpinned.
+    # activation or unpinned. (Round 83: a consumer
+    # failing on both results, OP_0 BOOLAND VERIFY,
+    # now rejects -- see the round-83 test.)
     for script_sig in (
             base + b"\x00\x9c\x69",
             base + b"\x51\x9b\x69",
             base + b"\x00\x87\x69",
-            base + b"\x00\x9a\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x51\x9d",
             b"\x00\x63" + consumed + b"\x68\x51"):
@@ -8783,22 +8782,16 @@ def test_anchor_checkmultisig_data_push_consumer_strict_der_rejects():
         and "strict DER" in why, why
     # Still verify: consumers that succeed on the
     # false result (<00> NUMEQUAL inverts it, <01>
-    # BOOLOR is always true), ones that fail on both
-    # canonical results (non-minimal 1 under
-    # EQUALVERIFY matches neither; negative zero
-    # under EQUALVERIFY likewise; result > 2 never;
-    # <00> BOOLAND VERIFY -- an always-failing
-    # consumer is not read here), a strict-DER second
+    # BOOLOR is always true), a strict-DER second
     # slot under the consumer, a necessarily
     # unexecuted branch, and the form before
-    # activation or unpinned.
+    # activation or unpinned. (Round 83: consumers
+    # failing on both canonical results -- non-minimal
+    # 1 or negative zero under EQUALVERIFY, result
+    # > 2, <00> BOOLAND VERIFY -- now reject.)
     for script_sig in (
             base + b"\x01\x00\x9c\x69",
             base + b"\x01\x01\x9b\x69",
-            base + b"\x02\x01\x00\x88",
-            base + b"\x01\x80\x88",
-            base + b"\x01\x02\xa0\x69",
-            base + b"\x01\x00\x9a\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x01\x01\x9d",
             b"\x00\x63" + consumed + b"\x68\x51"):
@@ -9101,22 +9094,20 @@ def test_anchor_checkmultisig_within_hash_consumer_strict_der_rejects():
     assert not ok and "witnessScript" in why \
         and "strict DER" in why, why
     # Still verify: OP_WITHIN consumers succeeding on
-    # both canonical results (result in [0, 2)), only
-    # on the false result (result in [-1, 1)) or on
-    # neither (result in [2, 3)); hash consumers
-    # matching the false result's digest or neither
+    # both canonical results (result in [0, 2)) or
+    # only on the false result (result in [-1, 1)); a
+    # hash consumer matching the false result's
     # digest; a hash consumer discarding the digest;
     # a strict-DER second slot under the consumer; a
     # necessarily unexecuted branch; and the form
-    # before activation or unpinned.
+    # before activation or unpinned. (Round 83:
+    # OP_WITHIN over [2, 3) and a hash consumer
+    # matching neither digest now reject.)
     for script_sig in (
             base + b"\x00\x52\xa5\x69",
             base + b"\x4f\x51\xa5\x69",
-            base + b"\x52\x53\xa5\x69",
             base + b"\xa8" + push(
                 hashlib.sha256(b"").digest()) + b"\x88",
-            base + b"\xa8" + push(
-                hashlib.sha256(b"\x02").digest()) + b"\x88",
             base + b"\xa8\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x51\x52\xa5\x69",
@@ -9256,15 +9247,15 @@ def test_anchor_checkmultisig_conditional_nop_consumer_strict_der_rejects():
     assert not ok and "witnessScript" in why \
         and "strict DER" in why, why
     # Still verify: a conditional succeeding in both
-    # cases, only in the false case, or in neither; a
-    # NOP before the result is discarded; a strict-DER
-    # second slot under the conditional; a necessarily
+    # cases or only in the false case; a NOP before
+    # the result is discarded; a strict-DER second
+    # slot under the conditional; a necessarily
     # unexecuted branch; and the form before activation
-    # or unpinned.
+    # or unpinned. (Round 83: a conditional returning
+    # in both branches now rejects.)
     for script_sig in (
             base + b"\x63\x51\x67\x51\x68\x69",
             base + b"\x63\x6a\x67\x51\x68\x69",
-            base + b"\x63\x6a\x67\x6a\x68\x51\x69",
             base + b"\x61\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x63\x51\x67\x6a\x68\x69",
@@ -9407,6 +9398,160 @@ def test_anchor_checkmultisig_depth_consumer_strict_der_rejects():
             base + b"\x74\x75\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x74\x75\x69",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_false_result_failure_strict_der_rejects():
+    # Round 83: rounds 75-82 claimed a plain
+    # OP_CHECKMULTISIG consumer only when it succeeded
+    # on the true canonical result and failed on the
+    # false one, but the either-way argument never
+    # needed the true case to succeed -- a later
+    # non-DER slot is either reached, and the BIP 66
+    # encoding check refuses it, or unreached because
+    # an earlier signature failed to match, leaving
+    # the false result for the following code. So a
+    # consumer failing on both canonical results
+    # (OP_0 OP_BOOLAND OP_VERIFY, OP_2
+    # OP_NUMEQUALVERIFY, a non-minimal 1 under
+    # OP_EQUALVERIFY, OP_WITHIN over [2, 3), a hash
+    # consumer matching neither digest, a conditional
+    # returning in both branches) now reads the same
+    # way, and a true case failing first (OP_NOT
+    # OP_VERIFY) is dead while the false case is
+    # followed on (OP_NOT OP_VERIFY OP_0 OP_VERIFY,
+    # OP_NOT OP_VERIFY OP_RETURN). Reproduced before
+    # the fix: every rejecting form below verified as
+    # included at pinned mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+
+    def push(data):
+        return bytes([len(data)]) + data
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    rejecting = [
+        base + b"\x00\x9a\x69",        # OP_0 BOOLAND VERIFY
+        base + b"\x52\x9d",            # OP_2 NUMEQUALVERIFY
+        base + b"\x02\x01\x00\x88",    # <0100> EQUALVERIFY
+        base + b"\x01\x80\x88",        # <80> EQUALVERIFY
+        base + b"\x52\x53\xa5\x69",    # WITHIN [2, 3) VERIFY
+        base + b"\xa8" + push(
+            hashlib.sha256(b"\x02").digest()) + b"\x88",
+        base + b"\x63\x6a\x67\x6a\x68\x51\x69",  # IF/ELSE RETURN
+        base + b"\x91\x69\x00\x69",    # NOT VERIFY, OP_0 VERIFY
+        base + b"\x91\x69\x6a",        # NOT VERIFY, RETURN
+        # Non-DER in slot 3 of 3, then OP_0 BOOLAND VERIFY.
+        b"\x00" + possible + possible + padded_r + b"\x53"
+        + key + key + key + b"\x53\xae\x00\x9a\x69",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63" + base + b"\x00\x9a\x69\x68\x51",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    # On pinned Signet at a low height BIP 66 already
+    # binds; embed_anchor refuses to build it.
+    consumed = base + b"\x00\x9a\x69"
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a both-failing consumer "
+            "carries a non-DER signature in a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72's execution reading, era pinned).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x75\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: consumers succeeding on the false
+    # result (OP_NOT VERIFY, OP_0 NUMEQUAL VERIFY) or
+    # on both (OP_1 BOOLOR VERIFY); a consumer reading
+    # what lay below the result (OP_1 before the form,
+    # OP_SWAP OP_VERIFY verifies that element); a depth
+    # compared with a constant
+    # (the unknown base decides); a strict-DER second
+    # slot under the consumer; a necessarily
+    # unexecuted branch; and the form before
+    # activation or unpinned.
+    for script_sig in (
+            base + b"\x91\x69",
+            base + b"\x00\x9c\x69",
+            base + b"\x51\x9b\x69",
+            b"\x51" + base + b"\x7c\x69",
+            base + b"\x74\x51\x88\x69",
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae\x00\x9a\x69",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
