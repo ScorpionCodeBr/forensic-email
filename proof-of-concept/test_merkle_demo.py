@@ -4984,8 +4984,13 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
             push * 1000 + b"\xab" + push,        # CODESEPARATOR
             push * 1000 + b"\xb0" + push,        # OP_NOP1
             push * 1000 + b"\xb9" + push,        # OP_NOP10
-            push * 1000 + b"\xb1" + push,        # CLTV peek
-            push * 1000 + b"\xb2" + push,        # CSV peek
+            # CLTV / CSV peeks (delta 0): the argument
+            # must pass the round-64 comparison -- zero
+            # against nLockTime 0, and a disable-flagged
+            # CSV argument, which checks nothing.
+            push * 999 + b"\x00\xb1" + push,
+            push * 999 + b"\x05\x00\x00\x00\x80\x00\xb2"
+            + push,
             push * 1000 + b"\x93" + push * 2,    # OP_ADD
             push * 1000 + b"\x87" + push * 2,    # OP_EQUAL
             push * 1000 + b"\x9c" + push * 2,    # OP_NUMEQUAL
@@ -5260,9 +5265,9 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
         assert ok, why
     # After an unknown conditional or a CHECKMULTISIG form
     # the depth is undecidable here and no underflow is
-    # claimed; a timelock peek on a known zero argument
-    # passes its argument check (round 63 reads the
-    # empty-stack / negative / over-long forms).
+    # claimed; a timelock peek on a known zero CLTV
+    # argument, and a disable-flagged CSV argument
+    # (which checks nothing), pass rounds 63-64.
     # (OP_IFDUP on a known false top
     # was in this list until round 54 made the exact depth
     # decidable, and OP_1 OP_IF OP_DROP OP_ENDIF until
@@ -5270,7 +5275,8 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     # in their rounds now.)
     for script_sig in (b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x75\x68",
                        b"\x00\x00\x00\xae\x75",
-                       b"\x00\xb1", b"\x00\xb2"):
+                       b"\x00\xb1",
+                       b"\x05\x00\x00\x00\x80\x00\xb2"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5400,7 +5406,8 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # Unknown results, era-dependent peeks and shapes past
     # the decidable prefix still verify: a known digest
     # (nonzero) under OP_VERIFY, a 5-byte timelock peek
-    # operand (the 6-byte form rejects since round 63),
+    # operand naming zero (the 6-byte form rejects since
+    # round 63, a nonzero one past nLockTime since 64),
     # and known-false shapes inside an unknown
     # branch or after a CHECKMULTISIG form with an unknown
     # count. (OP_1 OP_IF OP_0 OP_VERIFY OP_ENDIF was in
@@ -5417,7 +5424,7 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # -- strict-DER r = s = 1 -- which stays
     # undecidable.)
     for script_sig in (b"\x51\xa8\x69",
-                       b"\x05\x01\x02\x03\x04\x05\xb1",
+                       b"\x05\x00\x00\x00\x00\x00\xb1",
                        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\x63\x00\x69\x68",
                        b"\x00\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -6573,15 +6580,18 @@ def test_anchor_scriptsig_timelock_argument_rejects():
     assert not ok and "negative" in why, why
     embed_refuses(with_scriptsig(b"\x4f\xb1\x51"))
     # Shapes that still verify: a zero (and negative-
-    # zero) argument, a 5-byte argument, before each
+    # zero) CLTV argument, a disable-flagged CSV
+    # argument (round 64: checks nothing), a 5-byte
+    # zero argument, before each
     # activation -- CSV still a no-op in the window
     # where CLTV already binds -- unpinned (era
     # unchecked), an unknown top element, and a
     # necessarily unexecuted branch.
     for script_sig in (
-            b"\x00\xb1\x51", b"\x00\xb2\x51",
+            b"\x00\xb1\x51",
+            b"\x05\x00\x00\x00\x80\x00\xb2\x51",
             b"\x01\x80\xb1\x51",
-            b"\x05\x01\x00\x00\x00\x00\xb1\x51",
+            b"\x05\x00\x00\x00\x00\x00\xb1\x51",
             possible + key + b"\xac\xb1\x51",
             b"\x00\x63\x4f\xb1\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -6603,5 +6613,184 @@ def test_anchor_scriptsig_timelock_argument_rejects():
     tx = build_op_return_anchor_transaction(
         root, prev, change_value=1000,
         change_script=b"\x4f\xb1\x51")
+    ok, why = verdict(tx)
+    assert ok, why
+
+
+def test_anchor_scriptsig_timelock_comparison_rejects():
+    # Round 64: the timelock peeks' comparisons are read
+    # against transaction fields the bundle carries.
+    # CLTV (BIP 65) fails on a lock-type mismatch with
+    # nLockTime (height below 500,000,000, timestamp at
+    # or above), an argument past nLockTime, or a final
+    # input sequence -- the last whatever the argument
+    # is, unknown top included. CSV (BIPs 68/112) checks
+    # nothing under a disable-flagged argument
+    # (1 << 31); otherwise it fails on a version below
+    # 2, a disable-flagged sequence, a relative-type
+    # mismatch, or a masked argument (type flag plus
+    # low 16 bits) past the masked sequence. Era gating
+    # is round 63's. Reproduced before the fix: each
+    # rejecting form below verified as included at a
+    # modern pinned-mainnet height. BIP 68 satisfaction
+    # against the spent output's confirmation remains
+    # unread -- that context is not in the bundle.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_029
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def push_num(value):
+        if value == 0:
+            return b"\x00"
+        encoded = value.to_bytes(
+            (value.bit_length() + 8) // 8, "little")
+        if encoded[-1] & 0x80:
+            encoded += b"\x00"
+        return bytes([len(encoded)]) + encoded
+
+    def with_scriptsig(script_sig, sequence=0xFFFFFFFD,
+                       locktime=0, version=2,
+                       change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change,
+            sequence=sequence, locktime=locktime)
+        tx = version.to_bytes(4, "little") + tx[4:]
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a failing timelock comparison")
+
+    rejecting = [
+        # CLTV: argument past nLockTime, both type
+        # mismatches, final sequence (known and unknown
+        # argument alike).
+        (with_scriptsig(b"\x51\xb1\x51"),
+         "past the transaction nLockTime"),
+        (with_scriptsig(push_num(500_000_000) + b"\xb1\x51",
+                        locktime=900_028),
+         "lock type"),
+        (with_scriptsig(b"\x51\xb1\x51",
+                        locktime=1_600_000_000),
+         "lock type"),
+        (with_scriptsig(b"\x00\xb1\x51",
+                        sequence=0xFFFFFFFF),
+         "sequence is final"),
+        (with_scriptsig(possible + key + b"\xac\xb1\x51",
+                        sequence=0xFFFFFFFF),
+         "sequence is final"),
+        # CSV: disable-flagged sequence (the builder
+        # default), version 1, masked argument past the
+        # sequence, both relative-type mismatches, and
+        # inside a branch that necessarily executes.
+        (with_scriptsig(b"\x00\xb2\x51"), "disable flag"),
+        (with_scriptsig(b"\x55\xb2\x51", sequence=5,
+                        version=1),
+         "version-1"),
+        (with_scriptsig(b"\x55\xb2\x51", sequence=3),
+         "past the input sequence"),
+        (with_scriptsig(push_num(1 << 22) + b"\xb2\x51",
+                        sequence=5),
+         "OP_CHECKSEQUENCEVERIFY"),
+        (with_scriptsig(b"\x55\xb2\x51",
+                        sequence=(1 << 22) | 5),
+         "relative lock type"),
+        (with_scriptsig(b"\x51\x63\x55\xb2\x68\x51",
+                        sequence=3),
+         "past the input sequence"),
+    ]
+    for tx, fragment in rejecting:
+        ok, why = verdict(tx)
+        assert not ok and "scriptSig" in why \
+            and fragment in why, why
+    # On pinned Signet at a low height the comparison
+    # already binds; embed_anchor refuses to build it.
+    ok, why = verdict(with_scriptsig(b"\x00\xb2\x51"),
+                      at=100_026, chain_name="signet",
+                      expected="signet")
+    assert not ok and "disable flag" in why, why
+    embed_refuses(with_scriptsig(b"\x51\xb1\x51"))
+    # Shapes that still verify: argument equal to
+    # nLockTime in both lock types; CSV at the masked
+    # sequence, unused bits on either side ignored, a
+    # time-type pair; a disable-flagged CSV argument in
+    # a version-1 transaction on a final sequence
+    # (checks nothing); an unknown CSV argument, which
+    # might carry the disable flag; before each
+    # activation; unpinned; a necessarily unexecuted
+    # branch.
+    for tx in (
+            with_scriptsig(b"\x51\xb1\x51", locktime=1),
+            with_scriptsig(push_num(1_600_000_000)
+                           + b"\xb1\x51",
+                           locktime=1_600_000_000),
+            with_scriptsig(b"\x55\xb2\x51", sequence=5),
+            with_scriptsig(b"\x55\xb2\x51",
+                           sequence=(1 << 30) | 5),
+            with_scriptsig(push_num((1 << 23) | 5)
+                           + b"\xb2\x51", sequence=5),
+            with_scriptsig(push_num((1 << 22) | 5)
+                           + b"\xb2\x51",
+                           sequence=(1 << 22) | 5),
+            with_scriptsig(push_num(1 << 31) + b"\xb2\x51",
+                           sequence=0xFFFFFFFF, version=1),
+            with_scriptsig(possible + key + b"\xac\xb2\x51",
+                           version=1),
+            with_scriptsig(b"\x00\x63\x51\xb1\x68\x51")):
+        ok, why = verdict(tx)
+        assert ok, why
+    ok, why = verdict(with_scriptsig(b"\x51\xb1\x51"),
+                      at=388_380)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(b"\x00\xb2\x51"),
+                      at=419_327)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(b"\x51\xb1\x51"),
+                      expected=None)
+    assert ok, why
+    # The same bytes inside a push payload are data, and
+    # in the change output's scriptPubKey -- not executed
+    # at creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\xb1\x51"))
+    assert ok, why
+    tx = build_op_return_anchor_transaction(
+        root, prev, change_value=1000,
+        change_script=b"\x51\xb1\x51")
     ok, why = verdict(tx)
     assert ok, why

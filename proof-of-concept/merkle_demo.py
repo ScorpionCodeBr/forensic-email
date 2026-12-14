@@ -2441,6 +2441,10 @@ _BIP34_ENFORCEMENT_HEIGHT = 227_931
 _SEGWIT_ACTIVATION_HEIGHT = 481_824  # mainnet, BIPs 141/143/144
 _CLTV_ACTIVATION_HEIGHT = 388_381  # mainnet, BIP 65
 _CSV_ACTIVATION_HEIGHT = 419_328  # mainnet, BIPs 68/112/113
+# Round 64: BIP 68 sequence encoding read by CSV (BIP 112).
+_SEQUENCE_LOCKTIME_DISABLE_FLAG = 1 << 31
+_SEQUENCE_LOCKTIME_TYPE_FLAG = 1 << 22
+_SEQUENCE_LOCKTIME_MASK = 0x0000FFFF
 _MIN_TX_WEIGHT_WU = 240  # 60 stripped bytes x 4; SegWit weighs more
 # Round 44: a block's signature-operation cost is capped too --
 # 80,000 weighted units (MAX_BLOCK_SIGOPS_COST; before SegWit the
@@ -3036,6 +3040,38 @@ _OP_DEPTH = 0x74
 # under either, and OP_1 OP_SHA256 OP_CHECKLOCKTIME-
 # VERIFY (a known 32-byte argument) each verified as
 # included at a modern pinned-mainnet height.
+# Round 64: the peeks' comparisons are read too, against
+# transaction fields the bundle itself carries -- the
+# anchor's nLockTime and this input's sequence (CLTV,
+# BIP 65), its version and this input's sequence (CSV,
+# BIPs 68/112) -- so no spent-output context is needed.
+# Where CLTV is enforced, a known argument fails when
+# its lock type (height below 500,000,000, timestamp at
+# or above) differs from nLockTime's, when it exceeds
+# nLockTime, or when this input's sequence is final
+# (0xffffffff, which switches nLockTime off); the last
+# fails whatever the argument is, so it binds an unknown
+# top element too. Where CSV is enforced, a known
+# argument with the disable flag (1 << 31) set is a NOP
+# and checks nothing; without it, the peek fails when
+# the transaction version is below 2, when this input's
+# sequence carries the disable flag, when the relative
+# lock types (the 1 << 22 flag) differ, or when the
+# argument masked to type flag plus low 16 bits exceeds
+# the sequence masked the same way. An unknown CSV
+# argument might carry the disable flag, so it stays a
+# placeholder. Era gating is round 63's, unchanged.
+# Reproduced before the fix: a CLTV argument of 1
+# against nLockTime 0, a timestamp argument against a
+# height nLockTime, a zero CLTV argument on a final
+# sequence, a zero CSV argument on the builder's
+# default disable-flagged sequence, a CSV argument of
+# 5 in a version-1 transaction and against sequence 3,
+# and both relative-type mismatches each verified as
+# included at a modern pinned-mainnet height. What
+# still needs the spent output is BIP 68 satisfaction
+# itself -- whether the sequence's relative lock has
+# actually elapsed since that output confirmed.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3328,7 +3364,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list,
                       nulldummy_enforced: bool = False,
                       cltv_enforced: bool = False,
-                      csv_enforced: bool = False):
+                      csv_enforced: bool = False,
+                      tx_version=None, tx_locktime=None,
+                      input_sequence=None):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3371,7 +3409,16 @@ def _known_stack_step(opcode: int, pushed, main: list,
     read the same way), a timelock peek on an empty
     stack, or on a known argument longer than the
     5-byte script-number limit or negative, fails
-    execution; the peek itself pops nothing.
+    execution; the peek itself pops nothing. Round 64:
+    the comparisons follow, against `tx_locktime` and
+    `input_sequence` (CLTV: lock type, argument past
+    nLockTime, final sequence -- the last binding an
+    unknown top too) and `tx_version` and
+    `input_sequence` (CSV: a disable-flagged argument
+    checks nothing; otherwise version below 2, a
+    disable-flagged sequence, a relative-type mismatch
+    or a masked argument past the masked sequence
+    fails).
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3682,12 +3729,14 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 return None, True
         return None, False
     elif opcode in (0xB1, 0xB2):
-        # Round 63: the timelock peeks. Unenforced they
-        # are NOP2 / NOP3 and read nothing; enforced
+        # Rounds 63-64: the timelock peeks. Unenforced
+        # they are NOP2 / NOP3 and read nothing; enforced
         # (BIP 65 / BIP 112, era read by the caller)
         # each fails on an empty stack or a known
         # argument past the 5-byte script-number limit
-        # or negative. The argument stays on the stack.
+        # or negative, and then on the comparison
+        # against the transaction fields the caller
+        # threads in. The argument stays on the stack.
         enforced = (cltv_enforced if opcode == 0xB1
                     else csv_enforced)
         if enforced:
@@ -3707,14 +3756,114 @@ def _known_stack_step(opcode: int, pushed, main: list,
                         "the 5-byte script-number limit "
                         "for a timelock argument, which "
                         "fails script execution"), True
-            if top is not None:
-                value = _script_num_decode(top)
-                if value < 0:
+            value = (_script_num_decode(top)
+                     if top is not None else None)
+            if value is not None and value < 0:
+                return (f"carries {name} "
+                        f"(0x{opcode:02x}) on a known "
+                        f"negative argument {value}, "
+                        "which fails script "
+                        "execution"), True
+            if opcode == 0xB1:
+                # BIP 65 against nLockTime and this
+                # input's sequence. A final sequence
+                # fails whatever the argument is, so
+                # it binds an unknown top element too.
+                if input_sequence == 0xFFFFFFFF:
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) on an "
+                            "input whose sequence is "
+                            "final (0xffffffff), which "
+                            "switches nLockTime off and "
+                            "fails script execution"), True
+                if value is not None \
+                        and tx_locktime is not None:
+                    if (value < _LOCKTIME_THRESHOLD) != \
+                            (tx_locktime
+                             < _LOCKTIME_THRESHOLD):
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) on a "
+                                f"known argument {value} "
+                                "whose lock type "
+                                "(height vs timestamp) "
+                                "differs from the "
+                                "transaction nLockTime "
+                                f"{tx_locktime}, which "
+                                "fails script "
+                                "execution"), True
+                    if value > tx_locktime:
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) on a "
+                                f"known argument {value} "
+                                "past the transaction "
+                                f"nLockTime {tx_locktime}, "
+                                "which fails script "
+                                "execution"), True
+            elif value is not None and not (
+                    value
+                    & _SEQUENCE_LOCKTIME_DISABLE_FLAG):
+                # BIPs 68/112 against the version and
+                # this input's sequence. A known
+                # argument with the disable flag set
+                # checks nothing (handled by the
+                # guard); an unknown one might carry
+                # it, so it stays a placeholder.
+                if tx_version is not None \
+                        and tx_version < 2:
                     return (f"carries {name} "
                             f"(0x{opcode:02x}) on a known "
-                            f"negative argument {value}, "
+                            f"argument {value} in a "
+                            f"version-{tx_version} "
+                            "transaction, below the "
+                            "version 2 BIP 68 requires, "
                             "which fails script "
                             "execution"), True
+                if input_sequence is not None:
+                    if input_sequence & \
+                            _SEQUENCE_LOCKTIME_DISABLE_FLAG:
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) on a "
+                                f"known argument {value} "
+                                "whose input sequence "
+                                f"{input_sequence:#010x} "
+                                "carries the BIP 68 "
+                                "disable flag, which "
+                                "fails script "
+                                "execution"), True
+                    mask = (_SEQUENCE_LOCKTIME_TYPE_FLAG
+                            | _SEQUENCE_LOCKTIME_MASK)
+                    if (value & mask) > \
+                            (input_sequence & mask):
+                        # One comparison covers the
+                        # type mismatch too: a time
+                        # argument masks at or above
+                        # the type flag and a block
+                        # sequence below it, and the
+                        # mirror form is named by the
+                        # type check below.
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) on a "
+                                f"known argument {value} "
+                                "past the input sequence "
+                                f"{input_sequence} under "
+                                "the BIP 68 mask (type "
+                                "flag plus low 16 bits), "
+                                "which fails script "
+                                "execution"), True
+                    if bool(value
+                            & _SEQUENCE_LOCKTIME_TYPE_FLAG) \
+                            != bool(
+                                input_sequence
+                                & _SEQUENCE_LOCKTIME_TYPE_FLAG):
+                        return (f"carries {name} "
+                                f"(0x{opcode:02x}) on a "
+                                f"known argument {value} "
+                                "whose relative lock type "
+                                "(blocks vs time) differs "
+                                "from the input sequence "
+                                f"{input_sequence}, which "
+                                "fails script "
+                                "execution"), True
     # Anything else here (the NOP forms, OP_CODESEPARATOR,
     # the unenforced timelock peeks) leaves the known
     # stacks unchanged.
@@ -3758,7 +3907,9 @@ def _script_sig_limit_violation(
         script: bytes,
         nulldummy_enforced: bool = False,
         cltv_enforced: bool = False,
-        csv_enforced: bool = False) -> str | None:
+        csv_enforced: bool = False,
+        tx_version=None, tx_locktime=None,
+        input_sequence=None) -> str | None:
     """Execution-limit violation in one input scriptSig (round 45).
 
     Returns a description, or None within the limits: script
@@ -3851,7 +4002,11 @@ def _script_sig_limit_violation(
     timelock peek on an empty stack or a known
     argument past 5 bytes or negative rejects
     (BIPs 65/112); unenforced, the peeks are the
-    NOP2 / NOP3 no-ops they replaced. Round 56 carries
+    NOP2 / NOP3 no-ops they replaced. Round 64 adds
+    their comparisons against the transaction fields
+    threaded in (`tx_locktime` / `input_sequence` for
+    CLTV, `tx_version` / `input_sequence` for CSV).
+    Round 56 carries
     the known contents through a CHECKMULTISIG form with
     both counts known: it pops exactly keys + signatures
     + 3, the contents below survive, and the result is a
@@ -4124,7 +4279,10 @@ def _script_sig_limit_violation(
                     opcode, pushed, known_main, known_alt,
                     nulldummy_enforced=nulldummy_enforced,
                     cltv_enforced=cltv_enforced,
-                    csv_enforced=csv_enforced)
+                    csv_enforced=csv_enforced,
+                    tx_version=tx_version,
+                    tx_locktime=tx_locktime,
+                    input_sequence=input_sequence)
                 if violation:
                     return violation
                 if not still_known:
@@ -4745,7 +4903,10 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # 388,381, CSV from 419,328, both from height 1 on
     # Signet; unpinned or before activation they are
     # NOP2 / NOP3 no-ops), refuse an empty stack and a
-    # known argument past 5 bytes or negative.
+    # known argument past 5 bytes or negative. Round 64
+    # joins them: the peeks' comparisons against this
+    # transaction's own nLockTime, version and the
+    # input's sequence, threaded in per input.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -4763,7 +4924,10 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
             txin["script_sig"],
             nulldummy_enforced=nulldummy_enforced,
             cltv_enforced=cltv_enforced,
-            csv_enforced=csv_enforced)
+            csv_enforced=csv_enforced,
+            tx_version=parsed["version"],
+            tx_locktime=parsed["locktime"],
+            input_sequence=txin["sequence"])
         if violation is not None:
             return False, (f"anchor transaction input scriptSig "
                            f"{violation}, so script execution "
@@ -4872,7 +5036,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-63: nor a block containing an
+        # Rounds 39-64: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -5029,7 +5193,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-63: inclusion is not intrinsic
+        # Rounds 39-64: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
