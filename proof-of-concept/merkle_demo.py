@@ -3691,7 +3691,21 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     branch dead in both cases is still tracked for
     nesting while its body changes nothing, and a
     verifying opcode inside a branch counts only for
-    the case that executes it. Anything the simulation
+    the case that executes it. Round 82 reads OP_DEPTH:
+    the depth below the simulated stack is unknown, but
+    it is the same base in both cases, so the pushed
+    depth is that base plus the simulated offset at the
+    push -- discarding it (OP_DEPTH OP_DROP OP_VERIFY),
+    verifying it where the offset makes it necessarily
+    positive (OP_DEPTH OP_VERIFY OP_VERIFY), testing it
+    in a conditional, or comparing it with a depth at
+    the same offset (OP_DEPTH OP_DUP OP_EQUALVERIFY
+    OP_VERIFY) leaves the result exactly where the bare
+    OP_VERIFY reads it, while comparing it with a
+    constant, reading it numerically, hashing or sizing
+    it, or verifying a depth taken at offset zero --
+    whose value the unknown base decides -- claims
+    nothing. Anything the simulation
     cannot follow exactly also claims nothing: a stack
     move, consumer, conditional test or
     OP_FROMALTSTACK reaching below the simulated stack
@@ -3699,8 +3713,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     or OP_2DUP on the bare result, OP_DROP discarding
     it and verifying what lay below, OP_IFDUP OP_DROP
     OP_VERIFY), an OP_ELSE / OP_ENDIF closing a
-    conditional opened before the form, OP_DEPTH (the
-    depth below is unknown), a truncated push, or a
+    conditional opened before the form, a truncated
+    push, or a
     numeric operand or result past the 4-byte
     script-number limit -- that operand fails execution
     in both cases, a different reading.
@@ -3733,7 +3747,16 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                     continue
                 if not stacks[i]:
                     return False
-                taken = _cast_to_bool(stacks[i].pop())
+                element = stacks[i].pop()
+                if isinstance(element, tuple):
+                    # Round 82: a depth at offset >= 1 is
+                    # necessarily positive; at offset 0
+                    # the unknown base decides it.
+                    if element[1] == 0:
+                        return False
+                    taken = True
+                else:
+                    taken = _cast_to_bool(element)
                 if opcode == _OP_NOTIF:
                     taken = not taken
                 conds[i].append(taken)
@@ -3796,11 +3819,28 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             # Dead in both cases: a single-byte opcode
             # here changes nothing either case can see.
             continue
+        if opcode == _OP_DEPTH:
+            # Round 82: ("depth", offset) -- the value is
+            # the unknown base below the simulated stack
+            # plus this offset, the same base in both
+            # cases; only readings exact for every base
+            # are followed below.
+            for i in range(2):
+                if executing[i]:
+                    stacks[i].append(
+                        ("depth", len(stacks[i])))
+            continue
         if opcode == _OP_VERIFY:
             if any(executing[i] and not stacks[i]
                    for i in range(2)):
                 return False
+            if any(executing[i]
+                   and isinstance(stacks[i][-1], tuple)
+                   and stacks[i][-1][1] == 0
+                   for i in range(2)):
+                return False
             passes = [not executing[i]
+                      or isinstance(stacks[i][-1], tuple)
                       or _cast_to_bool(stacks[i][-1])
                       for i in range(2)]
             if passes == [True, False]:
@@ -3813,6 +3853,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
+                                     or isinstance(
+                                         stacks[i][-1], tuple)
                                      or len(stacks[i][-1]) > 4)
                    for i in range(2)):
                 return False
@@ -3830,6 +3872,13 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
         if opcode in (_OP_EQUAL, _OP_EQUALVERIFY):
             if any(executing[i] and len(stacks[i]) < 2
                    for i in range(2)):
+                return False
+            if any(executing[i] and (
+                    isinstance(stacks[i][-2], tuple)
+                    != isinstance(stacks[i][-1], tuple))
+                   for i in range(2)):
+                # A depth against a constant: some base
+                # makes them equal, another does not.
                 return False
             equal = [not executing[i]
                      or stacks[i][-2] == stacks[i][-1]
@@ -3852,6 +3901,10 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             continue
         if opcode in _BINARY_NUMERIC_OPCODES:
             if any(executing[i] and (len(stacks[i]) < 2
+                                     or isinstance(
+                                         stacks[i][-2], tuple)
+                                     or isinstance(
+                                         stacks[i][-1], tuple)
                                      or len(stacks[i][-2]) > 4
                                      or len(stacks[i][-1]) > 4)
                    for i in range(2)):
@@ -3901,7 +3954,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             # the 4-byte script-number limit fails in
             # both cases and claims nothing.
             if any(executing[i] and (len(stacks[i]) < 3
-                                     or any(len(e) > 4
+                                     or any(isinstance(e, tuple)
+                                            or len(e) > 4
                                             for e in stacks[i][-3:]))
                    for i in range(2)):
                 return False
@@ -3921,6 +3975,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             # element limit could not have been pushed,
             # so it claims nothing here.
             if any(executing[i] and (not stacks[i]
+                                     or isinstance(
+                                         stacks[i][-1], tuple)
                                      or len(stacks[i][-1]) > 520)
                    for i in range(2)):
                 return False
@@ -3952,9 +4008,21 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                     executing[i] and not alts[i]
                     for i in range(2)):
                 return False
+            if opcode == 0x82 and any(  # OP_SIZE of a depth
+                    executing[i]
+                    and isinstance(stacks[i][-1], tuple)
+                    for i in range(2)):
+                return False
+            if opcode == _OP_IFDUP and any(
+                    executing[i]
+                    and isinstance(stacks[i][-1], tuple)
+                    and stacks[i][-1][1] == 0
+                    for i in range(2)):
+                return False
             if opcode in (_OP_PICK, _OP_ROLL) and any(
                     executing[i] and (
-                        len(stacks[i][-1]) > 4
+                        isinstance(stacks[i][-1], tuple)
+                        or len(stacks[i][-1]) > 4
                         or not 0 <= _script_num_decode(
                             stacks[i][-1])
                         < len(stacks[i]) - 1)
@@ -3977,7 +4045,8 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 elif opcode == 0x72:  # OP_2SWAP
                     stack[-4:] = stack[-2:] + stack[-4:-2]
                 elif opcode == _OP_IFDUP:
-                    if _cast_to_bool(stack[-1]):
+                    if isinstance(stack[-1], tuple) \
+                            or _cast_to_bool(stack[-1]):
                         stack.append(stack[-1])
                 elif opcode == _OP_DROP:
                     stack.pop()
