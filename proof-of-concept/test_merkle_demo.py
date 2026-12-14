@@ -4996,7 +4996,9 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
             push * 1000 + b"\x9c" + push * 2,    # OP_NUMEQUAL
             push * 1000 + b"\xa3" + push * 2,    # OP_MIN
             push * 1000 + b"\x69" + push * 2,    # OP_VERIFY
-            push * 1000 + b"\xac" + push * 2,    # OP_CHECKSIG
+            push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+            + b"\x21\x02" + _GENERATOR_X
+            + b"\xac" + push * 2,    # OP_CHECKSIG
             push * 1000 + b"\x88" + push * 3,    # EQUALVERIFY
             push * 1000 + b"\x9d" + push * 3,    # NUMEQUALVERIFY
             push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
@@ -5014,7 +5016,9 @@ def test_anchor_scriptsig_fixed_effect_opcode_deltas_reject():
     for script_sig in (push * 1000 + b"\xa8",
                        push * 999 + b"\x8b" + push,
                        push * 1000 + b"\x93" + push,
-                       push * 1000 + b"\xac" + push,
+                       push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+                       + b"\x21\x02" + _GENERATOR_X
+                       + b"\xac" + push,
                        push * 1000 + b"\xa5" + push * 2,
                        push * 998 + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
                        + b"\x21\x02" + _GENERATOR_X
@@ -5273,7 +5277,7 @@ def test_anchor_scriptsig_guaranteed_underflow_rejects():
     # decidable, and OP_1 OP_IF OP_DROP OP_ENDIF until
     # round 55 made the known branch decidable; both reject
     # in their rounds now.)
-    for script_sig in (b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x75\x68",
+    for script_sig in (b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\x63\x75\x68",
                        b"\x00\x00\x00\xae\x75",
                        b"\x00\xb1",
                        b"\x05\x00\x00\x00\x80\x00\xb2"):
@@ -5400,7 +5404,7 @@ def test_anchor_scriptsig_known_stack_values_reject():
                        b"\x04\xff\xff\xff\x7f\x51\x93",
                        b"\x51\x73\x93",
                        b"\x00\x00\x00\xae",
-                       b"\x00\x51\x51\x52\x51\xae"):
+                       b"\x00\x00\x51\x52\x51\xae"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # Unknown results, era-dependent peeks and shapes past
@@ -5542,7 +5546,7 @@ def test_anchor_scriptsig_known_conditional_branch_rejects():
     for script_sig in (b"\x00\x63\x6a\x67\x51\x68",
                        b"\x51\x63\x51\x67\x6a\x68",
                        b"\x00\x63\x63\x67\x6a\x68\x68",
-                       b"\x51\x21\x02" + _GENERATOR_X + b"\xac\x63\x6a\x68",
+                       b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x21\x02" + _GENERATOR_X + b"\xac\x63\x6a\x68",
                        b"\x00\x63\x52\x67\x53\x68\x53\x88",
                        b"\x52\x51\x63\x75\x68"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -5881,8 +5885,8 @@ def test_anchor_scriptsig_known_false_signature_check_rejects():
         # Empty signature, hybrid key: still cannot pass.
         b"\x00" + hybrid + b"\xad": "OP_CHECKSIGVERIFY",
         # Malformed keys: one byte, and a bad header.
-        b"\x51\x51\xac\x69": "OP_VERIFY",
-        b"\x51" + bad_key + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\xac\x69": "OP_VERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + bad_key + b"\xad": "OP_CHECKSIGVERIFY",
         # The known false makes the ELSE branch decidable.
         b"\x00" + key + b"\xac\x63\x51\x67\x6a\x68":
             "OP_RETURN",
@@ -5891,13 +5895,13 @@ def test_anchor_scriptsig_known_false_signature_check_rejects():
         b"\x00\x00\x51" + key + b"\x51\xaf":
             "OP_CHECKMULTISIGVERIFY",
         # 1-of-1 multisig, malformed key.
-        b"\x00\x51\x51\x51\x51\xaf":
+        b"\x00\x00\x51\x51\x51\xaf":
             "OP_CHECKMULTISIGVERIFY",
         # 2-of-2, one required signature empty.
-        b"\x00\x51\x00\x52" + key + key + b"\x52\xae\x69":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x00\x52" + key + key + b"\x52\xae\x69":
             "OP_VERIFY",
         # 2 required, only one key could possibly match.
-        b"\x00\x51\x51\x52" + key + b"\x51\x52\xaf":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x52" + key + b"\x51\x52\xaf":
             "OP_CHECKMULTISIGVERIFY",
     }
     for script_sig, name in named.items():
@@ -6005,31 +6009,31 @@ def test_anchor_scriptsig_off_curve_key_check_rejects():
 
     named = {
         # Compressed keys naming no point.
-        b"\x51" + off_curve + b"\xad": "OP_CHECKSIGVERIFY",
-        b"\x51" + off_curve + b"\xac\x69": "OP_VERIFY",
-        b"\x51" + past_prime + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xac\x69": "OP_VERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + past_prime + b"\xad": "OP_CHECKSIGVERIFY",
         # Uncompressed keys naming no point.
-        b"\x51" + zero_pair + b"\xad": "OP_CHECKSIGVERIFY",
-        b"\x51" + y_past_prime + b"\xac\x69": "OP_VERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + zero_pair + b"\xad": "OP_CHECKSIGVERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + y_past_prime + b"\xac\x69": "OP_VERIFY",
         # The known false makes the ELSE branch decidable.
-        b"\x51" + off_curve + b"\xac\x63\x51\x67\x6a\x68":
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xac\x63\x51\x67\x6a\x68":
             "OP_RETURN",
         # 1-of-1 multisig, off-curve key.
-        b"\x00\x51\x51" + off_curve + b"\x51\xae\x69":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + b"\x51\xae\x69":
             "OP_VERIFY",
-        b"\x00\x51\x51" + off_curve + b"\x51\xaf":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + b"\x51\xaf":
             "OP_CHECKMULTISIGVERIFY",
         # 2 required, only one key names a point.
-        b"\x00\x51\x51\x52" + key + off_curve + b"\x52\xaf":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x52" + key + off_curve + b"\x52\xaf":
             "OP_CHECKMULTISIGVERIFY",
     }
     for script_sig, name in named.items():
         ok, why = verdict(with_scriptsig(script_sig))
         assert not ok and "scriptSig" in why \
             and name in why, why
-    embed_refuses(with_scriptsig(b"\x51" + off_curve + b"\xad"))
+    embed_refuses(with_scriptsig(b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xad"))
     embed_refuses(with_scriptsig(
-        b"\x00\x51\x51" + off_curve + b"\x51\xaf"))
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + b"\x51\xaf"))
     # Shapes that still verify: a possible signature
     # (strict-DER r = s = 1 since round 61) against a
     # key naming a real point, compressed,
@@ -6040,7 +6044,7 @@ def test_anchor_scriptsig_off_curve_key_check_rejects():
 b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + key + b"\xad",
             b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + uncompressed + b"\xac\x69",
             b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid + b"\xac\x69",
-            b"\x51" + off_curve + b"\xac\x91\x69",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xac\x91\x69",
             b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + key + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
@@ -6049,8 +6053,8 @@ b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + key + b"\xad",
     # creation -- they still verify.
     ok, why = verdict(with_scriptsig(b"\x03\x51\x51\xad"))
     assert ok, why
-    for change in (b"\x51" + off_curve + b"\xad",
-                   b"\x00\x51\x51" + off_curve + b"\x51\xaf"):
+    for change in (b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + off_curve + b"\xad",
+                   b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + off_curve + b"\x51\xaf"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
@@ -6138,19 +6142,19 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
 
     named = {
         # Both mismatch directions.
-        b"\x51" + mismatch_even + b"\xad":
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_even + b"\xad":
             "OP_CHECKSIGVERIFY",
-        b"\x51" + mismatch_odd + b"\xac\x69": "OP_VERIFY",
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_odd + b"\xac\x69": "OP_VERIFY",
         # The known false makes the ELSE branch decidable.
-        b"\x51" + mismatch_even + b"\xac\x63\x51\x67\x6a\x68":
+        b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_even + b"\xac\x63\x51\x67\x6a\x68":
             "OP_RETURN",
         # 1-of-1 multisig, parity-mismatched key.
-        b"\x00\x51\x51" + mismatch_even + b"\x51\xae\x69":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_even + b"\x51\xae\x69":
             "OP_VERIFY",
-        b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_odd + b"\x51\xaf":
             "OP_CHECKMULTISIGVERIFY",
         # 2 required, only one key could match.
-        b"\x00\x51\x51\x52" + key + mismatch_even + b"\x52\xaf":
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51\x52" + key + mismatch_even + b"\x52\xaf":
             "OP_CHECKMULTISIGVERIFY",
     }
     for script_sig, name in named.items():
@@ -6158,9 +6162,9 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
         assert not ok and "scriptSig" in why \
             and name in why, why
     embed_refuses(
-        with_scriptsig(b"\x51" + mismatch_even + b"\xad"))
+        with_scriptsig(b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_even + b"\xad"))
     embed_refuses(with_scriptsig(
-        b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"))
+        b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_odd + b"\x51\xaf"))
     # Shapes that still verify: a possible signature
     # (strict-DER r = s = 1 since round 61) against a
     # hybrid key whose parity agrees, even
@@ -6170,7 +6174,7 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
     for script_sig in (
             b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid_even + b"\xad",
             b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + hybrid_odd + b"\xac\x69",
-            b"\x51" + mismatch_even + b"\xac\x91\x69",
+            b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_even + b"\xac\x91\x69",
             b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_even + key + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
@@ -6179,8 +6183,8 @@ def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
     # creation -- they still verify.
     ok, why = verdict(with_scriptsig(b"\x03\x51\x51\xad"))
     assert ok, why
-    for change in (b"\x51" + mismatch_even + b"\xad",
-                   b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"):
+    for change in (b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + mismatch_even + b"\xad",
+                   b"\x00" + b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01" + b"\x51" + mismatch_odd + b"\x51\xaf"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
@@ -6289,7 +6293,7 @@ def test_anchor_scriptsig_impossible_signature_rejects():
         # Sighash flag only, and an 8-byte signature:
         # too short to carry two nonzero scalars.
         b"\x51" + key + b"\xad": "OP_CHECKSIGVERIFY",
-        b"\x51" + key + b"\xac\x69": "OP_VERIFY",
+        b"\x51" + key + b"\xac\x69": "OP_CHECKSIG",
         b"\x08\x30\x05\x02\x01\x01\x02\x01\x01"
         + key + b"\xad": "OP_CHECKSIGVERIFY",
         # Strict-DER scalars outside [1, n - 1].
@@ -6299,11 +6303,11 @@ def test_anchor_scriptsig_impossible_signature_rejects():
         s_at_order + key + b"\xad": "OP_CHECKSIGVERIFY",
         # The known false makes the ELSE branch decidable.
         b"\x51" + key + b"\xac\x63\x51\x67\x6a\x68":
-            "OP_RETURN",
+            "OP_CHECKSIG",
         # 1-of-1 multisig requiring an impossible
         # signature, and 2-of-2 with one of two.
         b"\x00\x51\x51" + key + b"\x51\xae\x69":
-            "OP_VERIFY",
+            "OP_CHECKMULTISIG",
         b"\x00" + r_zero + b"\x51" + key + b"\x51\xaf":
             "OP_CHECKMULTISIGVERIFY",
         b"\x00" + possible + b"\x51\x52" + key + key
@@ -6317,15 +6321,15 @@ def test_anchor_scriptsig_impossible_signature_rejects():
     embed_refuses(with_scriptsig(
         b"\x00\x51\x51" + key + b"\x51\xaf"))
     # Shapes that still verify: a possible signature,
-    # a high s, non-strict encodings the lax parser
-    # reads, the known false negated, and a 1-of-2
-    # form requiring the possible signature.
+    # a high s, the known false negated (strict-DER
+    # r = 0), and a 1-of-2 form requiring the
+    # possible signature. (Non-strict encodings were
+    # in this list until round 65 read BIP 66 at
+    # this height.)
     for script_sig in (
             possible + key + b"\xad",
             high_s + key + b"\xac\x69",
-            padded_r + key + b"\xad",
-            negative_r + key + b"\xad",
-            b"\x51" + key + b"\xac\x91\x69",
+            r_zero + key + b"\xac\x91\x69",
             b"\x00" + possible + b"\x51" + key + key
             + b"\x52\xaf"):
         ok, why = verdict(with_scriptsig(script_sig))
@@ -6792,5 +6796,145 @@ def test_anchor_scriptsig_timelock_comparison_rejects():
     tx = build_op_return_anchor_transaction(
         root, prev, change_value=1000,
         change_script=b"\x51\xb1\x51")
+    ok, why = verdict(tx)
+    assert ok, why
+
+
+def test_anchor_scriptsig_strict_der_signature_rejects():
+    # Round 65: BIP 66 strict DER. Where it is enforced
+    # (pinned mainnet at or after 363,725, pinned Signet
+    # at every height an anchor can sit at), a known
+    # non-empty signature that is not strict DER is a
+    # script error, not round 61's recoverable known
+    # false: OP_NOT cannot revive it. The empty
+    # signature is exempt by design and stays a known
+    # false; a strict-DER r = 0 passes the encoding
+    # check and stays a known false too. In a
+    # known-count multisig form only the first required
+    # signature is decidable: the matching loop reaches
+    # a later slot only if the previous signature
+    # matched a key, which the bundle cannot show, so a
+    # non-DER signature there may never be
+    # encoding-checked. Before activation or unpinned,
+    # a non-strict encoding may still parse under the
+    # lax parser and stays a placeholder (or round
+    # 61's known false when too short). Reproduced
+    # before the fix: the rejecting forms below each
+    # verified as included at a modern pinned-mainnet
+    # height.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_029
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    negative_r = b"\x09\x30\x06\x02\x01\x81\x02\x01\x01\x01"
+    r_zero = b"\x09\x30\x06\x02\x01\x00\x02\x01\x01\x01"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a non-strict-DER signature")
+
+    rejecting = [
+        # Too short, recovered by OP_NOT: a known false
+        # before BIP 66, a script error where enforced.
+        b"\x51" + key + b"\xac\x91\x69\x51",
+        # Non-strict encodings the lax parser reads.
+        padded_r + key + b"\xad",
+        negative_r + key + b"\xad",
+        padded_r + key + b"\xac\x91\x69\x51",
+        # Encoding is checked before the key is read.
+        padded_r + b"\x51\xad",
+        # First required signature of a multisig form.
+        b"\x00" + padded_r + b"\x51" + key + b"\x51\xae\x51",
+        b"\x00" + padded_r + b"\x51" + key + b"\x51\xaf",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63" + padded_r + key + b"\xad\x68\x51",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    # On pinned Signet at a low height BIP 66 already
+    # binds; embed_anchor refuses to build it.
+    ok, why = verdict(with_scriptsig(padded_r + key + b"\xad"),
+                      at=100_026, chain_name="signet",
+                      expected="signet")
+    assert not ok and "strict DER" in why, why
+    embed_refuses(with_scriptsig(padded_r + key + b"\xad"))
+    # Shapes that still verify: a possible signature;
+    # the empty signature and strict-DER r = 0 as known
+    # falses negated; a non-DER signature in a later
+    # multisig slot, which the matching loop may never
+    # reach; a necessarily unexecuted branch.
+    for script_sig in (
+            possible + key + b"\xad",
+            b"\x00" + key + b"\xac\x91\x69",
+            r_zero + key + b"\xac\x91\x69",
+            b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae\x51",
+            b"\x00\x63" + padded_r + key + b"\xad\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # Before activation and unpinned, the lax forms
+    # stay placeholders and the short form a known
+    # false.
+    ok, why = verdict(with_scriptsig(padded_r + key + b"\xad"),
+                      at=363_724)
+    assert ok, why
+    ok, why = verdict(
+        with_scriptsig(b"\x51" + key + b"\xac\x91\x69\x51"),
+        at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(padded_r + key + b"\xad"),
+                      expected=None)
+    assert ok, why
+    # The same bytes inside a push payload are data, and
+    # in the change output's scriptPubKey -- not executed
+    # at creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\xac\x91"))
+    assert ok, why
+    tx = build_op_return_anchor_transaction(
+        root, prev, change_value=1000,
+        change_script=padded_r + key + b"\xad")
     ok, why = verdict(tx)
     assert ok, why

@@ -2439,6 +2439,7 @@ _MAX_BLOCK_WEIGHT = 4_000_000  # BIP 141: whole-block weight cap (WU)
 #   claim of block validity.
 _BIP34_ENFORCEMENT_HEIGHT = 227_931
 _SEGWIT_ACTIVATION_HEIGHT = 481_824  # mainnet, BIPs 141/143/144
+_DERSIG_ACTIVATION_HEIGHT = 363_725  # mainnet, BIP 66
 _CLTV_ACTIVATION_HEIGHT = 388_381  # mainnet, BIP 65
 _CSV_ACTIVATION_HEIGHT = 419_328  # mainnet, BIPs 68/112/113
 # Round 64: BIP 68 sequence encoding read by CSV (BIP 112).
@@ -3072,6 +3073,36 @@ _OP_DEPTH = 0x74
 # still needs the spent output is BIP 68 satisfaction
 # itself -- whether the sequence's relative lock has
 # actually elapsed since that output confirmed.
+# Round 65: a known signature that is not strict DER
+# is no longer merely a known false (round 61) or a
+# placeholder where BIP 66 is enforced. BIP 66 makes
+# the encoding itself a consensus rule: every
+# non-empty signature a check actually reaches must
+# pass IsValidSignatureEncoding (9..73 bytes, exact
+# DER structure, minimal positive r and s), and one
+# that fails is a script ERROR -- execution stops
+# there, so OP_NOT cannot recover it the way it
+# recovers a known false. The empty signature is
+# exempt by design (the deliberately-invalid form)
+# and stays a known false. Era is read the
+# round-43/62 way: pinned mainnet at or after
+# 363,725, pinned Signet at every height an anchor
+# can sit at; before activation or unpinned, a
+# non-strict encoding may still parse under the lax
+# parser and stays a placeholder (or round 61's
+# known false when too short). In a known-count
+# multisig form only the first required signature
+# is decidable this way: the matching loop reaches
+# each later signature only if the previous one
+# matched a key, which the bundle cannot show, so a
+# non-DER signature in a later slot may never be
+# encoding-checked and stays a placeholder.
+# Reproduced before the fix: OP_1 as the signature
+# under OP_CHECKSIG recovered by OP_NOT OP_VERIFY,
+# a padded-r signature under OP_CHECKSIGVERIFY, and
+# the same as the required signature of a 1-of-1
+# multisig form each verified as included at a
+# modern pinned-mainnet height.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3347,6 +3378,43 @@ def _signature_form_possible(element) -> bool:
             and 1 <= s_value < _SECP256K1_ORDER)
 
 
+def _strict_der_signature(element) -> bool:
+    """BIP 66 IsValidSignatureEncoding, exactly.
+
+    Round 65: 9..73 bytes including the sighash flag,
+    sequence tag and exact length, two integer tags
+    with exact lengths, r and s minimal positive
+    (no negative form, no null padding unless the
+    next byte has its highest bit set). The scalar
+    range is NOT part of the encoding check: a
+    strict-DER r = 0 passes here and stays round
+    61's known false.
+    """
+    if not 9 <= len(element) <= 73:
+        return False
+    if element[0] != 0x30 or element[1] != len(element) - 3:
+        return False
+    len_r = element[3]
+    if 5 + len_r >= len(element):
+        return False
+    len_s = element[5 + len_r]
+    if len_r + len_s + 7 != len(element):
+        return False
+    if element[2] != 0x02 or element[4 + len_r] != 0x02:
+        return False
+    if len_r == 0 or len_s == 0:
+        return False
+    r_bytes = element[4:4 + len_r]
+    s_bytes = element[6 + len_r:6 + len_r + len_s]
+    for value in (r_bytes, s_bytes):
+        if value[0] & 0x80:
+            return False
+        if (len(value) > 1 and value[0] == 0x00
+                and not value[1] & 0x80):
+            return False
+    return True
+
+
 def _checksig_known_false(signature, public_key) -> bool:
     """Rounds 58-61: a check that cannot pass, from the bytes.
 
@@ -3363,6 +3431,7 @@ def _checksig_known_false(signature, public_key) -> bool:
 def _known_stack_step(opcode: int, pushed, main: list,
                       alt: list,
                       nulldummy_enforced: bool = False,
+                      dersig_enforced: bool = False,
                       cltv_enforced: bool = False,
                       csv_enforced: bool = False,
                       tx_version=None, tx_locktime=None,
@@ -3418,7 +3487,16 @@ def _known_stack_step(opcode: int, pushed, main: list,
     checks nothing; otherwise version below 2, a
     disable-flagged sequence, a relative-type mismatch
     or a masked argument past the masked sequence
-    fails).
+    fails). Round 65: where `dersig_enforced`
+    (BIP 66, read the same way), a known non-empty
+    signature that is not strict DER fails execution
+    immediately -- a script error, not a recoverable
+    known false -- in a signature check and as the
+    first required signature of a known-count
+    multisig form (later slots may never be reached
+    by the matching loop, so they stay placeholders);
+    the empty signature is exempt and stays a known
+    false.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3594,6 +3672,20 @@ def _known_stack_step(opcode: int, pushed, main: list,
         # cannot verify, so the result is a known false
         # and the VERIFY form fails here.
         signature, public_key = main[-2], main[-1]
+        # Round 65: BIP 66 encoding is checked before
+        # the key is even read, and failure is a
+        # script error whatever follows.
+        if (dersig_enforced and signature
+                and not _strict_der_signature(signature)):
+            name = ("OP_CHECKSIG"
+                    if opcode == _OP_CHECKSIG
+                    else "OP_CHECKSIGVERIFY")
+            return (f"carries {name} (0x{opcode:02x}) "
+                    "on a known non-empty signature "
+                    "that is not strict DER, which the "
+                    "strict-DER rule (BIP 66) refuses "
+                    "where it is enforced, failing "
+                    "script execution"), True
         del main[-2:]
         if _checksig_known_false(signature, public_key):
             if signature == b"":
@@ -3706,6 +3798,24 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 signatures = main[-needed + 1:
                                   -needed + 1 + sigs]
                 keys_elements = main[-1 - keys:-1]
+                # Round 65: BIP 66 encoding-checks the
+                # first required signature before any
+                # matching; later slots are reached
+                # only if the previous signature
+                # matched, which is undecidable here.
+                if (dersig_enforced and signatures
+                        and signatures[0]
+                        and not _strict_der_signature(
+                            signatures[0])):
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) whose "
+                            "first required signature "
+                            "is known, non-empty and "
+                            "not strict DER, which the "
+                            "strict-DER rule (BIP 66) "
+                            "refuses where it is "
+                            "enforced, failing script "
+                            "execution"), True
                 known_false = sigs > 0 and (
                     any(not _signature_form_possible(sig)
                         for sig in signatures)
@@ -3906,6 +4016,7 @@ def _legacy_sigop_count(script: bytes) -> int:
 def _script_sig_limit_violation(
         script: bytes,
         nulldummy_enforced: bool = False,
+        dersig_enforced: bool = False,
         cltv_enforced: bool = False,
         csv_enforced: bool = False,
         tx_version=None, tx_locktime=None,
@@ -4006,6 +4117,11 @@ def _script_sig_limit_violation(
     their comparisons against the transaction fields
     threaded in (`tx_locktime` / `input_sequence` for
     CLTV, `tx_version` / `input_sequence` for CSV).
+    Round 65: where `dersig_enforced`, a known
+    non-empty non-strict-DER signature in a check --
+    or as a known-count multisig form's first
+    required signature -- rejects (BIP 66); the
+    empty signature stays a known false.
     Round 56 carries
     the known contents through a CHECKMULTISIG form with
     both counts known: it pops exactly keys + signatures
@@ -4278,6 +4394,7 @@ def _script_sig_limit_violation(
                 violation, still_known = _known_stack_step(
                     opcode, pushed, known_main, known_alt,
                     nulldummy_enforced=nulldummy_enforced,
+                    dersig_enforced=dersig_enforced,
                     cltv_enforced=cltv_enforced,
                     csv_enforced=csv_enforced,
                     tx_version=tx_version,
@@ -4906,11 +5023,24 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # known argument past 5 bytes or negative. Round 64
     # joins them: the peeks' comparisons against this
     # transaction's own nLockTime, version and the
-    # input's sequence, threaded in per input.
+    # input's sequence, threaded in per input. Round
+    # 65 joins them: BIP 66 strict DER, era read the
+    # same way (mainnet from 363,725, Signet at every
+    # height; unpinned or before activation a
+    # non-strict encoding stays a placeholder or
+    # round 61's known false), refuses a known
+    # non-empty non-DER signature in a check and as a
+    # known-count multisig form's first required
+    # signature -- a script error, not a recoverable
+    # false; the empty signature is exempt.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
             and height >= _SEGWIT_ACTIVATION_HEIGHT))
+    dersig_enforced = (
+        chain_name == "signet"
+        or (chain_name == "bitcoin" and _is_int(height)
+            and height >= _DERSIG_ACTIVATION_HEIGHT))
     cltv_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -4923,6 +5053,7 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
         violation = _script_sig_limit_violation(
             txin["script_sig"],
             nulldummy_enforced=nulldummy_enforced,
+            dersig_enforced=dersig_enforced,
             cltv_enforced=cltv_enforced,
             csv_enforced=csv_enforced,
             tx_version=parsed["version"],
@@ -5036,7 +5167,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-64: nor a block containing an
+        # Rounds 39-65: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -5193,7 +5324,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-64: inclusion is not intrinsic
+        # Rounds 39-65: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
