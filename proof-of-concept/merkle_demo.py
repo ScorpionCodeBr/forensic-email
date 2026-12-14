@@ -3640,19 +3640,25 @@ _CANONICAL_UNKNOWN = object()
 # Round 100: an affine depth form is (kind, offset) with
 # kind "depth" / "negdepth" at coefficient +-1 and
 # "depth<k>" / "negdepth<k>" above that; its value is
-# coefficient * unknown base + signed offset. Round
-# 101: the coefficient is capped where the encoding
-# stays within the four-byte script-number limit
-# every numeric consumer imposes: 2,147,482 * 1,000
-# (the stack limit bounding the base) + 1,000 (the
-# offset cap) is 2,147,483,000, inside the four-byte
-# range (2,147,483,647), while one more could pass
-# it. At most four bytes is still neither a 33- nor
-# a 65-byte key and never strict DER (round 92), and
-# OP_SIZE forks over the exact sizes the coefficient
-# and offset admit (round 101, in the OP_SIZE
-# reading below).
-_MAX_AFFINE_COEFFICIENT = 2_147_482
+# coefficient * unknown base + signed offset, the
+# offset's sign matching the coefficient's. Round 101
+# capped the coefficient where the encoding stays
+# within four bytes for every base. Round 102 drops
+# that cap and the offset cap with it: no consumer
+# needs the encoding bounded for every base, because
+# a form only exists in a surviving execution if
+# every numeric opcode that built it ran, and a
+# numeric opcode runs only on operands of at most
+# four bytes, leaving a result of at most five -- so
+# a surviving form is never a 33- or 65-byte key and
+# never strict DER (at least nine bytes with its
+# sighash byte), a hash of it always runs, and where
+# a base would make a building or consuming numeric
+# operand pass four bytes, execution has already
+# failed at that opcode, which is the failure the
+# reading claims. The value, truthiness, comparisons
+# and exact encoding sizes are read off the affine
+# form itself, at any coefficient and offset.
 
 
 def _affine_form(element):
@@ -4072,7 +4078,25 @@ def _false_result_fails(script: bytes, pos: int,
     A coefficient past the cap, arithmetic against
     a canonical unknown result, and an affine form
     at offset 0 verified, counted or used as an
-    index still claim nothing. Anything the
+    index still claim nothing. Round 102 drops the
+    cap and the 1,000 offset cap: a form exists in a
+    surviving execution only if every numeric opcode
+    that built it ran on operands of at most four
+    bytes, leaving at most five, so it is still
+    neither key form and never strict DER and a hash
+    of it always runs, while a base that would pass
+    four bytes at a building or consuming numeric
+    opcode fails execution there -- the failure this
+    reading claims either way. Every consumer above
+    therefore reads any coefficient and offset by
+    value, truthiness and exact encoding size
+    (OP_SIZE's fork now sizes past four bytes too),
+    and only a result whose constant's sign opposes
+    its coefficient (a depth element minus more than
+    its offset), arithmetic against a canonical
+    unknown result, and an affine form at offset 0
+    verified, counted or used as an index still
+    claim nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4319,10 +4343,7 @@ def _false_result_fails(script: bytes, pos: int,
                                                   .startswith("neg")
                                                   and stacks[i][-1][1]
                                                   == 0)
-                                              or (opcode in (0x8B,
-                                                             0x8C)
-                                                  and stacks[i][-1][1]
-                                                  > 1000)))
+                                              ))
                                      or (stacks[i][-1]
                                          is _CANONICAL_UNKNOWN
                                          and opcode not in (
@@ -4372,6 +4393,12 @@ def _false_result_fails(script: bytes, pos: int,
                 # Round 100: every affine coefficient
                 # up to 31 reads the same way, the
                 # flip and OP_ABS preserving it.
+                # Round 102: the shift no longer stops
+                # at offset 1,000 either (see the
+                # affine-form note above); only a
+                # shift crossing zero, whose constant
+                # would oppose the coefficient's
+                # sign, stays unread.
                 return False
             if executing[1] \
                     and isinstance(stacks[1][-1], bytes) \
@@ -4755,20 +4782,19 @@ def _false_result_fails(script: bytes, pos: int,
                                 return ("value", b"")
                         return ("value", _CANONICAL_UNKNOWN)
                     if opcode in (0x93, 0x94):
-                        # Rounds 98-101: affine
+                        # Rounds 98-102: affine
                         # arithmetic in the shared
                         # base. A surviving
-                        # coefficient within the
-                        # four-byte cap is an affine
-                        # form of that coefficient
-                        # (only at offset 0..1000:
-                        # 2,147,482 times a base of
-                        # at most 1,000 plus 1,000
-                        # is 2,147,483,000, inside
-                        # the four-byte script-number
-                        # range), 0 a known constant;
-                        # a coefficient past the cap
-                        # and arithmetic against a
+                        # coefficient is an affine
+                        # form of that coefficient at
+                        # any magnitude and offset
+                        # (round 102: a base that
+                        # would pass four bytes at
+                        # this opcode fails execution
+                        # here), 0 a known constant;
+                        # a constant whose sign
+                        # opposes the coefficient and
+                        # arithmetic against a
                         # canonical unknown result
                         # stay unread.
                         if first is _CANONICAL_UNKNOWN \
@@ -4793,15 +4819,11 @@ def _false_result_fails(script: bytes, pos: int,
                         if coeff == 0:
                             return ("value",
                                     _script_num_encode(const))
-                        if 1 <= coeff \
-                                <= _MAX_AFFINE_COEFFICIENT \
-                                and 0 <= const <= 1000:
+                        if coeff >= 1 and const >= 0:
                             return ("value",
                                     (_affine_kind(coeff),
                                      const))
-                        if -_MAX_AFFINE_COEFFICIENT \
-                                <= coeff <= -1 \
-                                and 0 <= -const <= 1000:
+                        if coeff <= -1 and const <= 0:
                             return ("value",
                                     (_affine_kind(coeff),
                                      -const))
@@ -5188,29 +5210,34 @@ def _false_result_fails(script: bytes, pos: int,
                         return False
 
                     def _sizes(element):
-                        # Round 101: the exact sizes
-                        # coefficient * base +/-
-                        # offset encodes in over a
-                        # base of 0..1,000 (the
+                        # Rounds 101-102: the exact
+                        # sizes coefficient * base
+                        # +/- offset encodes in over
+                        # a base of 0..1,000 (the
                         # stack limit), by magnitude:
-                        # 0 only at value 0, then 1,
-                        # 2, 3 or 4 bytes past 127,
-                        # 32,767 and 8,388,607. A
-                        # large coefficient steps
-                        # over the small sizes, so
-                        # the set is read off the
-                        # values, not the offset
-                        # alone (rounds 97/100 read
-                        # it off the offset, exact
-                        # only within two bytes).
+                        # 0 only at value 0, then one
+                        # more byte past each
+                        # 127 / 32,767 / 8,388,607 /
+                        # ... threshold, past four
+                        # bytes too (a size past five
+                        # belongs only to a base
+                        # whose building opcode
+                        # already failed, so forking
+                        # over it can only widen the
+                        # assignments read). A large
+                        # coefficient steps over the
+                        # small sizes, so the set is
+                        # read off the values, not
+                        # the offset alone (rounds
+                        # 97/100 read it off the
+                        # offset, exact only within
+                        # two bytes).
                         coefficient, constant = \
                             _affine_form(element)
                         return tuple(sorted({
                             0 if magnitude == 0 else
-                            1 if magnitude <= 127 else
-                            2 if magnitude <= 32_767
-                            else 3 if magnitude
-                            <= 8_388_607 else 4
+                            (magnitude.bit_length()
+                             + 8) // 8
                             for base in range(1001)
                             for magnitude in (abs(
                                 coefficient * base
@@ -5447,12 +5474,10 @@ def _false_result_fails(script: bytes, pos: int,
             # and neither canonical form is a key
             # that can verify. Round 92: a depth
             # element as either operand reads the
-            # same way -- the 1,000-element combined
-            # stack limit bounds its value, so its
-            # encoding is at most two bytes whatever
-            # the unknown base (four at the round-101
-            # coefficient cap, still neither key form
-            # and never strict DER): as a key it can
+            # same way -- a surviving form's encoding
+            # is at most five bytes (round 102), still
+            # neither key form and never strict DER:
+            # as a key it can
             # never verify, and as a signature it
             # is empty (offset 0, empty base) or
             # non-empty non-DER the encoding check

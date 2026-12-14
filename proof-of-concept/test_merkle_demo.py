@@ -11439,8 +11439,9 @@ def test_anchor_checkmultisig_depth_binary_strict_der_rejects():
     # necessarily unexecuted branch; and the form
     # before activation or unpinned.
     for script_sig in (
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x69\x69"),
+            # Round 102: a constant opposing the
+            # coefficient stays unread.
+            wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x75\x51\x74\x94\x69"),
             wrap(b"\x74\x52\xa3\x69\x69"),
             wrap(b"\x74\x52\xa4\x91\x69"),
@@ -12014,10 +12015,9 @@ def test_anchor_checkmultisig_negdepth_strict_der_rejects():
             wrap(b"\x75\x74\x8f\x69"),
             wrap(b"\x75\x74\x8f\xae\x69"),
             wrap(b"\x75\x74\x8f\x8b\x69"),
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x69\x69"),
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x8f\x69\x69"),
+            # Round 102: a constant opposing the
+            # coefficient stays unread.
+            wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x74\x8f\xa8" + key + b"\xac\x69"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -12255,10 +12255,9 @@ def test_anchor_checkmultisig_depth2_strict_der_rejects():
             wrap(b"\x75\x74\x76\x93\x69"),
             wrap(b"\x75\x74\x76\x93\x8f\xae\x69"),
             wrap(b"\x75\x74\x76\x93\x8c\x69"),
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x69\x69"),
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x8f\x69\x69"),
+            # Round 102: a constant opposing the
+            # coefficient stays unread.
+            wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x74\x74\x93" + possible + key
                  + b"\xac\x93\x69\x69"),
             wrap(b"\x74\x74\x93\xa8" + key + b"\xac\x69"),
@@ -12495,10 +12494,10 @@ def test_anchor_checkmultisig_affine_depth_strict_der_rejects():
     # a necessarily unexecuted branch; and the form
     # before activation or unpinned.
     for script_sig in (
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x69\x69"),
-            wrap(b"\x74" + b"\x76\x93\x51\x94" * 22
-                 + b"\x8f\x69\x69"),
+            # Round 102: a depth element minus more
+            # than its offset (constant opposing the
+            # coefficient) stays unread.
+            wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8f\xae\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8c\x69"),
@@ -12668,17 +12667,210 @@ def test_anchor_checkmultisig_four_byte_affine_depth_strict_der_rejects():
     ok, why = verdict(raw)
     assert not ok and "witnessScript" in why \
         and "strict DER" in why, why
-    # Still verify: a coefficient past the cap
-    # either sign (doubling 22 times); an affine
-    # form at offset 0 verified; a size some base
-    # makes 2; a strict-DER second slot under the
-    # consumer; a necessarily unexecuted branch;
-    # and the form before activation or unpinned.
+    # Still verify: a depth element minus more
+    # than its offset (round 102: the constant
+    # opposes the coefficient); an affine form at
+    # offset 0 verified; a size some base makes 2;
+    # a strict-DER second slot under the consumer;
+    # a necessarily unexecuted branch; and the form
+    # before activation or unpinned.
     for script_sig in (
-            wrap(doubled(22) + b"\x69\x69"),
-            wrap(doubled(22) + b"\x8f\x69\x69"),
+            wrap(b"\x74\x52\x94\x69\x69"),
             wrap(d32 + b"\x51\x94\x69"),
             wrap(d64 + b"\x82\x52\x88"),
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + possible + key + b"\xac\x63" + d32
+            + b"\x69\x69\x67\x6a\x68",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_unbounded_affine_depth_strict_der_rejects():
+    # Round 102: round 101 capped the affine
+    # coefficient where the encoding stays within
+    # four bytes for every base, and the offset at
+    # 1,000, although no consumer needs the encoding
+    # bounded for every base. A form exists in a
+    # surviving execution only if every numeric
+    # opcode that built it ran, and a numeric opcode
+    # runs only on operands of at most four bytes,
+    # leaving a result of at most five: a surviving
+    # form is neither a 33- nor a 65-byte key and
+    # never strict DER (at least nine bytes with its
+    # sighash byte), a hash of it always runs, and a
+    # base that would pass four bytes at a building
+    # or consuming numeric opcode fails execution at
+    # that opcode -- the failure the reading claims
+    # either way. Value, truthiness, comparisons and
+    # exact encoding sizes (OP_SIZE now sizes past
+    # four bytes) are read off the form at any
+    # coefficient and offset. The consumer sits
+    # inside a conditional testing a canonical
+    # unknown result, where exact stack tracking is
+    # lost and the false-result simulation is the
+    # only reading. Reproduced before the fix: the
+    # coefficient-2**22 and offset-1,001 forms below
+    # verified as included at pinned mainnet height
+    # 900,030 (round 101's still-verify boundary).
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = base + possible + key + b"\xac"
+
+    def wrap(inner):
+        return canon + b"\x63" + inner + b"\x67\x6a\x68"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    # Doubling k times with the offset held at 1:
+    # coefficient 2**k at offset 1. k = 22 is past
+    # round 101's cap (2,147,482).
+    def doubled(k):
+        return b"\x74" + b"\x76\x93\x51\x94" * k
+
+    # OP_DEPTH (offset 1) plus 1,000: coefficient 1
+    # at offset 1,001, past the offset cap.
+    off = b"\x74\x02\xe8\x03\x93"
+    d22 = doubled(22)
+    rejecting = [
+        wrap(d22 + b"\x69\x69"),
+        wrap(d22 + b"\x8f\x69\x69"),
+        wrap(doubled(23) + b"\x69\x69"),
+        wrap(off + b"\x69\x69"),
+        wrap(off + b"\x8f\x69\x69"),
+        # Shifts past the old offset cap, and
+        # arithmetic keeping and cancelling the
+        # coefficient or offset.
+        wrap(off + b"\x8b\x69\x69"),
+        wrap(off + b"\x8c\x69\x69"),
+        wrap(off + b"\x02\xe8\x03\x93\x69\x69"),
+        wrap(d22 + b"\x51\x93\x69\x69"),
+        wrap(d22 + b"\x76\x94\x91\x69\x69"),
+        wrap(off + b"\x76\x94\x91\x69\x69"),
+        # A comparison, and OP_SIZE exact forks: a
+        # coefficient of 2**22 at offset 1 sizes 1,
+        # 3, 4 or 5, never 2; offset 1,001 sizes 2.
+        wrap(d22 + b"\x00\xa0\x75\x69"),
+        wrap(d22 + b"\x82\x52\x88"),
+        wrap(off + b"\x82\x51\x88"),
+        wrap(off + b"\x82\x53\x88"),
+        # Hash, necessarily negative and over-limit
+        # multisig counts, signature and key slots,
+        # and a conditional testing the form.
+        wrap(d22 + b"\xa8\x75\x69"),
+        wrap(off + b"\xa8\x75\x69"),
+        wrap(d22 + b"\x8f\xae\x69"),
+        wrap(off + b"\xae\x69"),
+        wrap(b"\x00" + off + b"\x51" + key + b"\x51\xae\x69"),
+        wrap(b"\x00" + possible + b"\x51" + d22
+             + b"\x51\xae\x69"),
+        wrap(d22 + b"\x63\x69\x67\x6a\x68"),
+        wrap(off + b"\x63\x69\x67\x6a\x68"),
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = wrap(d22 + b"\x69\x69")
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under an unbounded affine-"
+            "depth consumer carries a non-DER signature "
+            "in a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a constant opposing the
+    # coefficient (a depth element minus more than
+    # its offset, or a shift crossing zero); an
+    # affine form at offset 0 verified; arithmetic
+    # against a canonical unknown result; a digest
+    # of an affine form as a signature, which may
+    # be strict DER and may verify; a minimum the
+    # base decides; a size some base makes 2; a
+    # strict-DER second slot under the consumer; a
+    # necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    d32 = doubled(5)
+    for script_sig in (
+            wrap(b"\x74\x52\x94\x69\x69"),
+            wrap(d32 + b"\x51\x94\x8c\x69"),
+            wrap(d32 + b"\x51\x94\x69"),
+            wrap(d32 + possible + key + b"\xac\x93\x69\x69"),
+            wrap(d32 + b"\xa8" + key + b"\xac\x69"),
+            wrap(d32 + b"\x01\x64\xa3\x69\x69"),
+            wrap(doubled(6) + b"\x82\x52\x88"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63" + d32
