@@ -2937,6 +2937,27 @@ _OP_DEPTH = 0x74
 # OP_CHECKSIGVERIFY, and a 1-of-1 multisig form with
 # that key under OP_VERIFY, each verified as included
 # with an honest branch.
+# Round 60: a hybrid key whose header parity disagrees
+# with its own y coordinate no longer leaves a
+# placeholder either. The 0x06 header promises an even
+# y and 0x07 an odd one, redundantly, since y is also
+# written out in full; point parsing refuses the
+# internally inconsistent encoding, so no signature
+# verifies against it in any era -- eras whose
+# strict-encoding flag refuses the hybrid shape
+# outright fail the script there instead, which only
+# strengthens the rejection. So the known-false
+# reading of rounds 58-59 extends to a parity-
+# mismatched hybrid key, in OP_CHECKSIG, its VERIFY
+# form and the possibly-matching count of a known-
+# count multisig form. A hybrid key whose parity
+# agrees stays a placeholder, exactly like the
+# uncompressed form. Reproduced before the fix:
+# scriptSigs carrying OP_1 against a 0x07 header over
+# the generator's even y under OP_CHECKSIGVERIFY, and
+# a 1-of-1 multisig form with that key under
+# OP_VERIFY, each verified as included with an honest
+# branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3131,6 +3152,9 @@ def _pubkey_form_possible(element) -> bool:
     uncompressed/hybrid pair with a coordinate at or
     past the prime or y^2 != x^3 + 7, name no point,
     and no signature verifies against one in any era.
+    Round 60: a hybrid header (0x06 even y, 0x07 odd
+    y) whose parity disagrees with the y written out
+    in full is refused by point parsing the same way.
     """
     if element is None:
         return True
@@ -3143,17 +3167,20 @@ def _pubkey_form_possible(element) -> bool:
     if len(element) == 65 and element[0] in (0x04, 0x06, 0x07):
         x = int.from_bytes(element[1:33], "big")
         y = int.from_bytes(element[33:], "big")
+        if element[0] in (0x06, 0x07) and (
+                (y & 1) != (element[0] & 1)):
+            return False
         return (x < prime and y < prime
                 and (y * y - pow(x, 3, prime) - 7) % prime == 0)
     return False
 
 
 def _checksig_known_false(signature, public_key) -> bool:
-    """Rounds 58-59: a check that cannot pass, from the bytes.
+    """Rounds 58-60: a check that cannot pass, from the bytes.
 
     An empty signature never verifies, and neither does
-    any signature against a malformed or off-curve
-    public key.
+    any signature against a malformed, off-curve or
+    parity-mismatched hybrid public key.
     """
     return (signature == b""
             or not _pubkey_form_possible(public_key))
@@ -3187,7 +3214,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
     form with a known empty required signature or too
     few possibly-matching keys. Round 59: a known
     off-curve public key (no such point) reads the
-    same way.
+    same way. Round 60: so does a hybrid key whose
+    header parity disagrees with its y coordinate.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3357,8 +3385,9 @@ def _known_stack_step(opcode: int, pushed, main: list,
         if main[-1] is not None:
             main[-1] = _hash_opcode_digest(opcode, main[-1])
     elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
-        # Rounds 58-59: an empty signature or a
-        # malformed or off-curve public key cannot
+        # Rounds 58-60: an empty signature or a
+        # malformed, off-curve or parity-mismatched
+        # hybrid public key cannot
         # verify, so the result is a known false and
         # the VERIFY form fails here.
         signature, public_key = main[-2], main[-1]
@@ -3366,7 +3395,8 @@ def _known_stack_step(opcode: int, pushed, main: list,
         if _checksig_known_false(signature, public_key):
             reason = ("an empty signature"
                       if signature == b""
-                      else "a malformed or off-curve "
+                      else "a malformed, off-curve or "
+                           "parity-mismatched hybrid "
                            "public key")
             if opcode == _OP_CHECKSIGVERIFY:
                 return ("carries OP_CHECKSIGVERIFY "
@@ -3438,10 +3468,11 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # an unknown placeholder. The VERIFY form
                 # pushes nothing -- if its check fails the
                 # script fails there either way.
-                # Rounds 58-59: a required signature
+                # Rounds 58-60: a required signature
                 # known empty can never match, and
-                # neither can a malformed or off-curve
-                # key, so with an empty
+                # neither can a malformed, off-curve or
+                # parity-mismatched hybrid key, so with
+                # an empty
                 # required signature or fewer possibly-
                 # matching keys than signatures required
                 # the form's result is a known false and
@@ -4583,7 +4614,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-59: nor a block containing an
+        # Rounds 39-60: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4740,7 +4771,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-59: inclusion is not intrinsic
+        # Rounds 39-60: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the

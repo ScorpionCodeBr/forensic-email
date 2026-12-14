@@ -6034,3 +6034,132 @@ def test_anchor_scriptsig_off_curve_key_check_rejects():
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
         assert ok, why
+
+
+def test_anchor_scriptsig_parity_mismatched_hybrid_key_rejects():
+    # Round 60: a hybrid key whose header parity
+    # disagrees with its own y coordinate leaves a
+    # known false, not an unknown placeholder. The
+    # 0x06 header promises an even y and 0x07 an odd
+    # one, redundantly, since y is written out in
+    # full; point parsing refuses the inconsistent
+    # encoding, so no signature verifies against it
+    # in any era (strict-encoding eras refuse the
+    # hybrid shape outright instead). Reproduced
+    # before the fix: OP_1 against a 0x07 header over
+    # the generator's even y under OP_CHECKSIGVERIFY,
+    # and a 1-of-1 multisig form with that key under
+    # OP_VERIFY, each verified as included with an
+    # honest branch. A hybrid key whose parity agrees
+    # stays undecidable here, and an output script is
+    # not executed at creation, so those shapes still
+    # verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_028
+    prime = 2 ** 256 - 2 ** 32 - 977
+    negated_y = (prime - int.from_bytes(
+        _GENERATOR_Y, "big")).to_bytes(32, "big")
+    assert _GENERATOR_Y[-1] % 2 == 0
+    assert negated_y[-1] % 2 == 1
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    hybrid_even = (b"\x41\x06" + _GENERATOR_X
+                   + _GENERATOR_Y)
+    hybrid_odd = b"\x41\x07" + _GENERATOR_X + negated_y
+    # Headers promising the opposite parity of the y
+    # written out in full: no such key parses.
+    mismatch_even = (b"\x41\x07" + _GENERATOR_X
+                     + _GENERATOR_Y)
+    mismatch_odd = b"\x41\x06" + _GENERATOR_X + negated_y
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a check against a parity-mismatched "
+            "hybrid key")
+
+    named = {
+        # Both mismatch directions.
+        b"\x51" + mismatch_even + b"\xad":
+            "OP_CHECKSIGVERIFY",
+        b"\x51" + mismatch_odd + b"\xac\x69": "OP_VERIFY",
+        # The known false makes the ELSE branch decidable.
+        b"\x51" + mismatch_even + b"\xac\x63\x51\x67\x6a\x68":
+            "OP_RETURN",
+        # 1-of-1 multisig, parity-mismatched key.
+        b"\x00\x51\x51" + mismatch_even + b"\x51\xae\x69":
+            "OP_VERIFY",
+        b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+        # 2 required, only one key could match.
+        b"\x00\x51\x51\x52" + key + mismatch_even + b"\x52\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(
+        with_scriptsig(b"\x51" + mismatch_even + b"\xad"))
+    embed_refuses(with_scriptsig(
+        b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"))
+    # Shapes that still verify: a non-empty signature
+    # against a hybrid key whose parity agrees, even
+    # or odd (undecidable without the spent output),
+    # the known false negated, and a 1-of-2 form where
+    # one key could still match.
+    for script_sig in (
+            b"\x51" + hybrid_even + b"\xad",
+            b"\x51" + hybrid_odd + b"\xac\x69",
+            b"\x51" + mismatch_even + b"\xac\x91\x69",
+            b"\x00\x51\x51" + mismatch_even + key + b"\x52\xaf"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x03\x51\x51\xad"))
+    assert ok, why
+    for change in (b"\x51" + mismatch_even + b"\xad",
+                   b"\x00\x51\x51" + mismatch_odd + b"\x51\xaf"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
