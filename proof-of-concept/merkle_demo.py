@@ -5027,7 +5027,8 @@ def _single_push_payload(script: bytes):
     return None
 
 
-def _witness_form_violation(txin: dict):
+def _witness_form_violation(txin: dict,
+                            dersig_enforced: bool = False):
     """Round 67: non-empty witness, impossible scriptSig."""
     if not txin["witness"]:
         return None
@@ -5110,10 +5111,7 @@ def _witness_form_violation(txin: dict):
                 # or hybrid key naming a real point
                 # still verifies: compressed-only in
                 # version-0 programs is relay policy
-                # (BIP 143), not consensus, and a
-                # non-strict-DER signature of plausible
-                # length stays unread here (its BIP 66
-                # reading needs the pinned era).
+                # (BIP 143), not consensus.
                 if not _signature_form_possible(witness[0]):
                     return ("carries a witness whose "
                             "first item is a signature that "
@@ -5136,6 +5134,37 @@ def _witness_form_violation(txin: dict):
                             "parity-mismatched hybrid), so "
                             "its CHECKSIG cannot result in "
                             "a single TRUE (BIP 141)")
+                # Round 71: the pinned era is plumbed
+                # in, so the BIP 66 reading round 70
+                # left open is decidable too. BIP 66
+                # covers every signature ECDSA
+                # verification is applied to, and the
+                # P2WPKH CHECKSIG is one: where the
+                # strict-DER rule is enforced (round
+                # 65's gate: mainnet from 363,725 --
+                # every height a witness program can
+                # validly appear at is past SegWit's
+                # 481,824 anyway -- Signet at every
+                # height), a non-empty signature that
+                # is not strict DER fails the script
+                # immediately, before any sighash is
+                # read. Unpinned, the era is unknown
+                # and the encoding stays unread, as
+                # in round 65. The sighash flag byte
+                # is outside BIP 66's check, and
+                # low-s is relay policy, so neither
+                # is read here.
+                if (dersig_enforced and witness[0]
+                        and not _strict_der_signature(
+                            witness[0])):
+                    return ("carries a witness whose "
+                            "first item is not a strict-DER "
+                            "signature, beside a push of a "
+                            "20-byte version-0 witness "
+                            "program (P2WPKH) whose "
+                            "CHECKSIG is subject to the "
+                            "strict-DER rule at the pinned "
+                            "chain and height (BIP 66)")
             else:  # 32-byte program (P2WSH)
                 if len(witness[-1]) > 10_000:
                     return ("carries a witnessScript over "
@@ -5491,6 +5520,11 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # HASH160-matching public key (P2WPKH), or a
     # SHA256-matching witnessScript (P2WSH), with
     # BIP 141's item size caps -- are read too.
+    # Round 70 joins them: the CHECKSIG inside a
+    # nested P2WPKH witness, whose era-free
+    # impossible signature/key forms reject. Round
+    # 71 joins them: BIP 66 strict DER inside that
+    # same witness, era read as in round 65.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -5512,7 +5546,8 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
         # scriptSig that is neither empty nor exactly
         # a push of a witness program is no spend type
         # at all (BIP 141).
-        witness_violation = _witness_form_violation(txin)
+        witness_violation = _witness_form_violation(
+            txin, dersig_enforced=dersig_enforced)
         if witness_violation is not None:
             return False, (f"anchor transaction input "
                            f"{witness_violation}, so no "

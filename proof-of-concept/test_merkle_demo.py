@@ -7432,7 +7432,13 @@ def test_anchor_nested_v0_witness_contents_rejects():
     witness_script = b"\x51"  # OP_1
     p2wsh = nested(b"\x00\x20"
                    + hashlib.sha256(witness_script).digest())
-    sig = b"\x30" * 71
+    # Strict-DER plausible signature (round 71:
+    # a non-DER one beside nested P2WPKH rejects
+    # at this pinned height).
+    sig = (bytes([0x30, 0x44, 0x02, 0x20])
+           + b"\x11" * 32
+           + bytes([0x02, 0x20]) + b"\x22" * 32
+           + b"\x01")
     rejecting = [
         (p2wpkh, [sig]),                # 1 item, not 2
         (p2wpkh, [sig, pubkey, sig]),   # 3 items, not 2
@@ -7581,7 +7587,13 @@ def test_anchor_nested_p2wpkh_impossible_checksig_rejects():
     # Strict DER with r = 0: encoding passes, the
     # scalar range does not (round 61).
     zero_r_sig = bytes.fromhex("300602010002010101")
-    sig = b"\x30" * 71
+    # Strict-DER plausible signature (round 71:
+    # a non-DER one beside nested P2WPKH rejects
+    # at this pinned height).
+    sig = (bytes([0x30, 0x44, 0x02, 0x20])
+           + b"\x11" * 32
+           + bytes([0x02, 0x20]) + b"\x22" * 32
+           + b"\x01")
     rejecting = [
         (nested_p2wpkh(pubkey), [b"", pubkey]),
         (nested_p2wpkh(pubkey), [b"\x01", pubkey]),
@@ -7639,4 +7651,140 @@ def test_anchor_nested_p2wpkh_impossible_checksig_rejects():
         assert ok, why
     ok, why = verdict(tx_with(nested_p2wpkh(pubkey), [],
                               second=(b"", [sig])))
+    assert ok, why
+
+
+def test_anchor_nested_p2wpkh_strict_der_rejects():
+    # Round 71: round 70 read the era-free impossible
+    # forms inside a nested P2WPKH witness but left a
+    # non-strict-DER signature of plausible length
+    # unread, its BIP 66 reading needing the pinned
+    # era. That era is already computed for round
+    # 65's scriptSig reading. BIP 66 covers every
+    # signature ECDSA verification is applied to, and
+    # BIP 141's P2WPKH CHECKSIG is one, so where
+    # strict DER is enforced (mainnet from 363,725,
+    # Signet at every height) a non-DER first witness
+    # item fails the script immediately. Reproduced
+    # before the fix: a 71-byte non-DER signature, a
+    # non-minimal encoding and a negative-integer
+    # encoding beside a nested P2WPKH program
+    # verified as included at pinned mainnet height
+    # 900,030 (rounds 69-70 fixtures even used the
+    # 71-byte form as their still-verify signature).
+    from merkle_demo import (_ripemd160, anchor_root,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def varint(n):
+        if n < 0xFD:
+            return bytes([n])
+        if n <= 0xFFFF:
+            return b"\xfd" + n.to_bytes(2, "little")
+        return b"\xfe" + n.to_bytes(4, "little")
+
+    def tx_with(script_sig, witness_items, second=None):
+        inputs = [(script_sig, witness_items)]
+        if second is not None:
+            inputs.append(second)
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + varint(len(inputs))
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + varint(len(sig)) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += varint(len(wit))
+            for item in wit:
+                raw += varint(len(item)) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def hash160(data):
+        return _ripemd160(hashlib.sha256(data).digest())
+
+    pubkey = b"\x02" + _GENERATOR_X
+    program = b"\x00\x14" + hash160(pubkey)
+    p2wpkh = bytes([len(program)]) + program
+    strict = (bytes([0x30, 0x44, 0x02, 0x20]) + b"\x11" * 32
+              + bytes([0x02, 0x20]) + b"\x22" * 32 + b"\x01")
+    rejecting = [
+        b"\x30" * 71,                      # not DER at all
+        bytes.fromhex("30070202001102010101"),  # non-minimal r
+        bytes.fromhex("300602018002010101"),    # negative r
+        strict[:-1] + b"\x00\x01",         # length fields lie
+    ]
+    for bad_sig in rejecting:
+        ok, why = verdict(tx_with(p2wpkh, [bad_sig, pubkey]))
+        assert not ok and "strict-DER" in why, why
+    # Second input rejects too.
+    ok, why = verdict(tx_with(
+        b"", [strict],
+        second=(p2wpkh, [b"\x30" * 71, pubkey])))
+    assert not ok and "strict-DER" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root,
+            tx_bytes=tx_with(p2wpkh, [b"\x30" * 71, pubkey]))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose nested "
+            "P2WPKH witness carries a non-DER signature")
+    # Still verify: a strict-DER signature (its
+    # sighash needs the spent output), the same with
+    # a SIGHASH_SINGLE|ANYONECANPAY flag and with a
+    # high s (the flag byte is outside BIP 66 and
+    # low-s is relay policy, not consensus), the
+    # non-DER form unpinned (era unknown, as in
+    # round 65), the native form and a nested future
+    # version (no program/contents rule to tie the
+    # signature to), and an empty witness.
+    high_s = (bytes([0x30, 0x44, 0x02, 0x20]) + b"\x11" * 32
+              + bytes([0x02, 0x20]) + b"\x7f" * 32 + b"\x01")
+    for script_sig, wit in (
+            (p2wpkh, [strict, pubkey]),
+            (p2wpkh, [strict[:-1] + b"\x83", pubkey]),
+            (p2wpkh, [high_s, pubkey]),
+            (b"", [b"\x30" * 71, pubkey]),
+            (bytes([22]) + b"\x51\x14" + b"\x11" * 20,
+             [b"\x30" * 71, pubkey])):
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert ok, why
+    ok, why = verdict(tx_with(p2wpkh, [b"\x30" * 71, pubkey]),
+                      expected=None)
+    assert ok, why
+    ok, why = verdict(tx_with(p2wpkh, [],
+                              second=(b"", [strict])))
     assert ok, why
