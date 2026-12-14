@@ -3781,7 +3781,23 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
     <sig> OP_SWAP OP_CHECKSIG OP_VERIFY fail in the
     false case either way. A digest of that result is
     unknown bytes again, and a conditional or unary
-    opcode on it still claims nothing. Anything the
+    opcode on it still claims nothing. Round 86 follows a
+    multisig consumer the same way: a second
+    OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY whose counts
+    are simulated constants pops exactly its dummy,
+    signatures, counts and keys, so the result itself as a
+    required signature (b"\x01" refused by the encoding
+    check, b"" unable to match), as a key (neither canonical
+    form can verify), or as the key count (the false result
+    is a count of 0 under a signature count of 1, which
+    fails execution), a canonical unknown result in a
+    signature slot, a 0-of-0 consumer verified before the
+    result, and an undecidable consumer above the result
+    verified or dropped before it all fail in the false
+    case either way; a consumer whose counts are unknown
+    or canonical-unknown, a depth element in a signature
+    or key slot, and a digest of the result in a slot
+    claim nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4307,6 +4323,129 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 elif opcode == _OP_CHECKSIG:
                     stacks[i].append(_CANONICAL_UNKNOWN)
             continue
+        if opcode in (_OP_CHECKMULTISIG,
+                      _OP_CHECKMULTISIGVERIFY):
+            # Round 86: a multisig consumer on simulated
+            # operands, read per case like round 84's
+            # check. Both counts simulated constants pop
+            # exactly dummy + signatures + counts + keys;
+            # a count that is unknown, canonical-unknown
+            # or a depth element, operands reaching
+            # below the simulated stack, or a depth
+            # element in a signature or key slot claims
+            # nothing. A count past the 4-byte
+            # script-number limit, a key count outside
+            # 0..20, or a signature count outside
+            # 0..keys fails the executing case. A
+            # required signature that cannot match --
+            # known impossible bytes, or a canonical
+            # unknown result (b"\x01" refused by the
+            # encoding check where reached, b"" unable
+            # to match) -- or fewer possibly-matching
+            # keys than signatures required (a canonical
+            # result as a key can never verify) makes
+            # the consumer's result a known false; a
+            # known non-empty non-DER slot does the
+            # same, and in the VERIFY form, or as the
+            # plain form's first slot, it fails the
+            # case outright: reached, the encoding
+            # check refuses it; unreached, an earlier
+            # signature failed to match, leaving the
+            # false result the VERIFY form refuses.
+            # Any other consumer leaves an unknown
+            # canonical result (a known true when no
+            # signatures are required), and its VERIFY
+            # form may fail or pass, followed on
+            # assumed passing like the other placeholder
+            # verifiers.
+            outcomes = []
+            for i in range(2):
+                if not executing[i]:
+                    outcomes.append(None)
+                    continue
+                stack = stacks[i]
+                if not stack:
+                    outcomes.append("unread")
+                    continue
+                keys_element = stack[-1]
+                if _unknown_element(keys_element) \
+                        or isinstance(keys_element, tuple):
+                    outcomes.append("unread")
+                    continue
+                if len(keys_element) > 4:
+                    outcomes.append("fail")
+                    continue
+                keys = _script_num_decode(keys_element)
+                if keys < 0 or keys > _MAX_MULTISIG_KEYS:
+                    outcomes.append("fail")
+                    continue
+                if len(stack) < keys + 2:
+                    outcomes.append("unread")
+                    continue
+                sigs_element = stack[-2 - keys]
+                if _unknown_element(sigs_element) \
+                        or isinstance(sigs_element, tuple):
+                    outcomes.append("unread")
+                    continue
+                if len(sigs_element) > 4:
+                    outcomes.append("fail")
+                    continue
+                sigs = _script_num_decode(sigs_element)
+                if sigs < 0 or sigs > keys:
+                    outcomes.append("fail")
+                    continue
+                needed = keys + sigs + 3
+                if len(stack) < needed:
+                    outcomes.append("unread")
+                    continue
+                signatures = stack[-needed + 1:
+                                   -needed + 1 + sigs]
+                keys_elements = stack[-1 - keys:-1] \
+                    if keys else []
+                if any(isinstance(element, tuple)
+                       for element in signatures
+                       + keys_elements):
+                    outcomes.append("unread")
+                    continue
+                non_der = [isinstance(sig, bytes) and sig
+                           and not _strict_der_signature(sig)
+                           for sig in signatures]
+                known_false = sigs > 0 and (
+                    any(non_der)
+                    or any(sig is _CANONICAL_UNKNOWN
+                           or not _signature_form_possible(
+                               sig)
+                           for sig in signatures)
+                    or sum(element is None
+                           or (isinstance(element, bytes)
+                               and _pubkey_form_possible(
+                                   element))
+                           for element in keys_elements)
+                    < sigs)
+                if known_false and (
+                        opcode == _OP_CHECKMULTISIGVERIFY
+                        or non_der[:1] == [True]):
+                    outcomes.append("fail")
+                    continue
+                outcomes.append((needed, sigs, known_false))
+            if outcomes[1] == "fail":
+                return True
+            if "unread" in outcomes:
+                return False
+            for i in range(2):
+                if not executing[i]:
+                    continue
+                if outcomes[i] == "fail":
+                    alive[0] = False
+                    continue
+                needed, sigs, known_false = outcomes[i]
+                del stacks[i][-needed:]
+                if opcode == _OP_CHECKMULTISIG:
+                    stacks[i].append(
+                        b"\x01" if sigs == 0 else
+                        b"" if known_false else
+                        _CANONICAL_UNKNOWN)
+            continue
         return False
     return False
 
@@ -4733,7 +4872,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # matched, which is undecidable here.
                 # Round 74: in the VERIFY form every
                 # slot is decidable anyway. Rounds
-                # 75-85: so is the plain form whose
+                # 75-86: so is the plain form whose
                 # following opcodes necessarily fail
                 # on its false result -- they execute
                 # in the same branch, so an unreached
@@ -5498,7 +5637,7 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-85: the bytes after a
+                    # Rounds 75-86: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
