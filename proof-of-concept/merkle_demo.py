@@ -3821,7 +3821,19 @@ def _false_result_fails(script: bytes, pos: int,
     branch the false case may survive still claims
     nothing; the fork budget (six undecided cases) caps
     the exploration, and past it the reading claims
-    nothing. Anything the
+    nothing. Round 89 forks OP_IFDUP on an element of
+    undecided truthiness the same way: a canonical
+    unknown result duplicated is b"\x01" over b"\x01"
+    and unduplicated is b"", unknown bytes duplicated
+    stay unknown bytes (unduplicated, their falsy bytes
+    stay unread), and a depth element at offset 0 is
+    either an unknown positive value duplicated or the
+    zero b"" unduplicated -- so OP_IFDUP OP_VERIFY
+    OP_VERIFY OP_VERIFY on a canonical unknown result,
+    OP_IFDUP OP_VERIFY OP_0 OP_VERIFY on its digest,
+    and nested OP_IFDUP forms, fail the
+    false case either way, while a fork the false case
+    may survive still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4337,13 +4349,76 @@ def _false_result_fails(script: bytes, pos: int,
                 # b"" or b"\x01" -- canonical unknown
                 # again, handled in the move below.
                 return False
-            if opcode == _OP_IFDUP and any(
-                    executing[i]
-                    and (_unknown_element(stacks[i][-1])
-                         or (isinstance(stacks[i][-1], tuple)
-                             and stacks[i][-1][1] == 0))
-                    for i in range(2)):
-                return False
+            if opcode == _OP_IFDUP:
+                # Round 89: OP_IFDUP on an element of
+                # undecided truthiness (canonical
+                # unknown, unknown bytes, depth at
+                # offset 0) duplicates it or not, and
+                # that is the only unknown: fork over
+                # every assignment of the undecided
+                # cases, under the round-88 budget, and
+                # claim only when every fork necessarily
+                # fails the false case. A canonical
+                # unknown resolves exactly (b"\x01"
+                # duplicated, b"" not); unknown bytes
+                # duplicated stay unknown, and their
+                # falsy form stays unread; a depth at
+                # offset 0 is an unknown positive value
+                # duplicated or the zero b"" not.
+                undecided = [
+                    i for i in range(2)
+                    if executing[i] and (
+                        _unknown_element(stacks[i][-1])
+                        or (isinstance(stacks[i][-1], tuple)
+                            and stacks[i][-1][1] == 0))]
+                if undecided:
+                    if len(undecided) > _forks:
+                        return False
+                    for mask in range(1 << len(undecided)):
+                        fork_stacks = [list(s)
+                                       for s in stacks]
+                        fork_alts = [list(a) for a in alts]
+                        fork_conds = [list(c)
+                                      for c in conds]
+                        for i in range(2):
+                            if not executing[i]:
+                                continue
+                            element = fork_stacks[i][-1]
+                            if i not in undecided:
+                                if isinstance(element, tuple) \
+                                        or _cast_to_bool(
+                                            element):
+                                    fork_stacks[i].append(
+                                        element)
+                                continue
+                            truthy = bool(
+                                mask >> undecided.index(i)
+                                & 1)
+                            if element is _CANONICAL_UNKNOWN:
+                                fork_stacks[i][-1] = (
+                                    b"\x01" if truthy
+                                    else b"")
+                                if truthy:
+                                    fork_stacks[i].append(
+                                        b"\x01")
+                            elif isinstance(element, tuple):
+                                fork_stacks[i][-1] = (
+                                    None if truthy else b"")
+                                if truthy:
+                                    fork_stacks[i].append(
+                                        None)
+                            elif truthy:  # unknown bytes
+                                fork_stacks[i].append(None)
+                        if not _false_result_fails(
+                                script, pos,
+                                _state=(fork_stacks,
+                                        fork_alts,
+                                        fork_conds,
+                                        list(alive)),
+                                _forks=_forks
+                                - len(undecided)):
+                            return False
+                    return True
             if opcode in (_OP_PICK, _OP_ROLL):
                 # Round 83: a known index past the
                 # script-number limit, or a known
