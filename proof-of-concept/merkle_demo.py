@@ -3624,6 +3624,25 @@ def _checksig_known_false(signature, public_key) -> bool:
             or not _pubkey_form_possible(public_key))
 
 
+# Round 85: an unknown canonical boolean result --
+# b"\x01" or b"" , which one undecided -- as left by a
+# signature check or an OP_EQUAL whose outcome this
+# reading cannot evaluate. Distinct from the None
+# placeholder (a digest or other element of unknown
+# bytes): a canonical result read as a signature is
+# either the non-empty non-DER b"\x01" the BIP 66
+# encoding check refuses or the empty signature that
+# checks false, and read as a public key neither
+# canonical form can verify, so a chained check on
+# one is a known false either way.
+_CANONICAL_UNKNOWN = object()
+
+
+def _unknown_element(element) -> bool:
+    """A placeholder element: unknown bytes or canonical."""
+    return element is None or element is _CANONICAL_UNKNOWN
+
+
 def _false_result_fails(script: bytes, pos: int) -> bool:
     """Does the code at `pos` necessarily fail on a false top?
 
@@ -3749,7 +3768,20 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
     later opcode -- so <sig> <key> OP_CHECKSIGVERIFY
     OP_VERIFY and <sig> <key> OP_CHECKSIG OP_DROP
     OP_VERIFY read the result exactly as the bare
-    OP_VERIFY does. Anything the
+    OP_VERIFY does. Round 85 keeps the placeholder's
+    shape: a check's (or an OP_EQUAL's) unknown result
+    is canonical -- b"\x01" or b"" -- not unknown
+    bytes, so a chained check reading it is decidable
+    the same way the bare result is: as a signature it
+    is either the non-empty non-DER b"\x01" the
+    encoding check refuses or the empty signature that
+    checks false, and as a public key neither canonical
+    form can verify, so <sig> <key> OP_CHECKSIG <key>
+    OP_CHECKSIGVERIFY and <sig> <key> OP_CHECKSIG
+    <sig> OP_SWAP OP_CHECKSIG OP_VERIFY fail in the
+    false case either way. A digest of that result is
+    unknown bytes again, and a conditional or unary
+    opcode on it still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -3796,7 +3828,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 if not stacks[i]:
                     return False
                 element = stacks[i].pop()
-                if element is None:
+                if _unknown_element(element):
                     # Round 84: a conditional on an
                     # unknown signature result branches
                     # either way; not followed here.
@@ -3900,7 +3932,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             # assumed to pass, so a later necessary
             # failure still claims either way.
             passes = [not executing[i]
-                      or stacks[i][-1] is None
+                      or _unknown_element(stacks[i][-1])
                       or isinstance(stacks[i][-1], tuple)
                       or _cast_to_bool(stacks[i][-1])
                       for i in range(2)]
@@ -3916,7 +3948,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
-                                     or stacks[i][-1] is None
+                                     or _unknown_element(stacks[i][-1])
                                      or isinstance(
                                          stacks[i][-1], tuple))
                    for i in range(2)):
@@ -3944,8 +3976,8 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             if any(executing[i] and (
                     isinstance(stacks[i][-2], tuple)
                     != isinstance(stacks[i][-1], tuple))
-                   and stacks[i][-2] is not None
-                   and stacks[i][-1] is not None
+                   and not _unknown_element(stacks[i][-2])
+                   and not _unknown_element(stacks[i][-1])
                    for i in range(2)):
                 # A depth against a constant: some base
                 # makes them equal, another does not.
@@ -3955,8 +3987,8 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             # placeholder, OP_EQUALVERIFY may fail or
             # pass and is followed on assumed passing.
             unknown_equal = [executing[i] and (
-                stacks[i][-2] is None
-                or stacks[i][-1] is None)
+                _unknown_element(stacks[i][-2])
+                or _unknown_element(stacks[i][-1]))
                 for i in range(2)]
             equal = [not executing[i]
                      or unknown_equal[i]
@@ -3978,7 +4010,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                         continue
                     del stacks[i][-2:]
                     stacks[i].append(
-                        None if unknown_equal[i] else
+                        _CANONICAL_UNKNOWN if unknown_equal[i] else
                         b"\x01" if equal[i] else b"")
             continue
         if opcode in _BINARY_NUMERIC_OPCODES:
@@ -3990,9 +4022,9 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                    for i in range(2)):
                 return False
             oversized = [executing[i] and (
-                (stacks[i][-2] is not None
+                (not _unknown_element(stacks[i][-2])
                  and len(stacks[i][-2]) > 4)
-                or (stacks[i][-1] is not None
+                or (not _unknown_element(stacks[i][-1])
                     and len(stacks[i][-1]) > 4))
                 for i in range(2)]
             if oversized[1]:
@@ -4001,8 +4033,8 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and (
-                    stacks[i][-2] is None
-                    or stacks[i][-1] is None)
+                    _unknown_element(stacks[i][-2])
+                    or _unknown_element(stacks[i][-1]))
                    for i in range(2)):
                 # Round 84: only OP_NUMEQUALVERIFY on a
                 # placeholder is followed -- it may
@@ -4063,7 +4095,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                    for i in range(2)):
                 return False
             oversized = [executing[i] and any(
-                e is not None and len(e) > 4
+                not _unknown_element(e) and len(e) > 4
                 for e in stacks[i][-3:])
                 for i in range(2)]
             if oversized[1]:
@@ -4072,7 +4104,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and any(
-                    e is None for e in stacks[i][-3:])
+                    _unknown_element(e) for e in stacks[i][-3:])
                    for i in range(2)):
                 return False
             for i in range(2):
@@ -4093,8 +4125,8 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             if any(executing[i] and (not stacks[i]
                                      or isinstance(
                                          stacks[i][-1], tuple)
-                                     or (stacks[i][-1]
-                                         is not None
+                                     or (not _unknown_element(
+                                             stacks[i][-1])
                                          and len(stacks[i][-1])
                                          > 520))
                    for i in range(2)):
@@ -4105,7 +4137,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                     # Round 84: the digest of a
                     # placeholder is a placeholder.
                     stacks[i].append(
-                        None if element is None else
+                        None if _unknown_element(element) else
                         _hash_opcode_digest(opcode, element))
             continue
         # Round 79: stack moves, simulated exactly while
@@ -4134,12 +4166,12 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             if opcode == 0x82 and any(  # OP_SIZE of a depth
                     executing[i]
                     and (isinstance(stacks[i][-1], tuple)
-                         or stacks[i][-1] is None)
+                         or _unknown_element(stacks[i][-1]))
                     for i in range(2)):
                 return False
             if opcode == _OP_IFDUP and any(
                     executing[i]
-                    and (stacks[i][-1] is None
+                    and (_unknown_element(stacks[i][-1])
                          or (isinstance(stacks[i][-1], tuple)
                              and stacks[i][-1][1] == 0))
                     for i in range(2)):
@@ -4153,7 +4185,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 # claims nothing.
                 if any(executing[i] and (
                         isinstance(stacks[i][-1], tuple)
-                        or stacks[i][-1] is None)
+                        or _unknown_element(stacks[i][-1]))
                        for i in range(2)):
                     return False
                 bad_index = [executing[i] and (
@@ -4229,10 +4261,16 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             # impossible signature, malformed key,
             # rounds 58-61 -- leaves a known false;
             # any other check leaves an unknown
-            # placeholder, and its VERIFY form may
-            # fail or pass, followed on assumed
-            # passing like the other placeholder
-            # verifiers. A depth element as either
+            # canonical result (round 85), and its
+            # VERIFY form may fail or pass, followed
+            # on assumed passing like the other
+            # placeholder verifiers. A chained check
+            # reading such a result as its signature
+            # or its key is a known false either way:
+            # b"\x01" as a signature is refused by
+            # the encoding check, b"" checks false,
+            # and neither canonical form is a key
+            # that can verify. A depth element as either
             # operand is not read: its bytes depend on
             # the unknown base.
             if any(executing[i] and len(stacks[i]) < 2
@@ -4249,13 +4287,17 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 signature, public_key = (
                     stacks[i][-2], stacks[i][-1])
                 del stacks[i][-2:]
-                if signature and not _strict_der_signature(
-                        signature):
+                if isinstance(signature, bytes) \
+                        and signature \
+                        and not _strict_der_signature(
+                            signature):
                     if i == 1:
                         return True
                     alive[0] = False
-                elif _checksig_known_false(
-                        signature, public_key):
+                elif signature is _CANONICAL_UNKNOWN \
+                        or public_key is _CANONICAL_UNKNOWN \
+                        or _checksig_known_false(
+                            signature, public_key):
                     if opcode == _OP_CHECKSIGVERIFY:
                         if i == 1:
                             return True
@@ -4263,7 +4305,7 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                     else:
                         stacks[i].append(b"")
                 elif opcode == _OP_CHECKSIG:
-                    stacks[i].append(None)
+                    stacks[i].append(_CANONICAL_UNKNOWN)
             continue
         return False
     return False
@@ -4691,7 +4733,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # matched, which is undecidable here.
                 # Round 74: in the VERIFY form every
                 # slot is decidable anyway. Rounds
-                # 75-84: so is the plain form whose
+                # 75-85: so is the plain form whose
                 # following opcodes necessarily fail
                 # on its false result -- they execute
                 # in the same branch, so an unreached
@@ -5456,7 +5498,7 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-83: the bytes after a
+                    # Rounds 75-85: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
