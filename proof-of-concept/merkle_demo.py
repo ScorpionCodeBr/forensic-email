@@ -5036,6 +5036,21 @@ def _witness_form_violation(txin: dict):
         return None  # native witness program form
     payload = _single_push_payload(script_sig)
     if payload is not None and _is_witness_program(payload):
+        # Round 68: the nested program is in hand, so its
+        # version-0 length is decidable too. BIP 141: a
+        # version-0 witness program is 20 bytes (P2WPKH)
+        # or 32 bytes (P2WSH); any other length, the
+        # script must fail. Versions 1..16 carry no such
+        # length rule here (reserved / later rules need
+        # their own era reading), and the native form
+        # (empty scriptSig) exposes no program to judge.
+        if payload[0] == 0x00 and payload[1] not in (20, 32):
+            return ("carries a non-empty witness beside a "
+                    "push of a version-0 witness program "
+                    f"of {payload[1]} bytes, but a "
+                    "version-0 witness program is 20 bytes "
+                    "(P2WPKH) or 32 bytes (P2WSH) and any "
+                    "other length must fail (BIP 141)")
         return None  # P2SH witness program form
     return ("carries a non-empty witness beside a scriptSig "
             "that is neither empty (the native witness "
@@ -5360,6 +5375,9 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # (native witness program) nor exactly a push of
     # a witness program (P2SH witness program) it is
     # no spend type at all (BIP 141).
+    # Round 68 joins them: a nested version-0
+    # witness program of a length other than 20 or
+    # 32 bytes must fail (BIP 141).
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)

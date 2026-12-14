@@ -7208,8 +7208,8 @@ def test_anchor_witness_form_rejects():
             "carries a witness beside an OP_1 scriptSig")
     # Shapes that still verify: native (empty
     # scriptSig), nested v0 and v1 programs pushed,
-    # the shortest (2-byte) and longest (40-byte)
-    # programs, a PUSHDATA1 encoding of the push
+    # the shortest (2-byte, version 1) and longest
+    # (40-byte) programs, a PUSHDATA1 encoding of the push
     # (left unjudged), and an empty witness beside
     # any scriptSig in a SegWit serialization whose
     # other input carries the witness.
@@ -7218,12 +7218,123 @@ def test_anchor_witness_form_rejects():
             bytes([len(v0_program)]) + v0_program,
             bytes([len(b"\x51\x20" + b"\x22" * 32)])
             + b"\x51\x20" + b"\x22" * 32,
-            b"\x04\x00\x02\x11\x11",
+            b"\x04\x51\x02\x11\x11",
             bytes([len(b"\x60\x28" + b"\x33" * 40)])
             + b"\x60\x28" + b"\x33" * 40,
             b"\x4c" + bytes([len(v0_program)]) + v0_program):
         ok, why = verdict(tx_with(script_sig, wit))
         assert ok, why
     ok, why = verdict(tx_with(b"\x51", [],
+                              second=(b"", wit)))
+    assert ok, why
+
+
+def test_anchor_nested_v0_program_length_rejects():
+    # Round 68: round 67 read the witness form but
+    # accepted any nested program length 2..40. BIP 141
+    # narrows version 0: 20 bytes is P2WPKH, 32 bytes
+    # is P2WSH, and "if the version byte is 0, but the
+    # witness program is neither 20 nor 32 bytes, the
+    # script must fail". The nested (P2SH) form puts
+    # the program in the scriptSig, so the length is
+    # decidable from the anchor bytes alone.
+    # Reproduced before the fix: nested v0 programs of
+    # 2, 19, 21, 31, 33 and 40 bytes each verified as
+    # included with an honest branch.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def tx_with(script_sig, witness_items, second=None):
+        inputs = [(script_sig, witness_items)]
+        if second is not None:
+            inputs.append(second)
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + bytes([len(inputs)])
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + bytes([len(sig)]) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += bytes([len(wit)])
+            for item in wit:
+                raw += bytes([len(item)]) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def nested(version, n):
+        program = bytes([version, n]) + b"\x11" * n
+        return bytes([len(program)]) + program
+
+    wit = [b"\x51" * 32]
+    for n in (2, 19, 21, 31, 33, 40):
+        ok, why = verdict(tx_with(nested(0x00, n), wit))
+        assert not ok and "version-0" in why, (n, why)
+    # Unpinned and second input reject too; a
+    # PUSHDATA1 encoding of the same push is read the
+    # same way.
+    ok, why = verdict(tx_with(nested(0x00, 21), wit),
+                      expected=None)
+    assert not ok and "version-0" in why, why
+    ok, why = verdict(tx_with(b"", wit,
+                              second=(nested(0x00, 2), wit)))
+    assert not ok and "version-0" in why, why
+    program = b"\x00\x15" + b"\x11" * 21
+    ok, why = verdict(tx_with(
+        b"\x4c" + bytes([len(program)]) + program, wit))
+    assert not ok and "version-0" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root,
+            tx_bytes=tx_with(nested(0x00, 21), wit))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor with a nested "
+            "version-0 program of 21 bytes")
+    # Still verify: nested v0 at exactly 20 and 32,
+    # nested future versions at lengths v0 forbids
+    # (no v0 length rule applies to them here), the
+    # native form (no program exposed to judge), and
+    # an empty witness beside the same scriptSig --
+    # without a witness the push need not be a
+    # redeemScript at all.
+    for script_sig in (nested(0x00, 20), nested(0x00, 32),
+                       nested(0x51, 2), nested(0x51, 21),
+                       nested(0x60, 40), b""):
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert ok, why
+    ok, why = verdict(tx_with(nested(0x00, 21), [],
                               second=(b"", wit)))
     assert ok, why
