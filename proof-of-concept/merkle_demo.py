@@ -3926,7 +3926,25 @@ def _false_result_fails(script: bytes, pos: int,
     each -- correlated depth bounds decide -- while
     an operand of unknown bytes still claims
     nothing and an oversized known operand fails
-    its case whatever the others are. Anything the
+    its case whatever the others are. Round 97
+    reads the hash and OP_SIZE consumers of a
+    depth element: its encoding is at most two
+    bytes (round 92), so a hash opcode on it
+    always runs and leaves unknown bytes, a
+    placeholder exactly as a canonical unknown
+    result's digest is (round 85) -- dropped, or
+    verified on assumed passing, before a later
+    opcode that necessarily fails the false case
+    -- and OP_SIZE of it is forked over the sizes
+    its minimal encoding can have (0, 1 or 2 at
+    offset 0 as the base decides, 1 or 2 at offset
+    1..127, known 2 at offset >= 128, the value
+    bounded by the 1,000-element stack limit),
+    under the round-88 budget, claiming only when
+    every fork necessarily fails the false case;
+    OP_SIZE of unknown bytes pushes unknown
+    bytes the same way, while OP_NEGATE of a
+    depth element still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4697,12 +4715,21 @@ def _false_result_fails(script: bytes, pos: int,
             # Round 80: the digest of a known element is
             # known; an element past the 520-byte stack
             # element limit could not have been pushed,
-            # so it claims nothing here.
+            # so it claims nothing here. Round 97: the
+            # digest of a depth element is unknown
+            # bytes -- its encoding is at most two
+            # bytes (round 92), so the hash always
+            # runs, and the digest is a placeholder
+            # exactly as a canonical unknown result's
+            # digest is (round 85): dropped, or
+            # verified on assumed passing, before a
+            # later opcode that necessarily fails the
+            # false case, it claims either way.
             if any(executing[i] and (not stacks[i]
-                                     or isinstance(
-                                         stacks[i][-1], tuple)
                                      or (not _unknown_element(
                                              stacks[i][-1])
+                                         and not isinstance(
+                                             stacks[i][-1], tuple)
                                          and len(stacks[i][-1])
                                          > 520))
                    for i in range(2)):
@@ -4713,7 +4740,8 @@ def _false_result_fails(script: bytes, pos: int,
                     # Round 84: the digest of a
                     # placeholder is a placeholder.
                     stacks[i].append(
-                        None if _unknown_element(element) else
+                        None if _unknown_element(element)
+                        or isinstance(element, tuple) else
                         _hash_opcode_digest(opcode, element))
             continue
         # Round 79: stack moves, simulated exactly while
@@ -4739,16 +4767,91 @@ def _false_result_fails(script: bytes, pos: int,
                     executing[i] and not alts[i]
                     for i in range(2)):
                 return False
-            if opcode == 0x82 and any(  # OP_SIZE of a depth
-                    executing[i]
-                    and (isinstance(stacks[i][-1], tuple)
-                         or stacks[i][-1] is None)
-                    for i in range(2)):
+            if opcode == 0x82:
                 # Round 87: OP_SIZE of a canonical
                 # unknown result is 0 or 1, pushed as
                 # b"" or b"\x01" -- canonical unknown
                 # again, handled in the move below.
-                return False
+                # Round 97: OP_SIZE of a depth element
+                # is read exactly by forking over the
+                # sizes its encoding can have. The
+                # value is the unknown base (never
+                # negative) plus the offset, bounded
+                # by the 1,000-element combined stack
+                # limit (round 92), so the minimal
+                # script-number encoding is 0 bytes
+                # only at value 0, 1 byte at 1..127
+                # and 2 bytes at 128..1000: at offset
+                # 0 the size is 0, 1 or 2 as the base
+                # decides, at offset 1..127 it is 1
+                # or 2, and at offset >= 128 it is
+                # known to be 2. The fork ranges over
+                # every assignment of the undecided
+                # cases under the round-88 budget and
+                # claims only when every fork
+                # necessarily fails the false case;
+                # forking the two cases independently
+                # only widens the assignments read,
+                # since the shared base can only
+                # narrow them. OP_SIZE of unknown
+                # bytes pushes unknown bytes, handled
+                # in the move below.
+                undecided = [
+                    i for i in range(2)
+                    if executing[i]
+                    and isinstance(stacks[i][-1], tuple)]
+                if undecided:
+                    if len(undecided) > _forks:
+                        return False
+
+                    def _sizes(offset):
+                        if offset == 0:
+                            return (0, 1, 2)
+                        if offset < 128:
+                            return (1, 2)
+                        return (2,)
+
+                    assignments = [[]]
+                    for i in undecided:
+                        assignments = [
+                            assignment + [(i, size)]
+                            for assignment in assignments
+                            for size in _sizes(
+                                stacks[i][-1][1])]
+                    for assignment in assignments:
+                        fork_stacks = [list(s)
+                                       for s in stacks]
+                        fork_alts = [list(a) for a in alts]
+                        fork_conds = [list(c)
+                                      for c in conds]
+                        for i in range(2):
+                            if not executing[i]:
+                                continue
+                            if i in undecided:
+                                size = dict(assignment)[i]
+                                fork_stacks[i].append(
+                                    _script_num_encode(size))
+                            elif fork_stacks[i][-1] is \
+                                    _CANONICAL_UNKNOWN:
+                                fork_stacks[i].append(
+                                    _CANONICAL_UNKNOWN)
+                            elif fork_stacks[i][-1] is None:
+                                fork_stacks[i].append(None)
+                            else:
+                                fork_stacks[i].append(
+                                    _script_num_encode(
+                                        len(fork_stacks[i]
+                                            [-1])))
+                        if not _false_result_fails(
+                                script, pos,
+                                _state=(fork_stacks,
+                                        fork_alts,
+                                        fork_conds,
+                                        list(alive)),
+                                _forks=_forks
+                                - len(undecided)):
+                            return False
+                    return True
             if opcode == _OP_IFDUP:
                 # Round 89: OP_IFDUP on an element of
                 # undecided truthiness (canonical
@@ -4887,9 +4990,14 @@ def _false_result_fails(script: bytes, pos: int,
                 elif opcode == 0x7D:  # OP_TUCK
                     stack.insert(-2, stack[-1])
                 elif opcode == 0x82:  # OP_SIZE
+                    # Round 97: the size of unknown
+                    # bytes is unknown bytes; a depth
+                    # element's size forked above and
+                    # never reaches here executing.
                     stack.append(
                         _CANONICAL_UNKNOWN
                         if stack[-1] is _CANONICAL_UNKNOWN
+                        else None if stack[-1] is None
                         else _script_num_encode(
                             len(stack[-1])))
                 elif opcode == _OP_TOALTSTACK:
