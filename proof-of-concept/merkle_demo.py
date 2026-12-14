@@ -3797,7 +3797,18 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
     case either way; a consumer whose counts are unknown
     or canonical-unknown, a depth element in a signature
     or key slot, and a digest of the result in a slot
-    claim nothing. Anything the
+    claim nothing. Round 87 reads a canonical unknown
+    result numerically: its value is 0 or 1, so a numeric
+    consumer is decidable over that pair -- OP_2
+    OP_NUMEQUALVERIFY and OP_2 OP_EQUALVERIFY on one fail
+    either way, OP_0 OP_BOOLAND OP_VERIFY leaves a known
+    false, OP_1 OP_BOOLOR leaves a known true, OP_WITHIN
+    over [2, 3) leaves a known false, and OP_NOT,
+    OP_0NOTEQUAL, OP_ABS and OP_SIZE of one are canonical
+    unknown again (the size is 0 or 1, pushed as b"" or
+    b"\\x01"), while a result set leaving {0, 1} (OP_1ADD,
+    OP_NEGATE, OP_ADD of two), a digest of one, and a
+    conditional testing one still claim nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -3964,19 +3975,34 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
-                                     or _unknown_element(stacks[i][-1])
+                                     or stacks[i][-1] is None
                                      or isinstance(
-                                         stacks[i][-1], tuple))
+                                         stacks[i][-1], tuple)
+                                     or (stacks[i][-1]
+                                         is _CANONICAL_UNKNOWN
+                                         and opcode not in (
+                                             0x90, 0x91, 0x92)))
                    for i in range(2)):
+                # Round 87: OP_ABS, OP_NOT and
+                # OP_0NOTEQUAL of a canonical unknown
+                # result (0 or 1) are canonical unknown
+                # again; OP_1ADD, OP_1SUB and OP_NEGATE
+                # leave {0, 1} and stay unread.
                 return False
-            if executing[1] and len(stacks[1][-1]) > 4:
+            if executing[1] \
+                    and isinstance(stacks[1][-1], bytes) \
+                    and len(stacks[1][-1]) > 4:
                 return True
-            if executing[0] and len(stacks[0][-1]) > 4:
+            if executing[0] \
+                    and isinstance(stacks[0][-1], bytes) \
+                    and len(stacks[0][-1]) > 4:
                 alive[0] = False
                 executing[0] = False
             for i in range(2):
                 if not executing[i]:
                     continue
+                if stacks[i][-1] is _CANONICAL_UNKNOWN:
+                    continue  # stays canonical unknown
                 value = _script_num_decode(stacks[i].pop())
                 stacks[i].append(_script_num_encode({
                     0x8B: value + 1, 0x8C: value - 1,
@@ -4002,10 +4028,28 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             # is unknown -- OP_EQUAL leaves a
             # placeholder, OP_EQUALVERIFY may fail or
             # pass and is followed on assumed passing.
-            unknown_equal = [executing[i] and (
-                _unknown_element(stacks[i][-2])
-                or _unknown_element(stacks[i][-1]))
-                for i in range(2)]
+            # Round 87: a canonical unknown result is
+            # b"\x01" or b"", so against any other known
+            # bytes equality is a known false, not
+            # unknown.
+            def _equal_unknown(i):
+                first, second = stacks[i][-2], stacks[i][-1]
+                if first is None or second is None:
+                    return True
+                if first is _CANONICAL_UNKNOWN \
+                        and second is _CANONICAL_UNKNOWN:
+                    return True
+                if first is _CANONICAL_UNKNOWN:
+                    return isinstance(second, tuple) \
+                        or second in (b"", b"\x01")
+                if second is _CANONICAL_UNKNOWN:
+                    return isinstance(first, tuple) \
+                        or first in (b"", b"\x01")
+                return False
+
+            unknown_equal = [executing[i]
+                             and _equal_unknown(i)
+                             for i in range(2)]
             equal = [not executing[i]
                      or unknown_equal[i]
                      or stacks[i][-2] == stacks[i][-1]
@@ -4049,26 +4093,56 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and (
-                    _unknown_element(stacks[i][-2])
-                    or _unknown_element(stacks[i][-1]))
+                    stacks[i][-2] is None
+                    or stacks[i][-1] is None)
                    for i in range(2)):
                 # Round 84: only OP_NUMEQUALVERIFY on a
-                # placeholder is followed -- it may
-                # fail or pass, assumed passing; a
-                # numeric result on one is not read.
+                # placeholder of unknown bytes is
+                # followed -- it may fail or pass,
+                # assumed passing; a numeric result on
+                # one is not read.
                 if opcode != 0x9D:
                     return False
                 for i in range(2):
                     if executing[i]:
                         del stacks[i][-2:]
                 continue
-            pairs = [(_script_num_decode(stacks[i][-2]),
-                      _script_num_decode(stacks[i][-1]))
-                     if executing[i] else (0, 0)
-                     for i in range(2)]
+            # Round 87: a canonical unknown operand is
+            # 0 or 1, so the result is read over that
+            # pair (a known operand is a singleton): a
+            # singleton result is known, {0, 1} is
+            # canonical unknown again, and a set leaving
+            # {0, 1} stays unread. OP_NUMEQUALVERIFY
+            # fails the case when no pair is equal and
+            # is followed on assumed passing otherwise.
+            def _values(element):
+                if element is _CANONICAL_UNKNOWN:
+                    return (0, 1)
+                return (_script_num_decode(element),)
+
+            result_sets = []
+            for i in range(2):
+                if not executing[i]:
+                    result_sets.append(None)
+                    continue
+                result_sets.append({
+                    {
+                        0x93: a + b, 0x94: a - b,
+                        0x9A: int(a != 0 and b != 0),
+                        0x9B: int(a != 0 or b != 0),
+                        0x9C: int(a == b),
+                        0x9D: int(a == b),
+                        0x9E: int(a != b),
+                        0x9F: int(a < b), 0xA0: int(a > b),
+                        0xA1: int(a <= b),
+                        0xA2: int(a >= b),
+                        0xA3: min(a, b), 0xA4: max(a, b),
+                    }[opcode]
+                    for a in _values(stacks[i][-2])
+                    for b in _values(stacks[i][-1])})
             if opcode == 0x9D:  # OP_NUMEQUALVERIFY
                 equal = [not executing[i]
-                         or pairs[i][0] == pairs[i][1]
+                         or 1 in result_sets[i]
                          for i in range(2)]
                 if executing[1] and not equal[1]:
                     return True
@@ -4080,15 +4154,14 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                     else:
                         alive[i] = False
                 continue
-            results = [{
-                0x93: a + b, 0x94: a - b,
-                0x9A: int(a != 0 and b != 0),
-                0x9B: int(a != 0 or b != 0),
-                0x9C: int(a == b), 0x9E: int(a != b),
-                0x9F: int(a < b), 0xA0: int(a > b),
-                0xA1: int(a <= b), 0xA2: int(a >= b),
-                0xA3: min(a, b), 0xA4: max(a, b),
-            }[opcode] for a, b in pairs]
+            if any(executing[i]
+                   and not result_sets[i] <= {0, 1}
+                   and len(result_sets[i]) > 1
+                   for i in range(2)):
+                return False
+            results = [next(iter(result_sets[i]))
+                       if executing[i] else 0
+                       for i in range(2)]
             # Round 83: a result past the 4-byte
             # script-number limit stays on the simulated
             # stack; a later numeric opcode reading it
@@ -4098,6 +4171,8 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                     continue
                 del stacks[i][-2:]
                 stacks[i].append(
+                    _CANONICAL_UNKNOWN
+                    if result_sets[i] == {0, 1} else
                     _script_num_encode(results[i]))
             continue
         if opcode == _OP_WITHIN:
@@ -4120,18 +4195,29 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and any(
-                    _unknown_element(e) for e in stacks[i][-3:])
+                    e is None for e in stacks[i][-3:])
                    for i in range(2)):
                 return False
             for i in range(2):
                 if not executing[i]:
                     continue
-                x, low, high = (
-                    _script_num_decode(e)
-                    for e in stacks[i][-3:])
+                # Round 87: a canonical unknown operand
+                # is 0 or 1; read over that pair.
+                def _within_values(element):
+                    if element is _CANONICAL_UNKNOWN:
+                        return (0, 1)
+                    return (_script_num_decode(element),)
+
+                outcomes = {
+                    int(low <= x < high)
+                    for x in _within_values(stacks[i][-3])
+                    for low in _within_values(stacks[i][-2])
+                    for high in _within_values(stacks[i][-1])}
                 del stacks[i][-3:]
                 stacks[i].append(
-                    b"\x01" if low <= x < high else b"")
+                    _CANONICAL_UNKNOWN
+                    if outcomes == {0, 1} else
+                    b"\x01" if outcomes == {1} else b"")
             continue
         if opcode in _HASH_OPCODES:
             # Round 80: the digest of a known element is
@@ -4182,8 +4268,12 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
             if opcode == 0x82 and any(  # OP_SIZE of a depth
                     executing[i]
                     and (isinstance(stacks[i][-1], tuple)
-                         or _unknown_element(stacks[i][-1]))
+                         or stacks[i][-1] is None)
                     for i in range(2)):
+                # Round 87: OP_SIZE of a canonical
+                # unknown result is 0 or 1, pushed as
+                # b"" or b"\x01" -- canonical unknown
+                # again, handled in the move below.
                 return False
             if opcode == _OP_IFDUP and any(
                     executing[i]
@@ -4261,7 +4351,10 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
                     stack.insert(-2, stack[-1])
                 elif opcode == 0x82:  # OP_SIZE
                     stack.append(
-                        _script_num_encode(len(stack[-1])))
+                        _CANONICAL_UNKNOWN
+                        if stack[-1] is _CANONICAL_UNKNOWN
+                        else _script_num_encode(
+                            len(stack[-1])))
                 elif opcode == _OP_TOALTSTACK:
                     alt.append(stack.pop())
                 else:  # OP_FROMALTSTACK
