@@ -4767,11 +4767,12 @@ def test_anchor_scriptsig_guaranteed_stack_depth_rejects():
     # (OP_CHECKMULTISIG, whose pop count is read off the
     # stack; OP_SWAP joined the priced set in round 50 and
     # OP_EQUAL in round 51) resets the guarantee -- both
-    # still verify, the stated incompleteness.
+    # still verify, the stated incompleteness (empty
+    # dummy since round 62).
     for script_sig in (b"\x00\x63" + push * 1001 + b"\x68",
                        b"\x51\x63\x51\x67" + push * 1001
                        + b"\x68",
-                       push * 1000 + b"\xae" + push):
+                       push * 997 + b"\x00\x00\x00\xae" + push):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same pushes in the change output's scriptPubKey --
@@ -4887,9 +4888,10 @@ def test_anchor_scriptsig_stack_opcode_deltas_reject():
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # Growth inside a conditional may never execute, and an
-    # unmodelled opcode still resets the guarantee.
+    # unmodelled opcode still resets the guarantee
+    # (empty dummy since round 62).
     for script_sig in (b"\x00\x63" + push * 999 + b"\x6e\x68",
-                       push * 1000 + b"\xae" + push):
+                       push * 997 + b"\x00\x00\x00\xae" + push):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same shape in the change output's scriptPubKey --
@@ -6329,3 +6331,131 @@ def test_anchor_scriptsig_impossible_signature_rejects():
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)
         assert ok, why
+
+
+def test_anchor_scriptsig_nulldummy_dummy_rejects():
+    # Round 62: the dummy element a CHECKMULTISIG
+    # form pops must be the empty byte array where
+    # the NULLDUMMY rule (BIP 147, deployed with
+    # SegWit) is enforced; anything else fails
+    # execution immediately, whatever the signatures
+    # and keys do. An era rule, read the round-43
+    # way from the verifier-pinned chain and the
+    # claimed height, never a bundle assertion:
+    # pinned mainnet at or after SegWit activation
+    # (481,824) and pinned Signet at every height
+    # (SegWit rules there from genesis). Before
+    # activation, unpinned, an unknown dummy, and a
+    # form whose counts are unknown (which element
+    # is the dummy is then undecidable) stay
+    # uninspected. Reproduced before the fix: OP_1
+    # as the dummy of a 0-of-0 OP_CHECKMULTISIG form
+    # verified as included at a modern
+    # pinned-mainnet height and on pinned Signet.
+    # An output script is not executed at creation,
+    # so the shape still verifies there.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_029
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "carries a non-empty multisig dummy")
+
+    named = {
+        # 0-of-0 and 1-of-1 forms, OP_1 and data-push
+        # dummies, both opcode forms.
+        b"\x51\x00\x00\xae\x69": "OP_CHECKMULTISIG",
+        b"\x51\x00\x00\xaf": "OP_CHECKMULTISIGVERIFY",
+        b"\x01\xaa\x00\x00\xae\x69": "OP_CHECKMULTISIG",
+        b"\x51" + possible + b"\x51" + key + b"\x51\xaf":
+            "OP_CHECKMULTISIGVERIFY",
+        # Inside a branch that necessarily executes.
+        b"\x51\x63\x51\x00\x00\xae\x68\x69":
+            "OP_CHECKMULTISIG",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why and "dummy" in why, why
+    # Exactly at mainnet activation, and on pinned
+    # Signet at a low height, the rule already binds.
+    ok, why = verdict(with_scriptsig(b"\x51\x00\x00\xae\x69"),
+                      at=481_824)
+    assert not ok and "dummy" in why, why
+    ok, why = verdict(with_scriptsig(b"\x51\x00\x00\xae\x69"),
+                      at=100_026, chain_name="signet",
+                      expected="signet")
+    assert not ok and "dummy" in why, why
+    embed_refuses(with_scriptsig(b"\x51\x00\x00\xae\x69"))
+    # Shapes that still verify: the empty dummy,
+    # before activation, unpinned (era unchecked),
+    # an unknown dummy (a hash result), unknown
+    # counts, and a necessarily unexecuted branch.
+    ok, why = verdict(with_scriptsig(b"\x00\x00\x00\xae\x69"))
+    assert ok, why
+    ok, why = verdict(with_scriptsig(b"\x51\x00\x00\xae\x69"),
+                      at=481_823)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(b"\x51\x00\x00\xae\x69"),
+                      expected=None)
+    assert ok, why
+    for script_sig in (
+            # Unknown dummy / key count: a signature
+            # check's result is a placeholder.
+            possible + key + b"\xac\x00\x00\xae\x69",
+            b"\x51\x00" + possible + key + b"\xac\xae\x69",
+            b"\x00\x63\x51\x00\x00\xae\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x05\x51\x00\x00\xae\x69"))
+    assert ok, why
+    tx = build_op_return_anchor_transaction(
+        root, prev, change_value=1000,
+        change_script=b"\x51\x00\x00\xae\x69")
+    ok, why = verdict(tx)
+    assert ok, why

@@ -2984,6 +2984,29 @@ _OP_DEPTH = 0x74
 # and a 1-of-1 multisig form requiring the OP_1
 # signature each verified as included with an honest
 # branch.
+# Round 62: the dummy element a CHECKMULTISIG form
+# pops is no longer uninspected where the NULLDUMMY
+# rule (BIP 147, deployed with SegWit) is enforced:
+# it must be the empty byte array, and anything else
+# fails execution immediately, whatever signatures
+# and keys follow. That is an era rule, so it is
+# read the round-43 way -- from the chain the
+# verifier pinned and the claimed height, never
+# from a bundle assertion: pinned mainnet at or
+# after SegWit activation (481,824), and pinned
+# Signet at every height (SegWit rules there from
+# genesis). Before activation, unpinned, or on an
+# unmodelled chain the dummy stays uninspected, as
+# it was when the form was created; an unknown
+# dummy (a signature-check result) and a form
+# whose counts are unknown -- where which element
+# is the dummy is itself undecidable -- stay
+# placeholders too. Reproduced before the fix: a
+# scriptSig carrying OP_1 as the dummy of a 0-of-0
+# OP_CHECKMULTISIG form verified as included at a
+# modern pinned-mainnet height and on pinned
+# Signet, in blocks whose validation fails on that
+# input.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -3273,7 +3296,8 @@ def _checksig_known_false(signature, public_key) -> bool:
 
 
 def _known_stack_step(opcode: int, pushed, main: list,
-                      alt: list):
+                      alt: list,
+                      nulldummy_enforced: bool = False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -3306,7 +3330,12 @@ def _known_stack_step(opcode: int, pushed, main: list,
     from its own bytes -- shorter than 9 bytes, or
     strict-DER with r or s outside [1, n - 1] -- reads
     the same way, in the check and in a known-count
-    multisig form's required signatures.
+    multisig form's required signatures. Round 62:
+    where `nulldummy_enforced` (BIP 147 read from
+    the pinned chain and claimed height by the
+    caller), a known-count form whose known dummy
+    element is not the empty byte array fails
+    execution immediately.
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3574,6 +3603,23 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # matching keys than signatures required
                 # the form's result is a known false and
                 # its VERIFY form fails here.
+                # Round 62: BIP 147 NULLDUMMY, where
+                # enforced, requires the dummy element
+                # -- the deepest of the needed
+                # elements -- to be empty; a known
+                # non-empty dummy fails immediately,
+                # whatever the signatures and keys do.
+                dummy = main[-needed]
+                if (nulldummy_enforced
+                        and dummy is not None and dummy):
+                    return (f"carries {name} "
+                            f"(0x{opcode:02x}) with a "
+                            "known non-empty dummy "
+                            "element, which the "
+                            "NULLDUMMY rule (BIP 147) "
+                            "refuses where it is "
+                            "enforced, failing script "
+                            "execution"), True
                 signatures = main[-needed + 1:
                                   -needed + 1 + sigs]
                 keys_elements = main[-1 - keys:-1]
@@ -3637,7 +3683,9 @@ def _legacy_sigop_count(script: bytes) -> int:
     return count
 
 
-def _script_sig_limit_violation(script: bytes) -> str | None:
+def _script_sig_limit_violation(
+        script: bytes,
+        nulldummy_enforced: bool = False) -> str | None:
     """Execution-limit violation in one input scriptSig (round 45).
 
     Returns a description, or None within the limits: script
@@ -3722,7 +3770,10 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     undefined opcodes and the known-value failures reject
     as at depth zero and the exact known depth prices
     underflow, while a necessarily unexecuted or unknown
-    branch claims nothing either way. Round 56 carries
+    branch claims nothing either way. Round 62:
+    where `nulldummy_enforced`, a known-count
+    CHECKMULTISIG form with a known non-empty
+    dummy element rejects (BIP 147). Round 56 carries
     the known contents through a CHECKMULTISIG form with
     both counts known: it pops exactly keys + signatures
     + 3, the contents below survive, and the result is a
@@ -3992,7 +4043,8 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
                             "underflow that fails script "
                             "execution")
                 violation, still_known = _known_stack_step(
-                    opcode, pushed, known_main, known_alt)
+                    opcode, pushed, known_main, known_alt,
+                    nulldummy_enforced=nulldummy_enforced)
                 if violation:
                     return violation
                 if not still_known:
@@ -4601,9 +4653,22 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # moves alone, with every conditional and unmodelled
     # opcode resetting the guarantee. Round 50 joins them
     # too: the remaining stack-manipulation opcodes are
-    # priced by fixed net effect, not reset at.
+    # priced by fixed net effect, not reset at. Round 62
+    # joins them: BIP 147 NULLDUMMY, read from the
+    # pinned chain and claimed height (mainnet at or
+    # after SegWit activation, Signet at every height;
+    # unpinned or before activation the dummy stays
+    # uninspected), refuses a known-count
+    # CHECKMULTISIG form whose known dummy element is
+    # not empty.
+    nulldummy_enforced = (
+        chain_name == "signet"
+        or (chain_name == "bitcoin" and _is_int(height)
+            and height >= _SEGWIT_ACTIVATION_HEIGHT))
     for txin in parsed["inputs"]:
-        violation = _script_sig_limit_violation(txin["script_sig"])
+        violation = _script_sig_limit_violation(
+            txin["script_sig"],
+            nulldummy_enforced=nulldummy_enforced)
         if violation is not None:
             return False, (f"anchor transaction input scriptSig "
                            f"{violation}, so script execution "
@@ -4712,7 +4777,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-61: nor a block containing an
+        # Rounds 39-62: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4869,7 +4934,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-61: inclusion is not intrinsic
+        # Rounds 39-62: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
