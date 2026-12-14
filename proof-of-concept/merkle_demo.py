@@ -3915,7 +3915,18 @@ def _false_result_fails(script: bytes, pos: int,
     decides, while OP_ADD of two depth elements, a
     constant minus a depth element, and arithmetic
     against a canonical unknown result still claim
-    nothing. Anything the
+    nothing. Round 96 reads OP_WITHIN with a depth
+    element among its operands: each operand is
+    affine in the shared unknown base (depth is base
+    plus offset, a constant or canonical unknown
+    result is constant, the canonical read over 0
+    and 1), so min <= x < max is known where no
+    non-negative base satisfies it or its negation
+    and canonical unknown where some base satisfies
+    each -- correlated depth bounds decide -- while
+    an operand of unknown bytes still claims
+    nothing and an oversized known operand fails
+    its case whatever the others are. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4594,14 +4605,28 @@ def _false_result_fails(script: bytes, pos: int,
             # Round 80: x min max -> min <= x < max, all
             # three operands simulated; round 83, an
             # operand past the 4-byte script-number
-            # limit fails the executing case.
-            if any(executing[i] and (len(stacks[i]) < 3
-                                     or any(isinstance(e, tuple)
-                                            for e in stacks[i][-3:]))
+            # limit fails the executing case. Round 96:
+            # a depth element among the operands is the
+            # unknown base (never negative, the same
+            # base for every depth element) plus its
+            # offset, so each operand is affine in the
+            # base -- depth (1, offset), constant or
+            # canonical unknown result (0, value), the
+            # canonical read over 0 and 1 (round 87) --
+            # and min <= x < max, or its negation, is
+            # possible exactly when the bounds they put
+            # on the base admit a non-negative integer.
+            # Correlated depth bounds therefore decide
+            # (x at offset 1 is never in [offset 2,
+            # offset 3), always in [0, offset 3)),
+            # while an operand of unknown bytes still
+            # claims nothing; an oversized known operand
+            # fails its case whatever the others are.
+            if any(executing[i] and len(stacks[i]) < 3
                    for i in range(2)):
                 return False
             oversized = [executing[i] and any(
-                not _unknown_element(e) and len(e) > 4
+                isinstance(e, bytes) and len(e) > 4
                 for e in stacks[i][-3:])
                 for i in range(2)]
             if oversized[1]:
@@ -4613,21 +4638,55 @@ def _false_result_fails(script: bytes, pos: int,
                     e is None for e in stacks[i][-3:])
                    for i in range(2)):
                 return False
+
+            def _within_outcomes(elements):
+                canonical = [j for j, e in enumerate(elements)
+                             if e is _CANONICAL_UNKNOWN]
+                outcomes = set()
+                for mask in range(1 << len(canonical)):
+                    operands = []
+                    for j, element in enumerate(elements):
+                        if isinstance(element, tuple):
+                            operands.append((1, element[1]))
+                        elif element is _CANONICAL_UNKNOWN:
+                            operands.append(
+                                (0, mask >> canonical.index(j)
+                                 & 1))
+                        else:
+                            operands.append(
+                                (0, _script_num_decode(element)))
+                    x, low, high = operands
+
+                    def _possible(constraints):
+                        # Each constraint is a <= b over
+                        # affine operands in the base.
+                        lower, upper = 0, None
+                        for (a_coeff, a_const), \
+                                (b_coeff, b_const) in constraints:
+                            diff = a_coeff - b_coeff
+                            rhs = b_const - a_const
+                            if diff == 0:
+                                if rhs < 0:
+                                    return False
+                            elif diff == 1:
+                                upper = rhs if upper is None \
+                                    else min(upper, rhs)
+                            else:
+                                lower = max(lower, -rhs)
+                        return upper is None or lower <= upper
+
+                    if _possible([(low, x),
+                                  ((x[0], x[1] + 1), high)]):
+                        outcomes.add(1)
+                    if _possible([((x[0], x[1] + 1), low)]) \
+                            or _possible([(high, x)]):
+                        outcomes.add(0)
+                return outcomes
+
             for i in range(2):
                 if not executing[i]:
                     continue
-                # Round 87: a canonical unknown operand
-                # is 0 or 1; read over that pair.
-                def _within_values(element):
-                    if element is _CANONICAL_UNKNOWN:
-                        return (0, 1)
-                    return (_script_num_decode(element),)
-
-                outcomes = {
-                    int(low <= x < high)
-                    for x in _within_values(stacks[i][-3])
-                    for low in _within_values(stacks[i][-2])
-                    for high in _within_values(stacks[i][-1])}
+                outcomes = _within_outcomes(stacks[i][-3:])
                 del stacks[i][-3:]
                 stacks[i].append(
                     _CANONICAL_UNKNOWN
