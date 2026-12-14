@@ -4247,6 +4247,83 @@ def _legacy_sigop_count(script: bytes) -> int:
     return count
 
 
+def _accurate_sigop_count(script: bytes) -> int:
+    """Accurate sigop count of one script (round 73).
+
+    The P2SH-redeem / witnessScript reading (BIP 141):
+    CHECKSIG forms count 1; CHECKMULTISIG forms count the
+    number of the immediately preceding OP_1..OP_16 opcode,
+    or 20 when the preceding opcode is anything else (a data
+    push included). Push payloads are data, never opcodes,
+    and a truncated push ends the count where a script
+    parser stops reading.
+    """
+    count = 0
+    pos = 0
+    previous = None
+    while pos < len(script):
+        opcode = script[pos]
+        pos += 1
+        if 0x01 <= opcode <= 0x4B:  # direct push
+            pos += opcode
+            if pos > len(script):
+                break
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                break
+            pos += width + int.from_bytes(
+                script[pos:pos + width], "little")
+            if pos > len(script):
+                break
+        elif opcode in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
+            count += 1
+        elif opcode in (_OP_CHECKMULTISIG,
+                        _OP_CHECKMULTISIGVERIFY):
+            if previous is not None and 0x51 <= previous <= 0x60:
+                count += previous - 0x50
+            else:
+                count += 20
+        previous = opcode
+    return count
+
+
+def _nested_witness_sigop_count(txin: dict) -> int:
+    """Round 73: the witness sigop term, where decidable.
+
+    Round 44 counted only the legacy term, on the ground
+    that the P2SH/witness terms read the spent outputs.
+    The nested form rounds 67-72 read exposes them: a
+    non-empty witness beside a scriptSig push of a
+    version-0 witness program can only be a P2SH witness
+    spend (any other spend must carry an empty witness),
+    so BIP 141's witness term is in hand -- 1 for a
+    20-byte program (P2WPKH), the accurate count of the
+    witnessScript for a 32-byte program (P2WSH) whose
+    SHA256 matches the program, each at cost 1, not the
+    legacy 4. The native form exposes no program, a
+    future version carries no such term here, an empty
+    witness beside the same push may spend a non-P2SH
+    output, and a hash-mismatched witnessScript is
+    round 69's rejection, not a sigop charge: all count
+    zero here rather than guessed.
+    """
+    if not txin["witness"]:
+        return 0
+    payload = _single_push_payload(txin["script_sig"])
+    if payload is None or not _is_witness_program(payload):
+        return 0
+    if payload[0] != 0x00:
+        return 0
+    program = payload[2:]
+    if len(program) == 20:
+        return 1
+    if len(program) == 32 and hashlib.sha256(
+            txin["witness"][-1]).digest() == program:
+        return _accurate_sigop_count(txin["witness"][-1])
+    return 0
+
+
 def _script_sig_limit_violation(
         script: bytes,
         nulldummy_enforced: bool = False,
@@ -5351,6 +5428,14 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     20,001 OP_CHECKSIG or 1,001 OP_CHECKMULTISIG in a change
     script (legacy costs 80,004 / 80,080) verified as included
     although either alone busts the whole block's budget.
+    Round 73
+    adds the nested witness term to that floor: a
+    non-empty witness beside a pushed version-0 program
+    is necessarily a P2SH witness spend, so its charge
+    (1 per P2WPKH input, the accurate count of a
+    hash-matching P2WSH witnessScript, at cost 1) is
+    decidable too -- 21 such inputs at 3,980 sigops
+    each verified as included before the fix.
 
     Round 45 adds the scriptSig execution limits: an input
     scriptSig over 10,000 bytes, over 201 non-push operations,
@@ -5525,16 +5610,34 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
             for txin in parsed["inputs"])
         + sum(_legacy_sigop_count(output["script_pubkey"])
               for output in parsed["outputs"]))
-    if 4 * legacy_sigops > _MAX_BLOCK_SIGOPS_COST:
+    # Round 73: the nested witness term joins the floor.
+    # A non-empty witness beside a pushed version-0
+    # program is necessarily a P2SH witness spend, so
+    # its BIP 141 sigop charge (1 per P2WPKH input, the
+    # accurate witnessScript count per P2WSH input, at
+    # cost 1) is decidable from the anchor's own bytes.
+    # Reproduced before the fix: 21 inputs each carrying
+    # a hash-matching witnessScript of 199 CHECKMULTISIG
+    # in an unexecuted branch (3,980 sigops each, 83,580
+    # in all) verified as included, although that term
+    # alone passes the whole-block cap.
+    witness_sigops = sum(
+        _nested_witness_sigop_count(txin)
+        for txin in parsed["inputs"])
+    sigop_cost = 4 * legacy_sigops + witness_sigops
+    if sigop_cost > _MAX_BLOCK_SIGOPS_COST:
         return False, (f"anchor transaction carries "
                        f"{legacy_sigops} legacy signature "
-                       f"operations in its own scripts, a sigop "
-                       f"cost of {4 * legacy_sigops} past the "
-                       f"whole-block cap of "
-                       f"{_MAX_BLOCK_SIGOPS_COST} before the "
-                       "coinbase, the other transactions or any "
-                       "P2SH/witness term is counted, so no "
-                       "consensus node accepts it in any block")
+                       f"operations in its own scripts and "
+                       f"{witness_sigops} witness signature "
+                       f"operations in its nested witness "
+                       f"programs, a sigop cost of "
+                       f"{sigop_cost} past the whole-block "
+                       f"cap of {_MAX_BLOCK_SIGOPS_COST} "
+                       "before the coinbase, the other "
+                       "transactions or any native/P2SH "
+                       "term is counted, so no consensus "
+                       "node accepts it in any block")
     # Round 45: the scriptSig execution limits. Each input
     # scriptSig is executed at block validation, so size, op
     # count, element size and truncated pushes are decidable

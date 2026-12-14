@@ -7961,3 +7961,143 @@ def test_anchor_nested_p2wsh_witness_script_execution_rejects():
     ok, why = verdict(tx_with([(script_sig, []),
                                (b"", [strict])]))
     assert ok, why
+
+
+def test_anchor_nested_witness_sigop_cost_must_fit_block_budget():
+    # Round 73: round 44 counted only the legacy sigop
+    # term, on the ground that the P2SH/witness terms
+    # read the spent outputs. The nested form exposes
+    # the witness term: a non-empty witness beside a
+    # pushed version-0 program is necessarily a P2SH
+    # witness spend, charged 1 sigop per P2WPKH input
+    # and the accurate count of a hash-matching P2WSH
+    # witnessScript (CHECKSIG 1; CHECKMULTISIG the
+    # preceding OP_1..OP_16 number, else 20), at cost 1
+    # against the 80,000 whole-block cap (BIP 141).
+    # Reproduced before the fix: 21 inputs each carrying
+    # a witnessScript of 199 CHECKMULTISIG in an
+    # unexecuted branch (3,980 sigops each, 83,580 in
+    # all) verified as included at pinned mainnet
+    # height 900,030.
+    from merkle_demo import (_ripemd160, anchor_root,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, change=b"\x51"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def varint(n):
+        if n < 0xFD:
+            return bytes([n])
+        return b"\xfd" + n.to_bytes(2, "little")
+
+    def tx_with(inputs, change=b"\x51"):
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + varint(len(inputs))
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + varint(len(sig)) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") \
+            + varint(len(change)) + change
+        for _sig, wit in inputs:
+            raw += varint(len(wit))
+            for item in wit:
+                raw += varint(len(item)) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def p2wsh(script):
+        program = b"\x00\x20" \
+            + hashlib.sha256(script).digest()
+        return (bytes([len(program)]) + program, [script])
+
+    # 199 CHECKMULTISIG in an unexecuted branch: 201
+    # non-push operations, 199 x 20 = 3,980 sigops.
+    heavy = b"\x00\x63" + b"\xae" * 199 + b"\x68\x51"
+    ok, why = verdict(tx_with([p2wsh(heavy)] * 21))
+    assert not ok and "sigop" in why and "83580" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=tx_with([p2wsh(heavy)] * 21))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built a witness-sigop-busting anchor")
+    # 20 such inputs (79,600) verify; with 100 legacy
+    # CHECKSIG in the change script (cost 400) the total
+    # is exactly the 80,000 cap and still verifies, and
+    # one more legacy CHECKSIG passes it.
+    ok, why = verdict(tx_with([p2wsh(heavy)] * 20))
+    assert ok, why
+    ok, why = verdict(tx_with([p2wsh(heavy)] * 20,
+                              change=b"\xac" * 100))
+    assert ok, why
+    ok, why = verdict(tx_with([p2wsh(heavy)] * 20,
+                              change=b"\xac" * 101))
+    assert not ok and "sigop" in why and "80004" in why, why
+    # A nested P2WPKH input counts exactly 1: beside the
+    # exact-cap form it alone passes the cap.
+    pubkey = b"\x02" + _GENERATOR_X
+    program = b"\x00\x14" + _ripemd160(
+        hashlib.sha256(pubkey).digest())
+    strict = (bytes([0x30, 0x44, 0x02, 0x20])
+              + b"\x11" * 32
+              + bytes([0x02, 0x20]) + b"\x22" * 32
+              + b"\x01")
+    p2wpkh = (bytes([len(program)]) + program,
+              [strict, pubkey])
+    ok, why = verdict(tx_with([p2wsh(heavy)] * 20 + [p2wpkh],
+                              change=b"\xac" * 100))
+    assert not ok and "sigop" in why and "80001" in why, why
+    # The count is accurate, not the legacy flat 20:
+    # OP_16 CHECKMULTISIG counts 16, so 41 inputs of 99
+    # such pairs (64,944) verify where a flat count
+    # (81,180) would reject, and OP_1 CHECKMULTISIG
+    # counts 1.
+    sixteen = b"\x00\x63" + b"\x60\xae" * 99 + b"\x68\x51"
+    ok, why = verdict(tx_with([p2wsh(sixteen)] * 41))
+    assert ok, why
+    one = b"\x00\x63" + b"\x51\xae" * 99 + b"\x68\x51"
+    ok, why = verdict(tx_with([p2wsh(one)] * 51))
+    assert ok, why
+    # Still verify unread: the native form (no program
+    # exposed), a nested future version, and an empty
+    # witness beside the same push (the spend may be a
+    # non-P2SH output, so no witness term is forced).
+    ok, why = verdict(tx_with([(b"", [heavy])] * 21))
+    assert ok, why
+    future = (bytes([34]) + b"\x51\x20" + b"\x11" * 32,
+              [heavy])
+    ok, why = verdict(tx_with([future] * 21))
+    assert ok, why
+    script_sig, _wit = p2wsh(heavy)
+    ok, why = verdict(tx_with([(script_sig, [])] * 21
+                              + [(b"", [strict])]))
+    assert ok, why
