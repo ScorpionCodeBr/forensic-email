@@ -3627,16 +3627,14 @@ def _checksig_known_false(signature, public_key) -> bool:
 def _result_verified_true(script: bytes, pos: int) -> bool:
     """Does the code at `pos` require the top element true?
 
-    Rounds 75-78: `pos` is the byte just after a plain
+    Rounds 75-79: `pos` is the byte just after a plain
     OP_CHECKMULTISIG in a necessarily-executed branch, so
     the following bytes are its next opcodes, necessarily
     executed in the same branch. The result it leaves is
-    canonical -- b"\\x01" or b"" -- so an adjacent consumer
-    built only from unary numeric opcodes and binary
-    numeric / equality opcodes against a pushed constant
-    is decidable exactly: simulate it on both canonical
-    results and read whether it succeeds -- at its
-    closing OP_VERIFY, OP_NUMEQUALVERIFY or
+    canonical -- b"\x01" or b"" -- so an adjacent consumer
+    is decidable exactly by simulating it on both
+    canonical results and reading whether it succeeds --
+    at an OP_VERIFY, OP_NUMEQUALVERIFY or
     OP_EQUALVERIFY -- only in the true case. Round 75's
     immediate OP_VERIFY and round 76's truth-preserving
     unary run are the smallest cases; round 77 adds the
@@ -3648,113 +3646,223 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     constant the same way (a direct push or
     OP_PUSHDATA1/2/4), where the pushed bytes are the
     constant -- so a non-minimal encoding of 1
-    (b"\\x01\\x00") requires truth under OP_NUMEQUALVERIFY
+    (b"\x01\x00") requires truth under OP_NUMEQUALVERIFY
     but matches neither canonical result under
-    OP_EQUALVERIFY, and a negative zero (b"\\x80") is
+    OP_EQUALVERIFY, and a negative zero (b"\x80") is
     numerically 0 while bytewise distinct from both.
-    Anything else -- a stack move, a conditional, a
-    truncated push, a consumer that also succeeds on
-    the false result (an odd OP_NOT count, OP_1ADD
-    turning false truthy, OP_1 OP_BOOLOR) or one that
-    fails on both -- is not read here and claims
-    nothing. A numeric consumer whose pushed constant
-    (or running value) passes the 4-byte script-number
-    limit claims nothing either: that operand fails
-    execution in both cases, a different reading.
+    Round 79 generalises the two cases from a single top
+    element to a small known stack (and alt stack)
+    seeded with the result alone, so stack moves between
+    the form and its consumer simulate exactly too:
+    OP_DUP OP_VERIFY, OP_IFDUP OP_VERIFY (the false
+    result is not duplicated, so the OP_VERIFY pops it),
+    OP_TOALTSTACK OP_FROMALTSTACK OP_VERIFY, OP_DUP
+    OP_SWAP OP_VERIFY, OP_0 OP_PICK OP_VERIFY and OP_SIZE
+    OP_VERIFY all succeed only in the true case. A
+    verifying opcode that succeeds in both cases is
+    popped and the simulation continues past it; one
+    that succeeds only in the false case, or fails in
+    both, claims nothing here. Anything the simulation
+    cannot follow exactly also claims nothing: a stack
+    move, consumer or OP_FROMALTSTACK reaching below
+    the simulated stack into elements this reading does
+    not know (OP_SWAP or OP_2DUP on the bare result,
+    OP_DROP discarding it and verifying what lay below,
+    OP_IFDUP OP_DROP OP_VERIFY), a conditional, a hash
+    or OP_WITHIN consumer, OP_DEPTH (the depth below is
+    unknown), a truncated push, or a numeric operand or
+    result past the 4-byte script-number limit -- that
+    operand fails execution in both cases, a different
+    reading.
     """
-    # The two canonical results, true case first.
-    cases = [b"\x01", b""]
+    # The two canonical results, true case first, each
+    # seeding a simulated main stack; alt stacks start
+    # empty in the simulation, so an OP_FROMALTSTACK
+    # before any OP_TOALTSTACK reaches unknown elements
+    # below and claims nothing.
+    stacks = [[b"\x01"], [b""]]
+    alts: list = [[], []]
     while pos < len(script):
+        if any(len(stack) + len(alt) > _MAX_STACK_SIZE
+               for stack, alt in zip(stacks, alts)):
+            return False
         opcode = script[pos]
+        pos += 1
         if opcode == _OP_VERIFY:
-            return (_cast_to_bool(cases[0])
-                    and not _cast_to_bool(cases[1]))
-        if opcode in _UNARY_NUMERIC_OPCODES:
-            if any(len(case) > 4 for case in cases):
+            if any(not stack for stack in stacks):
                 return False
-            values = [_script_num_decode(case)
-                      for case in cases]
-            results = {
-                0x8B: [v + 1 for v in values],
-                0x8C: [v - 1 for v in values],
-                0x8F: [-v for v in values],
-                0x90: [abs(v) for v in values],
-                0x91: [int(v == 0) for v in values],
-                0x92: [int(v != 0) for v in values],
-            }[opcode]
-            cases = [_script_num_encode(v) for v in results]
-            pos += 1
+            passes = [_cast_to_bool(stack[-1])
+                      for stack in stacks]
+            if passes == [True, False]:
+                return True
+            if passes != [True, True]:
+                return False
+            for stack in stacks:
+                stack.pop()
             continue
-        if opcode == 0x00:
-            constant = b""
-            next_pos = pos + 1
-        elif opcode == 0x4F:  # OP_1NEGATE
-            constant = b"\x81"
-            next_pos = pos + 1
-        elif 0x51 <= opcode <= _OP_16:
-            constant = bytes([opcode - 0x50])
-            next_pos = pos + 1
-        elif 0x01 <= opcode <= 0x4B:  # direct data push
-            next_pos = pos + 1 + opcode
-            if next_pos > len(script):
+        if opcode in _UNARY_NUMERIC_OPCODES:
+            if any(not stack or len(stack[-1]) > 4
+                   for stack in stacks):
                 return False
-            constant = script[pos + 1:next_pos]
-        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
-            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
-            if pos + 1 + width > len(script):
+            for stack in stacks:
+                value = _script_num_decode(stack.pop())
+                stack.append(_script_num_encode({
+                    0x8B: value + 1, 0x8C: value - 1,
+                    0x8F: -value, 0x90: abs(value),
+                    0x91: int(value == 0),
+                    0x92: int(value != 0),
+                }[opcode]))
+            continue
+        if opcode in (_OP_EQUAL, _OP_EQUALVERIFY):
+            if any(len(stack) < 2 for stack in stacks):
                 return False
-            size = int.from_bytes(
-                script[pos + 1:pos + 1 + width], "little")
-            next_pos = pos + 1 + width + size
-            if next_pos > len(script):
+            equal = [stack[-2] == stack[-1]
+                     for stack in stacks]
+            if opcode == _OP_EQUALVERIFY:
+                if equal == [True, False]:
+                    return True
+                if equal != [True, True]:
+                    return False
+                for stack in stacks:
+                    del stack[-2:]
+            else:
+                for stack, eq in zip(stacks, equal):
+                    del stack[-2:]
+                    stack.append(b"\x01" if eq else b"")
+            continue
+        if opcode in _BINARY_NUMERIC_OPCODES:
+            if any(len(stack) < 2
+                   or len(stack[-2]) > 4
+                   or len(stack[-1]) > 4
+                   for stack in stacks):
                 return False
-            constant = script[pos + 1 + width:next_pos]
-        else:
-            return False
-        if next_pos >= len(script):
-            return False
-        consumer = script[next_pos]
-        if consumer in (_OP_EQUAL, _OP_EQUALVERIFY):
-            equal = [case == constant for case in cases]
-            if consumer == _OP_EQUALVERIFY:
-                return equal[0] and not equal[1]
-            cases = [b"\x01" if eq else b"" for eq in equal]
-        elif consumer in _BINARY_NUMERIC_OPCODES:
-            if len(constant) > 4 or any(
-                    len(case) > 4 for case in cases):
-                return False
-            a_values = [_script_num_decode(case)
-                        for case in cases]
-            b_value = _script_num_decode(constant)
-            if consumer == 0x9D:  # OP_NUMEQUALVERIFY
-                equal = [a == b_value for a in a_values]
-                return equal[0] and not equal[1]
-            results = {
-                0x93: [a + b_value for a in a_values],
-                0x94: [a - b_value for a in a_values],
-                0x9A: [int(a != 0 and b_value != 0)
-                       for a in a_values],
-                0x9B: [int(a != 0 or b_value != 0)
-                       for a in a_values],
-                0x9C: [int(a == b_value) for a in a_values],
-                0x9E: [int(a != b_value) for a in a_values],
-                0x9F: [int(a < b_value) for a in a_values],
-                0xA0: [int(a > b_value) for a in a_values],
-                0xA1: [int(a <= b_value) for a in a_values],
-                0xA2: [int(a >= b_value) for a in a_values],
-                0xA3: [min(a, b_value) for a in a_values],
-                0xA4: [max(a, b_value) for a in a_values],
-            }[consumer]
+            pairs = [(_script_num_decode(stack[-2]),
+                      _script_num_decode(stack[-1]))
+                     for stack in stacks]
+            if opcode == 0x9D:  # OP_NUMEQUALVERIFY
+                equal = [a == b for a, b in pairs]
+                if equal == [True, False]:
+                    return True
+                if equal != [True, True]:
+                    return False
+                for stack in stacks:
+                    del stack[-2:]
+                continue
+            results = [{
+                0x93: a + b, 0x94: a - b,
+                0x9A: int(a != 0 and b != 0),
+                0x9B: int(a != 0 or b != 0),
+                0x9C: int(a == b), 0x9E: int(a != b),
+                0x9F: int(a < b), 0xA0: int(a > b),
+                0xA1: int(a <= b), 0xA2: int(a >= b),
+                0xA3: min(a, b), 0xA4: max(a, b),
+            }[opcode] for a, b in pairs]
             # A value past the 4-byte script-number limit
             # fails the next numeric opcode in ways this
             # reading does not model; claim nothing.
             if any(len(_script_num_encode(v)) > 4
                    for v in results):
                 return False
-            cases = [_script_num_encode(v) for v in results]
+            for stack, value in zip(stacks, results):
+                del stack[-2:]
+                stack.append(_script_num_encode(value))
+            continue
+        # Round 79: stack moves, simulated exactly while
+        # every element they touch is in the simulated
+        # stack; reaching below it claims nothing.
+        if opcode in (0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72,
+                      _OP_IFDUP, _OP_DROP, _OP_DUP, 0x77,
+                      0x78, _OP_PICK, _OP_ROLL, 0x7B, 0x7C,
+                      0x7D, 0x82, _OP_TOALTSTACK,
+                      _OP_FROMALTSTACK):
+            needed = {
+                0x6D: 2, 0x6E: 2, 0x6F: 3, 0x70: 4,
+                0x71: 6, 0x72: 4, _OP_IFDUP: 1,
+                _OP_DROP: 1, _OP_DUP: 1, 0x77: 2, 0x78: 2,
+                _OP_PICK: 2, _OP_ROLL: 2, 0x7B: 3,
+                0x7C: 2, 0x7D: 2, 0x82: 1,
+                _OP_TOALTSTACK: 1, _OP_FROMALTSTACK: 0,
+            }[opcode]
+            if any(len(stack) < needed for stack in stacks):
+                return False
+            if opcode == _OP_FROMALTSTACK and any(
+                    not alt for alt in alts):
+                return False
+            if opcode in (_OP_PICK, _OP_ROLL) and any(
+                    len(stack[-1]) > 4
+                    or not 0 <= _script_num_decode(stack[-1])
+                    < len(stack) - 1 for stack in stacks):
+                return False
+            for stack, alt in zip(stacks, alts):
+                if opcode == 0x6D:  # OP_2DROP
+                    del stack[-2:]
+                elif opcode == 0x6E:  # OP_2DUP
+                    stack += stack[-2:]
+                elif opcode == 0x6F:  # OP_3DUP
+                    stack += stack[-3:]
+                elif opcode == 0x70:  # OP_2OVER
+                    stack += stack[-4:-2]
+                elif opcode == 0x71:  # OP_2ROT
+                    stack[-6:] = stack[-4:] + stack[-6:-4]
+                elif opcode == 0x72:  # OP_2SWAP
+                    stack[-4:] = stack[-2:] + stack[-4:-2]
+                elif opcode == _OP_IFDUP:
+                    if _cast_to_bool(stack[-1]):
+                        stack.append(stack[-1])
+                elif opcode == _OP_DROP:
+                    stack.pop()
+                elif opcode == _OP_DUP:
+                    stack.append(stack[-1])
+                elif opcode == 0x77:  # OP_NIP
+                    del stack[-2]
+                elif opcode == 0x78:  # OP_OVER
+                    stack.append(stack[-2])
+                elif opcode in (_OP_PICK, _OP_ROLL):
+                    index = _script_num_decode(stack.pop())
+                    if opcode == _OP_PICK:
+                        stack.append(stack[-1 - index])
+                    else:
+                        stack.append(stack.pop(-1 - index))
+                elif opcode == 0x7B:  # OP_ROT
+                    stack[-3:] = stack[-2:] + stack[-3:-2]
+                elif opcode == 0x7C:  # OP_SWAP
+                    stack[-2:] = stack[-1:] + stack[-2:-1]
+                elif opcode == 0x7D:  # OP_TUCK
+                    stack.insert(-2, stack[-1])
+                elif opcode == 0x82:  # OP_SIZE
+                    stack.append(
+                        _script_num_encode(len(stack[-1])))
+                elif opcode == _OP_TOALTSTACK:
+                    alt.append(stack.pop())
+                else:  # OP_FROMALTSTACK
+                    stack.append(alt.pop())
+            continue
+        if opcode == 0x00:
+            constant = b""
+        elif opcode == 0x4F:  # OP_1NEGATE
+            constant = b"\x81"
+        elif 0x51 <= opcode <= _OP_16:
+            constant = bytes([opcode - 0x50])
+        elif 0x01 <= opcode <= 0x4B:  # direct data push
+            if pos + opcode > len(script):
+                return False
+            constant = script[pos:pos + opcode]
+            pos += opcode
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                return False
+            size = int.from_bytes(
+                script[pos:pos + width], "little")
+            if pos + width + size > len(script):
+                return False
+            constant = script[pos + width:
+                              pos + width + size]
+            pos += width + size
         else:
             return False
-        pos = next_pos + 1
+        for stack in stacks:
+            stack.append(constant)
     return False
 
 
@@ -3834,14 +3942,16 @@ def _known_stack_step(opcode: int, pushed, main: list,
     either reached and refused by the encoding
     check or unreached only because an earlier
     signature failed to match, leaving the false
-    result the VERIFY refuses. Rounds 75-78: the
+    result the VERIFY refuses. Rounds 75-79: the
     plain form whose result the following bytes
     require true (`result_must_be_true`, read by the
     caller off the next opcodes in the same
     necessarily-executed branch: an immediate
-    OP_VERIFY, a unary run ending in OP_VERIFY, or
-    an exactly simulated consumer against a pushed
-    small or data-pushed constant) reads the same
+    OP_VERIFY, a unary run ending in OP_VERIFY, an
+    exactly simulated consumer against a pushed
+    small or data-pushed constant, or stack moves
+    simulated on a known stack seeded with the
+    result) reads the same
     way for the same either-way reason; a plain form
     whose result anything else consumes keeps the
     first-slot reading. Round 66: where `sighash_single_bug` (this
@@ -4632,13 +4742,15 @@ def _script_sig_limit_violation(
     extends the multisig reading to every slot of
     the CHECKMULTISIGVERIFY form, whose false
     result fails the VERIFY when a later slot is
-    never reached. Rounds 75-78 extend it to the
+    never reached. Rounds 75-79 extend it to the
     plain form whose following opcodes require its
     result true (an immediate OP_VERIFY, a unary
-    run ending in OP_VERIFY, or an exactly
-    simulated consumer against a pushed small or
-    data-pushed constant), read off the next bytes
-    in the same necessarily-executed branch. Round 66:
+    run ending in OP_VERIFY, an exactly simulated
+    consumer against a pushed small or data-pushed
+    constant, or stack moves simulated on a known
+    stack seeded with the result), read off the
+    next bytes in the same necessarily-executed
+    branch. Round 66:
     where `sighash_single_bug` (this input's index has
     no corresponding output in the anchor
     transaction), a known strict-DER SIGHASH_SINGLE
@@ -4937,7 +5049,7 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-78: the bytes after a
+                    # Rounds 75-79: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
