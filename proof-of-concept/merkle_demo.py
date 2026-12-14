@@ -4977,6 +4977,75 @@ def _anchor_tx_final_at(parsed: dict, height: int,
                    "node accepts it in that block")
 
 
+# Round 67: the witness field's form is decidable too.
+# BIP 141 gives a non-empty witness exactly two homes:
+# a native witness program, whose scriptSig must be
+# exactly empty, and a P2SH witness program, whose
+# scriptSig must be exactly a push of the redeemScript
+# and that redeemScript must itself be a witness
+# program (a version byte OP_0/OP_1..OP_16, then a
+# direct push of 2..40 bytes). A non-witness-program
+# input must carry an empty witness field. So an input
+# with a non-empty witness whose scriptSig is neither
+# empty nor a single push of a witness-program-shaped
+# payload spends no output type at all -- whatever the
+# spent output is, validation fails -- yet the witness
+# bytes were never read before this round: a witness
+# beside an OP_1 scriptSig, beside two pushes, and
+# beside a single push of a non-program each verified
+# as included with an honest branch. Any single-push
+# encoding of the program payload is accepted here;
+# whether a non-canonical push encoding of it also
+# fails is left unjudged rather than guessed.
+def _is_witness_program(script: bytes) -> bool:
+    return (4 <= len(script) <= 42
+            and (script[0] == 0x00
+                 or 0x51 <= script[0] <= 0x60)
+            and 0x02 <= script[1] <= 0x28
+            and len(script) == 2 + script[1])
+
+
+def _single_push_payload(script: bytes):
+    """The payload if `script` is exactly one data push."""
+    if not script:
+        return None
+    opcode = script[0]
+    if opcode < 0x4C:  # direct push (0x00 pushes empty)
+        payload = script[1:]
+        return payload if len(payload) == opcode else None
+    if opcode == 0x4C and len(script) >= 2:
+        payload = script[2:]
+        return payload if len(payload) == script[1] else None
+    if opcode == 0x4D and len(script) >= 3:
+        payload = script[3:]
+        size = int.from_bytes(script[1:3], "little")
+        return payload if len(payload) == size else None
+    if opcode == 0x4E and len(script) >= 5:
+        payload = script[5:]
+        size = int.from_bytes(script[1:5], "little")
+        return payload if len(payload) == size else None
+    return None
+
+
+def _witness_form_violation(txin: dict):
+    """Round 67: non-empty witness, impossible scriptSig."""
+    if not txin["witness"]:
+        return None
+    script_sig = txin["script_sig"]
+    if not script_sig:
+        return None  # native witness program form
+    payload = _single_push_payload(script_sig)
+    if payload is not None and _is_witness_program(payload):
+        return None  # P2SH witness program form
+    return ("carries a non-empty witness beside a scriptSig "
+            "that is neither empty (the native witness "
+            "program form) nor exactly a push of a witness "
+            "program (the P2SH witness program form), so "
+            "the input is no witness-program spend and a "
+            "non-witness-program input must carry an empty "
+            "witness field (BIP 141)")
+
+
 def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
                                    index: int = 1,
                                    chain_name=None) -> tuple[bool, str]:
@@ -5286,6 +5355,11 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # and a P2SH scriptSig is push-only), and a
     # known-count multisig form there requiring one
     # that matches no known key is a known false.
+    # Round 67 joins them: a non-empty witness field
+    # is read too -- beside a scriptSig neither empty
+    # (native witness program) nor exactly a push of
+    # a witness program (P2SH witness program) it is
+    # no spend type at all (BIP 141).
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -5303,6 +5377,16 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
         or (chain_name == "bitcoin" and _is_int(height)
             and height >= _CSV_ACTIVATION_HEIGHT))
     for input_index, txin in enumerate(parsed["inputs"]):
+        # Round 67: a non-empty witness beside a
+        # scriptSig that is neither empty nor exactly
+        # a push of a witness program is no spend type
+        # at all (BIP 141).
+        witness_violation = _witness_form_violation(txin)
+        if witness_violation is not None:
+            return False, (f"anchor transaction input "
+                           f"{witness_violation}, so no "
+                           "consensus node accepts it in "
+                           "any block")
         violation = _script_sig_limit_violation(
             txin["script_sig"],
             nulldummy_enforced=nulldummy_enforced,

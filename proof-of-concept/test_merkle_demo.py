@@ -7095,3 +7095,135 @@ def test_anchor_scriptsig_sighash_single_bug_rejects():
     assert ok, why
     ok, why = verdict(at_input_2(b"\x03\x51\xac\x91"))
     assert ok, why
+
+
+def test_anchor_witness_form_rejects():
+    # Round 67: BIP 141 gives a non-empty witness
+    # exactly two homes -- a native witness program
+    # (scriptSig exactly empty) and a P2SH witness
+    # program (scriptSig exactly a push of the
+    # redeemScript, itself a witness program: version
+    # byte OP_0/OP_1..OP_16, then a direct push of
+    # 2..40 bytes). A non-witness-program input must
+    # carry an empty witness field, so a witness
+    # beside any other scriptSig spends no output
+    # type at all. Reproduced before the fix: each
+    # rejecting form below verified as included with
+    # an honest branch; the witness bytes were never
+    # read.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def tx_with(script_sig, witness_items, second=None):
+        inputs = [(script_sig, witness_items)]
+        if second is not None:
+            inputs.append(second)
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + bytes([len(inputs)])
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + bytes([len(sig)]) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += bytes([len(wit)])
+            for item in wit:
+                raw += bytes([len(item)]) + item
+        return raw + (0).to_bytes(4, "little")
+
+    wit = [b"\x51" * 32]
+    v0_program = b"\x00\x14" + b"\x11" * 20
+    rejecting = [
+        b"\x51",                       # OP_1, not a push
+        b"\x01\x51\x01\x51",           # two pushes
+        b"\x03\x51\x52\x53",           # push of non-program
+        b"\x00",                       # push of empty
+        # Push of a program-shaped payload whose
+        # version byte is no witness version.
+        bytes([len(b"\x50\x14" + b"\x11" * 20)])
+        + b"\x50\x14" + b"\x11" * 20,
+        # Program push one byte short of its length.
+        bytes([len(b"\x00\x14" + b"\x11" * 19)])
+        + b"\x00\x14" + b"\x11" * 19,
+        # Program longer than 40 bytes.
+        bytes([len(b"\x00\x29" + b"\x11" * 41)])
+        + b"\x00\x29" + b"\x11" * 41,
+        v0_program,                    # program, not pushed
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert not ok and "witness" in why, why
+    # A witness item that is itself empty still makes
+    # the field non-empty.
+    ok, why = verdict(tx_with(b"\x51", [b""]))
+    assert not ok and "witness" in why, why
+    # The second input is read too, and the form
+    # rejects unpinned as well: a block containing
+    # the SegWit serialization at all is past
+    # activation, where BIP 141's forms apply.
+    ok, why = verdict(tx_with(b"", wit,
+                              second=(b"\x51", wit)))
+    assert not ok and "witness" in why, why
+    ok, why = verdict(tx_with(b"\x51", wit), expected=None)
+    assert not ok and "witness" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=tx_with(b"\x51", wit))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose input "
+            "carries a witness beside an OP_1 scriptSig")
+    # Shapes that still verify: native (empty
+    # scriptSig), nested v0 and v1 programs pushed,
+    # the shortest (2-byte) and longest (40-byte)
+    # programs, a PUSHDATA1 encoding of the push
+    # (left unjudged), and an empty witness beside
+    # any scriptSig in a SegWit serialization whose
+    # other input carries the witness.
+    for script_sig in (
+            b"",
+            bytes([len(v0_program)]) + v0_program,
+            bytes([len(b"\x51\x20" + b"\x22" * 32)])
+            + b"\x51\x20" + b"\x22" * 32,
+            b"\x04\x00\x02\x11\x11",
+            bytes([len(b"\x60\x28" + b"\x33" * 40)])
+            + b"\x60\x28" + b"\x33" * 40,
+            b"\x4c" + bytes([len(v0_program)]) + v0_program):
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert ok, why
+    ok, why = verdict(tx_with(b"\x51", [],
+                              second=(b"", wit)))
+    assert ok, why
