@@ -3627,28 +3627,100 @@ def _checksig_known_false(signature, public_key) -> bool:
 def _result_verified_true(script: bytes, pos: int) -> bool:
     """Does the code at `pos` require the top element true?
 
-    Rounds 75-76: `pos` is the byte just after a plain
+    Rounds 75-77: `pos` is the byte just after a plain
     OP_CHECKMULTISIG in a necessarily-executed branch, so
     the following bytes are its next opcodes, necessarily
-    executed in the same branch. A run of unary numeric
-    opcodes that only preserve or invert truthiness --
-    OP_NEGATE (0x8f), OP_ABS (0x90) and OP_0NOTEQUAL
-    (0x92) preserve it, OP_NOT (0x91) inverts it -- ending
-    in OP_VERIFY therefore succeeds only when the result
-    it consumes is true exactly when the OP_NOT count is
-    even (round 75's immediate OP_VERIFY is the empty
-    run). Anything else -- an odd OP_NOT count, OP_1ADD
-    turning a false result true, a push, a conditional --
-    is not read here and claims nothing.
+    executed in the same branch. The result it leaves is
+    canonical -- b"\\x01" or b"" -- so an adjacent consumer
+    built only from unary numeric opcodes and binary
+    numeric / equality opcodes against a pushed small
+    constant (OP_0, OP_1NEGATE, OP_1..OP_16) is decidable
+    exactly: simulate it on both canonical results and
+    read whether it succeeds -- at its closing OP_VERIFY,
+    OP_NUMEQUALVERIFY or OP_EQUALVERIFY -- only in the
+    true case. Round 75's immediate OP_VERIFY and round
+    76's truth-preserving unary run are the smallest
+    cases; round 77 adds the constant consumers
+    (OP_1 OP_BOOLAND OP_VERIFY, OP_0 OP_BOOLOR OP_VERIFY,
+    OP_1 OP_NUMEQUALVERIFY, OP_1 OP_EQUALVERIFY, ...),
+    which the truthiness-only reading could not see.
+    Anything else -- a data push, a stack move, a
+    conditional, a consumer that also succeeds on the
+    false result (an odd OP_NOT count, OP_1ADD turning
+    false truthy, OP_1 OP_BOOLOR) or one that fails on
+    both -- is not read here and claims nothing.
     """
-    inverted = False
-    while pos < len(script) and script[pos] in (
-            0x8F, 0x90, 0x91, 0x92):
-        if script[pos] == 0x91:  # OP_NOT
-            inverted = not inverted
-        pos += 1
-    return (not inverted and pos < len(script)
-            and script[pos] == _OP_VERIFY)
+    # The two canonical results, true case first.
+    cases = [b"\x01", b""]
+    while pos < len(script):
+        opcode = script[pos]
+        if opcode == _OP_VERIFY:
+            return (_cast_to_bool(cases[0])
+                    and not _cast_to_bool(cases[1]))
+        if opcode in _UNARY_NUMERIC_OPCODES:
+            values = [_script_num_decode(case)
+                      for case in cases]
+            results = {
+                0x8B: [v + 1 for v in values],
+                0x8C: [v - 1 for v in values],
+                0x8F: [-v for v in values],
+                0x90: [abs(v) for v in values],
+                0x91: [int(v == 0) for v in values],
+                0x92: [int(v != 0) for v in values],
+            }[opcode]
+            cases = [_script_num_encode(v) for v in results]
+            pos += 1
+            continue
+        if opcode == 0x00:
+            constant = b""
+        elif opcode == 0x4F:  # OP_1NEGATE
+            constant = b"\x81"
+        elif 0x51 <= opcode <= _OP_16:
+            constant = bytes([opcode - 0x50])
+        else:
+            return False
+        if pos + 1 >= len(script):
+            return False
+        consumer = script[pos + 1]
+        if consumer in (_OP_EQUAL, _OP_EQUALVERIFY):
+            equal = [case == constant for case in cases]
+            if consumer == _OP_EQUALVERIFY:
+                return equal[0] and not equal[1]
+            cases = [b"\x01" if eq else b"" for eq in equal]
+        elif consumer in _BINARY_NUMERIC_OPCODES:
+            a_values = [_script_num_decode(case)
+                        for case in cases]
+            b_value = _script_num_decode(constant)
+            if consumer == 0x9D:  # OP_NUMEQUALVERIFY
+                equal = [a == b_value for a in a_values]
+                return equal[0] and not equal[1]
+            results = {
+                0x93: [a + b_value for a in a_values],
+                0x94: [a - b_value for a in a_values],
+                0x9A: [int(a != 0 and b_value != 0)
+                       for a in a_values],
+                0x9B: [int(a != 0 or b_value != 0)
+                       for a in a_values],
+                0x9C: [int(a == b_value) for a in a_values],
+                0x9E: [int(a != b_value) for a in a_values],
+                0x9F: [int(a < b_value) for a in a_values],
+                0xA0: [int(a > b_value) for a in a_values],
+                0xA1: [int(a <= b_value) for a in a_values],
+                0xA2: [int(a >= b_value) for a in a_values],
+                0xA3: [min(a, b_value) for a in a_values],
+                0xA4: [max(a, b_value) for a in a_values],
+            }[consumer]
+            # A value past the 4-byte script-number limit
+            # fails the next numeric opcode in ways this
+            # reading does not model; claim nothing.
+            if any(len(_script_num_encode(v)) > 4
+                   for v in results):
+                return False
+            cases = [_script_num_encode(v) for v in results]
+        else:
+            return False
+        pos += 2
+    return False
 
 
 def _known_stack_step(opcode: int, pushed, main: list,
@@ -4828,7 +4900,7 @@ def _script_sig_limit_violation(
                     tx_locktime=tx_locktime,
                     input_sequence=input_sequence,
                     sighash_single_bug=sighash_single_bug,
-                    # Rounds 75-76: the bytes after a
+                    # Rounds 75-77: the bytes after a
                     # plain CHECKMULTISIG are its next
                     # opcodes, necessarily executed in
                     # this same branch; a following run
