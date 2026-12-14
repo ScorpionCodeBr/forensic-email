@@ -7207,21 +7207,25 @@ def test_anchor_witness_form_rejects():
             "embed_anchor built an anchor whose input "
             "carries a witness beside an OP_1 scriptSig")
     # Shapes that still verify: native (empty
-    # scriptSig), nested v0 and v1 programs pushed,
-    # the shortest (2-byte, version 1) and longest
-    # (40-byte) programs, a PUSHDATA1 encoding of the push
-    # (left unjudged), and an empty witness beside
-    # any scriptSig in a SegWit serialization whose
-    # other input carries the witness.
+    # scriptSig), nested v1 programs pushed, the
+    # shortest (2-byte, version 1) and longest
+    # (40-byte) programs, a PUSHDATA1 encoding of the
+    # push (left unjudged), and an empty witness
+    # beside any scriptSig in a SegWit serialization
+    # whose other input carries the witness. (A
+    # nested v0 program beside this witness no
+    # longer verifies since round 69 reads the
+    # witness contents bound to it.)
+    v1_program = b"\x51\x14" + b"\x11" * 20
     for script_sig in (
             b"",
-            bytes([len(v0_program)]) + v0_program,
+            bytes([len(v1_program)]) + v1_program,
             bytes([len(b"\x51\x20" + b"\x22" * 32)])
             + b"\x51\x20" + b"\x22" * 32,
             b"\x04\x51\x02\x11\x11",
             bytes([len(b"\x60\x28" + b"\x33" * 40)])
             + b"\x60\x28" + b"\x33" * 40,
-            b"\x4c" + bytes([len(v0_program)]) + v0_program):
+            b"\x4c" + bytes([len(v1_program)]) + v1_program):
         ok, why = verdict(tx_with(script_sig, wit))
         assert ok, why
     ok, why = verdict(tx_with(b"\x51", [],
@@ -7323,18 +7327,171 @@ def test_anchor_nested_v0_program_length_rejects():
         raise AssertionError(
             "embed_anchor built an anchor with a nested "
             "version-0 program of 21 bytes")
-    # Still verify: nested v0 at exactly 20 and 32,
-    # nested future versions at lengths v0 forbids
-    # (no v0 length rule applies to them here), the
-    # native form (no program exposed to judge), and
-    # an empty witness beside the same scriptSig --
-    # without a witness the push need not be a
-    # redeemScript at all.
-    for script_sig in (nested(0x00, 20), nested(0x00, 32),
-                       nested(0x51, 2), nested(0x51, 21),
+    # Still verify: nested future versions at
+    # lengths v0 forbids (no v0 length rule applies
+    # to them here), the native form (no program
+    # exposed to judge), and an empty witness beside
+    # the same scriptSig -- without a witness the
+    # push need not be a redeemScript at all. (Nested
+    # v0 at exactly 20 and 32 beside this witness no
+    # longer verifies since round 69 reads the
+    # witness contents bound to the program; round
+    # 69's test carries the matching-contents forms.)
+    for script_sig in (nested(0x51, 2), nested(0x51, 21),
                        nested(0x60, 40), b""):
         ok, why = verdict(tx_with(script_sig, wit))
         assert ok, why
     ok, why = verdict(tx_with(nested(0x00, 21), [],
                               second=(b"", wit)))
+    assert ok, why
+
+
+def test_anchor_nested_v0_witness_contents_rejects():
+    # Round 69: rounds 67-68 read the witness form
+    # and the nested program's version-0 length, but
+    # never the witness contents BIP 141 binds to
+    # that program. A 20-byte program (P2WPKH)
+    # requires exactly 2 witness items (each at most
+    # 520 bytes), the HASH160 of the second (the
+    # public key) matching the program. A 32-byte
+    # program (P2WSH) requires the last item to be a
+    # witnessScript of at most 10,000 bytes whose
+    # SHA256 matches the program, the preceding stack
+    # items each at most 520 bytes. The nested form
+    # puts the program in the scriptSig, so all of it
+    # is decidable from the anchor bytes alone.
+    # Reproduced before the fix: a 1-item and a
+    # 3-item P2WPKH witness, a public key whose
+    # HASH160 misses the program, and a witnessScript
+    # whose SHA256 misses its program each verified
+    # as included with an honest branch.
+    from merkle_demo import (_ripemd160, anchor_root,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def varint(n):
+        if n < 0xFD:
+            return bytes([n])
+        if n <= 0xFFFF:
+            return b"\xfd" + n.to_bytes(2, "little")
+        return b"\xfe" + n.to_bytes(4, "little")
+
+    def tx_with(script_sig, witness_items, second=None):
+        inputs = [(script_sig, witness_items)]
+        if second is not None:
+            inputs.append(second)
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + varint(len(inputs))
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + varint(len(sig)) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += varint(len(wit))
+            for item in wit:
+                raw += varint(len(item)) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def nested(program):
+        return bytes([len(program)]) + program
+
+    def hash160(data):
+        return _ripemd160(hashlib.sha256(data).digest())
+
+    pubkey = b"\x02" + _GENERATOR_X
+    p2wpkh = nested(b"\x00\x14" + hash160(pubkey))
+    witness_script = b"\x51"  # OP_1
+    p2wsh = nested(b"\x00\x20"
+                   + hashlib.sha256(witness_script).digest())
+    sig = b"\x30" * 71
+    rejecting = [
+        (p2wpkh, [sig]),                # 1 item, not 2
+        (p2wpkh, [sig, pubkey, sig]),   # 3 items, not 2
+        # Public key whose HASH160 misses the program.
+        (p2wpkh, [sig, b"\x02" + b"\x22" * 32]),
+        (p2wpkh, [b"\x30" * 521, pubkey]),   # item > 520
+        (p2wpkh, [sig, b"\x02" * 521]),      # item > 520
+        # witnessScript whose SHA256 misses the program.
+        (p2wsh, [b"\x52"]),
+        (p2wsh, [b"\x01", b"\x52"]),
+        # Stack item over 520 before a matching script.
+        (p2wsh, [b"\x01" * 521, witness_script]),
+        # witnessScript over 10,000 bytes (its hash
+        # cannot match either, but the size alone
+        # already fails).
+        (p2wsh, [b"\x51" * 10_001]),
+    ]
+    for script_sig, wit in rejecting:
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert not ok and "witness" in why, why
+    # Unpinned and second input reject too.
+    ok, why = verdict(tx_with(p2wpkh, [sig]), expected=None)
+    assert not ok and "witness" in why, why
+    ok, why = verdict(tx_with(b"", [sig],
+                              second=(p2wsh, [b"\x52"])))
+    assert not ok and "witness" in why, why
+    # embed_anchor refuses to build it.
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root,
+            tx_bytes=tx_with(p2wsh, [b"\x52"]))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose "
+            "witnessScript misses its nested program")
+    # Still verify: matching P2WPKH contents (the
+    # signature itself is not read -- its sighash
+    # needs the spent output), matching P2WSH
+    # contents with stack items and with an empty
+    # witnessScript whose hash is the program,
+    # a nested future version with any witness (no
+    # contents rule here), the native form (no
+    # program exposed to match), and an empty witness
+    # beside the same scriptSig.
+    empty_script_program = nested(
+        b"\x00\x20" + hashlib.sha256(b"").digest())
+    for script_sig, wit in (
+            (p2wpkh, [sig, pubkey]),
+            (p2wpkh, [b"", pubkey]),
+            (p2wsh, [witness_script]),
+            (p2wsh, [b"\x01", witness_script]),
+            (empty_script_program, [b"\x01", b""]),
+            (nested(b"\x51\x14" + b"\x11" * 20), [sig]),
+            (b"", [sig])):
+        ok, why = verdict(tx_with(script_sig, wit))
+        assert ok, why
+    ok, why = verdict(tx_with(p2wpkh, [],
+                              second=(b"", [sig])))
     assert ok, why

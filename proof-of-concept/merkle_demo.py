@@ -5051,6 +5051,69 @@ def _witness_form_violation(txin: dict):
                     "version-0 witness program is 20 bytes "
                     "(P2WPKH) or 32 bytes (P2WSH) and any "
                     "other length must fail (BIP 141)")
+        if payload[0] == 0x00:
+            # Round 69: the nested program is in hand,
+            # so the witness contents BIP 141 binds to
+            # it are decidable too. A 20-byte program
+            # (P2WPKH) requires exactly 2 witness items
+            # (each at most 520 bytes), the HASH160 of
+            # the second (the public key) matching the
+            # program. A 32-byte program (P2WSH)
+            # requires the last item to be a
+            # witnessScript of at most 10,000 bytes
+            # whose SHA256 matches the program, the
+            # preceding stack items each at most 520
+            # bytes. The native form exposes no program
+            # to match against, and versions 1..16 carry
+            # no such contents rule here.
+            program = payload[2:]
+            witness = txin["witness"]
+            if len(program) == 20:
+                if len(witness) != 2:
+                    return ("carries a witness of "
+                            f"{len(witness)} item(s) beside "
+                            "a push of a 20-byte version-0 "
+                            "witness program (P2WPKH), but "
+                            "that witness must consist of "
+                            "exactly 2 items, a signature "
+                            "and a public key (BIP 141)")
+                if any(len(item) > 520 for item in witness):
+                    return ("carries a witness item over "
+                            "520 bytes beside a push of a "
+                            "20-byte version-0 witness "
+                            "program (P2WPKH), but each of "
+                            "its 2 witness items is at most "
+                            "520 bytes (BIP 141)")
+                if _ripemd160(hashlib.sha256(
+                        witness[1]).digest()) != program:
+                    return ("carries a witness whose "
+                            "second item's HASH160 does not "
+                            "match the 20-byte version-0 "
+                            "witness program (P2WPKH) pushed "
+                            "in its scriptSig (BIP 141)")
+            else:  # 32-byte program (P2WSH)
+                if len(witness[-1]) > 10_000:
+                    return ("carries a witnessScript over "
+                            "10,000 bytes beside a push of "
+                            "a 32-byte version-0 witness "
+                            "program (P2WSH), but the "
+                            "witnessScript is at most 10,000 "
+                            "bytes (BIP 141)")
+                if any(len(item) > 520
+                       for item in witness[:-1]):
+                    return ("carries a witness stack item "
+                            "over 520 bytes beside a push "
+                            "of a 32-byte version-0 witness "
+                            "program (P2WSH), but each stack "
+                            "item before the witnessScript "
+                            "is at most 520 bytes (BIP 141)")
+                if hashlib.sha256(
+                        witness[-1]).digest() != program:
+                    return ("carries a witness whose last "
+                            "item's SHA256 does not match "
+                            "the 32-byte version-0 witness "
+                            "program (P2WSH) pushed in its "
+                            "scriptSig (BIP 141)")
         return None  # P2SH witness program form
     return ("carries a non-empty witness beside a scriptSig "
             "that is neither empty (the native witness "
@@ -5377,7 +5440,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # no spend type at all (BIP 141).
     # Round 68 joins them: a nested version-0
     # witness program of a length other than 20 or
-    # 32 bytes must fail (BIP 141).
+    # 32 bytes must fail (BIP 141). Round 69 joins
+    # them: the witness contents bound to a nested
+    # version-0 program -- exactly 2 items with a
+    # HASH160-matching public key (P2WPKH), or a
+    # SHA256-matching witnessScript (P2WSH), with
+    # BIP 141's item size caps -- are read too.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
