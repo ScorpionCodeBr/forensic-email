@@ -3627,7 +3627,7 @@ def _checksig_known_false(signature, public_key) -> bool:
 def _result_verified_true(script: bytes, pos: int) -> bool:
     """Does the code at `pos` require the top element true?
 
-    Rounds 75-79: `pos` is the byte just after a plain
+    Rounds 75-80: `pos` is the byte just after a plain
     OP_CHECKMULTISIG in a necessarily-executed branch, so
     the following bytes are its next opcodes, necessarily
     executed in the same branch. The result it leaves is
@@ -3669,56 +3669,158 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     x in [1, 2); OP_0 OP_0 OP_ROT OP_WITHIN OP_VERIFY
     reads it as the exclusive upper bound), and the
     hash opcodes, whose digest of a known element is
-    known (OP_SHA256 <sha256(b"\\x01")> OP_EQUALVERIFY,
+    known (OP_SHA256 <sha256(b"\x01")> OP_EQUALVERIFY,
     and likewise OP_RIPEMD160 / OP_SHA1 / OP_HASH160 /
     OP_HASH256; a verifying opcode on a digest that
     succeeds in both cases, e.g. OP_DUP OP_SHA256
     OP_SIZE <32> OP_NUMEQUALVERIFY OP_DROP, is popped
     and the simulation continues to the OP_VERIFY on
-    the result). Anything the simulation
+    the result). Round 81 follows execution itself: the
+    no-op forms (OP_NOP, OP_CODESEPARATOR, OP_NOP1 /
+    OP_NOP4..OP_NOP10) leave both simulated stacks
+    untouched, so OP_NOP OP_VERIFY requires truth
+    exactly as the bare OP_VERIFY does, and a
+    conditional opened on a simulated element is
+    tracked per case -- OP_IF OP_1 OP_ELSE OP_RETURN
+    OP_ENDIF OP_VERIFY and OP_NOTIF OP_RETURN OP_ENDIF
+    OP_1 OP_VERIFY succeed only in the true case,
+    because the executed-failure opcode (OP_RETURN and
+    the reserved forms, round 48) executes only in the
+    false case; a repeated OP_ELSE toggles its level
+    as the interpreter does, a conditional inside a
+    branch dead in both cases is still tracked for
+    nesting while its body changes nothing, and a
+    verifying opcode inside a branch counts only for
+    the case that executes it. Anything the simulation
     cannot follow exactly also claims nothing: a stack
-    move, consumer or OP_FROMALTSTACK reaching below
-    the simulated stack into elements this reading does
-    not know (OP_SWAP or OP_2DUP on the bare result,
-    OP_DROP discarding it and verifying what lay below,
-    OP_IFDUP OP_DROP OP_VERIFY), a conditional,
-    OP_DEPTH (the depth below is unknown), a truncated
-    push, or a numeric operand or result past the
-    4-byte script-number limit -- that operand fails
-    execution in both cases, a different reading.
+    move, consumer, conditional test or
+    OP_FROMALTSTACK reaching below the simulated stack
+    into elements this reading does not know (OP_SWAP
+    or OP_2DUP on the bare result, OP_DROP discarding
+    it and verifying what lay below, OP_IFDUP OP_DROP
+    OP_VERIFY), an OP_ELSE / OP_ENDIF closing a
+    conditional opened before the form, OP_DEPTH (the
+    depth below is unknown), a truncated push, or a
+    numeric operand or result past the 4-byte
+    script-number limit -- that operand fails execution
+    in both cases, a different reading.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
     # empty in the simulation, so an OP_FROMALTSTACK
     # before any OP_TOALTSTACK reaches unknown elements
-    # below and claims nothing.
+    # below and claims nothing. Round 81: each case also
+    # carries its own conditional stack, as the
+    # interpreter's vfExec; a case executes exactly when
+    # every level on it is true.
     stacks = [[b"\x01"], [b""]]
     alts: list = [[], []]
+    conds: list = [[], []]
     while pos < len(script):
         if any(len(stack) + len(alt) > _MAX_STACK_SIZE
                for stack, alt in zip(stacks, alts)):
             return False
         opcode = script[pos]
         pos += 1
-        if opcode == _OP_VERIFY:
-            if any(not stack for stack in stacks):
+        executing = [all(cond) for cond in conds]
+        if opcode in (_OP_IF, _OP_NOTIF):
+            for i in range(2):
+                if not executing[i]:
+                    # A conditional inside a dead branch
+                    # still opens a level; its test
+                    # element is not spent.
+                    conds[i].append(False)
+                    continue
+                if not stacks[i]:
+                    return False
+                taken = _cast_to_bool(stacks[i].pop())
+                if opcode == _OP_NOTIF:
+                    taken = not taken
+                conds[i].append(taken)
+            continue
+        if opcode == _OP_ELSE:
+            if not conds[0]:
                 return False
-            passes = [_cast_to_bool(stack[-1])
-                      for stack in stacks]
+            for cond in conds:
+                cond[-1] = not cond[-1]
+            continue
+        if opcode == _OP_ENDIF:
+            if not conds[0]:
+                return False
+            for cond in conds:
+                cond.pop()
+            continue
+        if opcode in _EXECUTED_FAILURE_OPCODES:
+            # Round 81: OP_RETURN / the reserved forms
+            # fail only the case that executes them.
+            if executing == [False, True]:
+                return True
+            if any(executing):
+                return False
+            continue
+        if opcode in (0x61, 0xAB, 0xB0, 0xB3, 0xB4, 0xB5,
+                      0xB6, 0xB7, 0xB8, 0xB9):
+            # OP_NOP, OP_CODESEPARATOR, OP_NOP1 and
+            # OP_NOP4..OP_NOP10 move nothing.
+            continue
+        if opcode == 0x00:
+            constant = b""
+        elif opcode == 0x4F:  # OP_1NEGATE
+            constant = b"\x81"
+        elif 0x51 <= opcode <= _OP_16:
+            constant = bytes([opcode - 0x50])
+        elif 0x01 <= opcode <= 0x4B:  # direct data push
+            if pos + opcode > len(script):
+                return False
+            constant = script[pos:pos + opcode]
+            pos += opcode
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                return False
+            size = int.from_bytes(
+                script[pos:pos + width], "little")
+            if pos + width + size > len(script):
+                return False
+            constant = script[pos + width:
+                              pos + width + size]
+            pos += width + size
+        else:
+            constant = None
+        if constant is not None:
+            for i in range(2):
+                if executing[i]:
+                    stacks[i].append(constant)
+            continue
+        if not any(executing):
+            # Dead in both cases: a single-byte opcode
+            # here changes nothing either case can see.
+            continue
+        if opcode == _OP_VERIFY:
+            if any(executing[i] and not stacks[i]
+                   for i in range(2)):
+                return False
+            passes = [not executing[i]
+                      or _cast_to_bool(stacks[i][-1])
+                      for i in range(2)]
             if passes == [True, False]:
                 return True
             if passes != [True, True]:
                 return False
-            for stack in stacks:
-                stack.pop()
+            for i in range(2):
+                if executing[i]:
+                    stacks[i].pop()
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
-            if any(not stack or len(stack[-1]) > 4
-                   for stack in stacks):
+            if any(executing[i] and (not stacks[i]
+                                     or len(stacks[i][-1]) > 4)
+                   for i in range(2)):
                 return False
-            for stack in stacks:
-                value = _script_num_decode(stack.pop())
-                stack.append(_script_num_encode({
+            for i in range(2):
+                if not executing[i]:
+                    continue
+                value = _script_num_decode(stacks[i].pop())
+                stacks[i].append(_script_num_encode({
                     0x8B: value + 1, 0x8C: value - 1,
                     0x8F: -value, 0x90: abs(value),
                     0x91: int(value == 0),
@@ -3726,39 +3828,49 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 }[opcode]))
             continue
         if opcode in (_OP_EQUAL, _OP_EQUALVERIFY):
-            if any(len(stack) < 2 for stack in stacks):
+            if any(executing[i] and len(stacks[i]) < 2
+                   for i in range(2)):
                 return False
-            equal = [stack[-2] == stack[-1]
-                     for stack in stacks]
+            equal = [not executing[i]
+                     or stacks[i][-2] == stacks[i][-1]
+                     for i in range(2)]
             if opcode == _OP_EQUALVERIFY:
                 if equal == [True, False]:
                     return True
                 if equal != [True, True]:
                     return False
-                for stack in stacks:
-                    del stack[-2:]
+                for i in range(2):
+                    if executing[i]:
+                        del stacks[i][-2:]
             else:
-                for stack, eq in zip(stacks, equal):
-                    del stack[-2:]
-                    stack.append(b"\x01" if eq else b"")
+                for i in range(2):
+                    if not executing[i]:
+                        continue
+                    del stacks[i][-2:]
+                    stacks[i].append(
+                        b"\x01" if equal[i] else b"")
             continue
         if opcode in _BINARY_NUMERIC_OPCODES:
-            if any(len(stack) < 2
-                   or len(stack[-2]) > 4
-                   or len(stack[-1]) > 4
-                   for stack in stacks):
+            if any(executing[i] and (len(stacks[i]) < 2
+                                     or len(stacks[i][-2]) > 4
+                                     or len(stacks[i][-1]) > 4)
+                   for i in range(2)):
                 return False
-            pairs = [(_script_num_decode(stack[-2]),
-                      _script_num_decode(stack[-1]))
-                     for stack in stacks]
+            pairs = [(_script_num_decode(stacks[i][-2]),
+                      _script_num_decode(stacks[i][-1]))
+                     if executing[i] else (0, 0)
+                     for i in range(2)]
             if opcode == 0x9D:  # OP_NUMEQUALVERIFY
-                equal = [a == b for a, b in pairs]
+                equal = [not executing[i]
+                         or pairs[i][0] == pairs[i][1]
+                         for i in range(2)]
                 if equal == [True, False]:
                     return True
                 if equal != [True, True]:
                     return False
-                for stack in stacks:
-                    del stack[-2:]
+                for i in range(2):
+                    if executing[i]:
+                        del stacks[i][-2:]
                 continue
             results = [{
                 0x93: a + b, 0x94: a - b,
@@ -3772,28 +3884,35 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             # A value past the 4-byte script-number limit
             # fails the next numeric opcode in ways this
             # reading does not model; claim nothing.
-            if any(len(_script_num_encode(v)) > 4
-                   for v in results):
+            if any(executing[i]
+                   and len(_script_num_encode(results[i])) > 4
+                   for i in range(2)):
                 return False
-            for stack, value in zip(stacks, results):
-                del stack[-2:]
-                stack.append(_script_num_encode(value))
+            for i in range(2):
+                if not executing[i]:
+                    continue
+                del stacks[i][-2:]
+                stacks[i].append(
+                    _script_num_encode(results[i]))
             continue
         if opcode == _OP_WITHIN:
             # Round 80: x min max -> min <= x < max, all
             # three operands simulated; an operand past
             # the 4-byte script-number limit fails in
             # both cases and claims nothing.
-            if any(len(stack) < 3
-                   or any(len(e) > 4 for e in stack[-3:])
-                   for stack in stacks):
+            if any(executing[i] and (len(stacks[i]) < 3
+                                     or any(len(e) > 4
+                                            for e in stacks[i][-3:]))
+                   for i in range(2)):
                 return False
-            for stack in stacks:
+            for i in range(2):
+                if not executing[i]:
+                    continue
                 x, low, high = (
                     _script_num_decode(e)
-                    for e in stack[-3:])
-                del stack[-3:]
-                stack.append(
+                    for e in stacks[i][-3:])
+                del stacks[i][-3:]
+                stacks[i].append(
                     b"\x01" if low <= x < high else b"")
             continue
         if opcode in _HASH_OPCODES:
@@ -3801,12 +3920,14 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             # known; an element past the 520-byte stack
             # element limit could not have been pushed,
             # so it claims nothing here.
-            if any(not stack or len(stack[-1]) > 520
-                   for stack in stacks):
+            if any(executing[i] and (not stacks[i]
+                                     or len(stacks[i][-1]) > 520)
+                   for i in range(2)):
                 return False
-            for stack in stacks:
-                stack.append(_hash_opcode_digest(
-                    opcode, stack.pop()))
+            for i in range(2):
+                if executing[i]:
+                    stacks[i].append(_hash_opcode_digest(
+                        opcode, stacks[i].pop()))
             continue
         # Round 79: stack moves, simulated exactly while
         # every element they touch is in the simulated
@@ -3824,17 +3945,25 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 0x7C: 2, 0x7D: 2, 0x82: 1,
                 _OP_TOALTSTACK: 1, _OP_FROMALTSTACK: 0,
             }[opcode]
-            if any(len(stack) < needed for stack in stacks):
+            if any(executing[i] and len(stacks[i]) < needed
+                   for i in range(2)):
                 return False
             if opcode == _OP_FROMALTSTACK and any(
-                    not alt for alt in alts):
+                    executing[i] and not alts[i]
+                    for i in range(2)):
                 return False
             if opcode in (_OP_PICK, _OP_ROLL) and any(
-                    len(stack[-1]) > 4
-                    or not 0 <= _script_num_decode(stack[-1])
-                    < len(stack) - 1 for stack in stacks):
+                    executing[i] and (
+                        len(stacks[i][-1]) > 4
+                        or not 0 <= _script_num_decode(
+                            stacks[i][-1])
+                        < len(stacks[i]) - 1)
+                    for i in range(2)):
                 return False
-            for stack, alt in zip(stacks, alts):
+            for i in range(2):
+                if not executing[i]:
+                    continue
+                stack, alt = stacks[i], alts[i]
                 if opcode == 0x6D:  # OP_2DROP
                     del stack[-2:]
                 elif opcode == 0x6E:  # OP_2DUP
@@ -3878,32 +4007,7 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
                 else:  # OP_FROMALTSTACK
                     stack.append(alt.pop())
             continue
-        if opcode == 0x00:
-            constant = b""
-        elif opcode == 0x4F:  # OP_1NEGATE
-            constant = b"\x81"
-        elif 0x51 <= opcode <= _OP_16:
-            constant = bytes([opcode - 0x50])
-        elif 0x01 <= opcode <= 0x4B:  # direct data push
-            if pos + opcode > len(script):
-                return False
-            constant = script[pos:pos + opcode]
-            pos += opcode
-        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
-            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
-            if pos + width > len(script):
-                return False
-            size = int.from_bytes(
-                script[pos:pos + width], "little")
-            if pos + width + size > len(script):
-                return False
-            constant = script[pos + width:
-                              pos + width + size]
-            pos += width + size
-        else:
-            return False
-        for stack in stacks:
-            stack.append(constant)
+        return False
     return False
 
 
