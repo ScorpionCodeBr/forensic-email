@@ -3643,7 +3643,8 @@ def _unknown_element(element) -> bool:
     return element is None or element is _CANONICAL_UNKNOWN
 
 
-def _false_result_fails(script: bytes, pos: int) -> bool:
+def _false_result_fails(script: bytes, pos: int,
+                        _state=None, _forks: int = 6) -> bool:
     """Does the code at `pos` necessarily fail on a false top?
 
     Rounds 75-80: `pos` is the byte just after a plain
@@ -3807,8 +3808,20 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
     OP_0NOTEQUAL, OP_ABS and OP_SIZE of one are canonical
     unknown again (the size is 0 or 1, pushed as b"" or
     b"\\x01"), while a result set leaving {0, 1} (OP_1ADD,
-    OP_NEGATE, OP_ADD of two), a digest of one, and a
-    conditional testing one still claim nothing. Anything the
+    OP_NEGATE, OP_ADD of two) and a digest of one still
+    claim nothing. Round 88 forks a conditional testing
+    an element of undecided truthiness -- a canonical
+    unknown result, unknown bytes (a digest of one), or
+    a depth element at offset 0 -- over every assignment
+    of the undecided cases: OP_IF OP_RETURN OP_ELSE
+    OP_RETURN OP_ENDIF on one, a returning taken branch
+    falling through to OP_VERIFY on the false result,
+    and nested unknown conditionals whose every leaf
+    returns all fail the false case either way, while a
+    branch the false case may survive still claims
+    nothing; the fork budget (six undecided cases) caps
+    the exploration, and past it the reading claims
+    nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -3830,10 +3843,15 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
     # also alive or dead -- the true case may fail at a
     # followed opcode while the false case runs on, and
     # only the false case's necessary failure claims.
-    stacks = [[b"\x01"], [b""]]
-    alts: list = [[], []]
-    conds: list = [[], []]
-    alive = [True, True]
+    if _state is None:
+        stacks = [[b"\x01"], [b""]]
+        alts: list = [[], []]
+        conds: list = [[], []]
+        alive = [True, True]
+    else:
+        # Round 88: a forked simulation (below) resumes
+        # from the cloned state at the fork point.
+        stacks, alts, conds, alive = _state
     while pos < len(script):
         if alive[1] and len(stacks[1]) + len(alts[1]) \
                 > _MAX_STACK_SIZE:
@@ -3845,30 +3863,74 @@ def _false_result_fails(script: bytes, pos: int) -> bool:
         executing = [alive[i] and all(conds[i])
                      for i in range(2)]
         if opcode in (_OP_IF, _OP_NOTIF):
+            if any(executing[i] and not stacks[i]
+                   for i in range(2)):
+                return False
+            # Round 88: a conditional testing an element
+            # of undecided truthiness -- a canonical
+            # unknown result (round 85), unknown bytes
+            # (a digest of one), or a depth element at
+            # offset 0, whose unknown base decides it
+            # (round 82) -- branches either way, and
+            # that branch is the only unknown: fork the
+            # simulation over every assignment of the
+            # undecided cases and claim only when every
+            # fork necessarily fails the false case.
+            # `_forks` budgets the total undecided cases
+            # explored, so nested unknown conditionals
+            # cannot make the verifier explore
+            # exponentially many branches; past the
+            # budget the reading claims nothing.
+            undecided = [
+                i for i in range(2)
+                if executing[i] and (
+                    _unknown_element(stacks[i][-1])
+                    or (isinstance(stacks[i][-1], tuple)
+                        and stacks[i][-1][1] == 0))]
+            if undecided:
+                if len(undecided) > _forks:
+                    return False
+                for mask in range(1 << len(undecided)):
+                    fork_stacks = [list(s) for s in stacks]
+                    fork_alts = [list(a) for a in alts]
+                    fork_conds = [list(c) for c in conds]
+                    for i in range(2):
+                        if not executing[i]:
+                            # A conditional inside a dead
+                            # branch still opens a level;
+                            # its test element is not
+                            # spent.
+                            fork_conds[i].append(False)
+                            continue
+                        element = fork_stacks[i].pop()
+                        if i in undecided:
+                            taken = bool(
+                                mask >> undecided.index(i)
+                                & 1)
+                        elif isinstance(element, tuple):
+                            # Round 82: a depth at
+                            # offset >= 1 is necessarily
+                            # positive.
+                            taken = True
+                        else:
+                            taken = _cast_to_bool(element)
+                        if opcode == _OP_NOTIF:
+                            taken = not taken
+                        fork_conds[i].append(taken)
+                    if not _false_result_fails(
+                            script, pos,
+                            _state=(fork_stacks, fork_alts,
+                                    fork_conds, list(alive)),
+                            _forks=_forks - len(undecided)):
+                        return False
+                return True
             for i in range(2):
                 if not executing[i]:
-                    # A conditional inside a dead branch
-                    # still opens a level; its test
-                    # element is not spent.
                     conds[i].append(False)
                     continue
-                if not stacks[i]:
-                    return False
                 element = stacks[i].pop()
-                if _unknown_element(element):
-                    # Round 84: a conditional on an
-                    # unknown signature result branches
-                    # either way; not followed here.
-                    return False
-                if isinstance(element, tuple):
-                    # Round 82: a depth at offset >= 1 is
-                    # necessarily positive; at offset 0
-                    # the unknown base decides it.
-                    if element[1] == 0:
-                        return False
-                    taken = True
-                else:
-                    taken = _cast_to_bool(element)
+                taken = (True if isinstance(element, tuple)
+                         else _cast_to_bool(element))
                 if opcode == _OP_NOTIF:
                     taken = not taken
                 conds[i].append(taken)
