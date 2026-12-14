@@ -5282,9 +5282,10 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # honest branch. Hash and signature results stay unknown
     # placeholders, the timelock peeks stay uncharged
     # (era-dependent), tracking stops at a CHECKMULTISIG
-    # form (round 55 carries it through known conditionals),
-    # and an output script is not executed at creation, so
-    # those shapes still verify.
+    # form (round 55 carries it through known conditionals,
+    # round 56 through a known-count form), and an output
+    # script is not executed at creation, so those shapes
+    # still verify.
     from merkle_demo import (anchor_root,
                              build_op_return_anchor_transaction,
                              embed_anchor, header_at,
@@ -5376,13 +5377,16 @@ def test_anchor_scriptsig_known_stack_values_reject():
     # the decidable prefix still verify: a hash result
     # under OP_VERIFY, a 6-byte timelock peek operand, and
     # known-false shapes inside an unknown branch or after
-    # a CHECKMULTISIG form. (OP_1 OP_IF OP_0 OP_VERIFY
-    # OP_ENDIF was in this list until round 55 made the
-    # known branch decidable; it rejects there now.)
+    # a CHECKMULTISIG form with an unknown count. (OP_1
+    # OP_IF OP_0 OP_VERIFY OP_ENDIF was in this list until
+    # round 55 made the known branch decidable, and dummy
+    # / 0 / 0 OP_CHECKMULTISIG OP_0 OP_VERIFY until round
+    # 56 carried the known contents through a known-count
+    # form; both reject in their rounds now.)
     for script_sig in (b"\x51\xa8\x69",
                        b"\x06\x01\x02\x03\x04\x05\x06\xb1",
                        b"\x51\xa8\x63\x00\x69\x68",
-                       b"\x00\x00\x00\xae\x00\x69"):
+                       b"\x00\x00\x51\xaa\xae\x00\x69"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
     # The same bytes inside a push payload are data, and in
@@ -5509,6 +5513,118 @@ def test_anchor_scriptsig_known_conditional_branch_rejects():
     ok, why = verdict(with_scriptsig(b"\x04\x51\x63\x6a\x68"))
     assert ok, why
     for change in (b"\x51\x63\x6a\x68", b"\x51\x63\x75\x68"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        ok, why = verdict(tx)
+        assert ok, why
+
+
+def test_anchor_scriptsig_known_multisig_continuation_rejects():
+    # Round 56: a CHECKMULTISIG form whose counts are both
+    # known no longer ends the known-contents tracking --
+    # it pops exactly keys + signatures + 3 elements, the
+    # contents below survive, and the result is a known
+    # true when no signatures are required (the matching
+    # loop never runs) and an unknown placeholder
+    # otherwise; the VERIFY form pops the same count and
+    # pushes nothing. Reproduced before the fix: dummy /
+    # 0 / 0 OP_CHECKMULTISIG OP_DROP OP_0 OP_VERIFY, the
+    # same with OP_DROP OP_DROP, a known false below the
+    # form then OP_DROP OP_VERIFY, dummy / 0 / 0
+    # OP_CHECKMULTISIG OP_IF OP_RETURN OP_ENDIF, a 1-of-1
+    # form then OP_DROP OP_0 OP_VERIFY, a known false
+    # below a 1-of-1 OP_CHECKMULTISIGVERIFY then
+    # OP_VERIFY, and dummy / 0 / 0 OP_CHECKMULTISIGVERIFY
+    # OP_0 OP_VERIFY each verified as included with an
+    # honest branch. An unknown count still ends
+    # decidability, and an output script is not executed
+    # at creation, so those shapes still verify.
+    from merkle_demo import (anchor_root,
+                             build_op_return_anchor_transaction,
+                             embed_anchor, header_at,
+                             parse_bitcoin_transaction, restamp_block,
+                             simulated_chain, tx_merkle_branch,
+                             tx_merkle_root, verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_026
+
+    def verdict(tx):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height, chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain="bitcoin")
+
+    def with_scriptsig(script_sig, change=b"\x51"):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=change)
+        varint = bytes([len(script_sig)])
+        return tx[:41] + varint + script_sig + tx[42:]
+
+    def embed_refuses(tx):
+        try:
+            embed_anchor(
+                simulated_chain(height - 26, 1_700_000_000, 40),
+                height, root, tx_bytes=tx)
+        except ValueError:
+            return
+        raise AssertionError(
+            "embed_anchor built an anchor whose scriptSig "
+            "fails after a known-count CHECKMULTISIG form")
+
+    named = {
+        # 0-of-0 pushes a known true; dropping it leaves
+        # the known false for OP_VERIFY.
+        b"\x00\x00\x00\xae\x75\x00\x69": "OP_VERIFY",
+        # Exact depth after the form: one drop empties it.
+        b"\x00\x00\x00\xae\x75\x75": "OP_DROP",
+        # Contents below the form survive it.
+        b"\x00\x00\x00\x00\xae\x75\x69": "OP_VERIFY",
+        # The known true makes the branch decidable.
+        b"\x00\x00\x00\xae\x63\x6a\x68": "OP_RETURN",
+        # 1-of-1: unknown result, exact pop count.
+        b"\x00\x51\x51\x52\x51\xae\x75\x00\x69": "OP_VERIFY",
+        # VERIFY form: if the check passes, the known
+        # false below is what OP_VERIFY meets.
+        b"\x00\x00\x51\x51\x52\x51\xaf\x69": "OP_VERIFY",
+        b"\x00\x00\x00\xaf\x00\x69": "OP_VERIFY",
+    }
+    for script_sig, name in named.items():
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and name in why, why
+    embed_refuses(with_scriptsig(b"\x00\x00\x00\xae\x75\x75"))
+    embed_refuses(with_scriptsig(b"\x00\x00\x00\xae\x63\x6a\x68"))
+    # Shapes that still verify: the known true consumed
+    # exactly, the 1-of-1 result testing an unknown
+    # branch, and an unknown key count (hash result)
+    # ending decidability before a known-false shape.
+    for script_sig in (b"\x00\x00\x00\xae\x75",
+                       b"\x00\x00\x00\xae\x69",
+                       b"\x00\x51\x51\x52\x51\xae\x63\x6a\x68",
+                       b"\x00\x00\x51\xaa\xae\x00\x69"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    # The same bytes inside a push payload are data, and in
+    # the change output's scriptPubKey -- not executed at
+    # creation -- they still verify.
+    ok, why = verdict(with_scriptsig(b"\x06\x00\x00\x00\xae\x75\x75"))
+    assert ok, why
+    for change in (b"\x00\x00\x00\xae\x75\x75",
+                   b"\x00\x00\x00\xae\x63\x6a\x68"):
         tx = build_op_return_anchor_transaction(
             root, prev, change_value=1000, change_script=change)
         ok, why = verdict(tx)

@@ -2847,6 +2847,29 @@ _OP_DEPTH = 0x74
 # OP_0 OP_VERIFY OP_ENDIF, OP_1 OP_IF OP_DROP OP_ENDIF, and
 # OP_1 OP_IF OP_1 OP_IF 0xBA OP_ENDIF OP_ENDIF each verified
 # as included with an honest branch.
+# Round 56: a CHECKMULTISIG form whose counts are both
+# known no longer ends the known-contents tracking. It
+# pops exactly keys + signatures + 3 elements (the keys,
+# the signatures, both counts and the dummy), the
+# contents below survive untouched, and the result is a
+# known true when no signatures are required -- the
+# matching loop never runs -- and an unknown placeholder
+# otherwise, exactly like OP_CHECKSIG's result. The
+# VERIFY form pops the same count and pushes nothing;
+# if its check fails the script fails there, and if it
+# passes the known contents below are what runs next, so
+# a necessary failure after it is necessary either way.
+# Tracking still stops when either count is unknown,
+# where the pop count itself is undecidable. Reproduced
+# before the fix: scriptSigs carrying dummy / 0 / 0
+# OP_CHECKMULTISIG OP_DROP OP_0 OP_VERIFY, the same with
+# OP_DROP OP_DROP, a known false below the form then
+# OP_DROP OP_VERIFY, dummy / 0 / 0 OP_CHECKMULTISIG
+# OP_IF OP_RETURN OP_ENDIF, a 1-of-1 form then OP_DROP
+# OP_0 OP_VERIFY, a known false below a 1-of-1
+# OP_CHECKMULTISIGVERIFY then OP_VERIFY, and dummy / 0 /
+# 0 OP_CHECKMULTISIGVERIFY OP_0 OP_VERIFY each verified
+# as included with an honest branch.
 _MAX_SCRIPT_NUM_SIZE = 4
 _MAX_MULTISIG_KEYS = 20
 _UNARY_NUMERIC_OPCODES = {
@@ -2919,9 +2942,15 @@ def _known_stack_step(opcode: int, pushed, main: list,
     the exact depths. Returns (violation, still_known):
     a description when the known values make execution
     fail necessarily, and False once depth or values stop
-    being decidable here (CHECKMULTISIG form, OP_IFDUP on
-    an unknown top; conditionals are the caller's round-55
-    execution-state tracking and never reach this step).
+    being decidable here (a CHECKMULTISIG form with an
+    unknown count, OP_IFDUP on an unknown top;
+    conditionals are the caller's round-55 execution-state
+    tracking and never reach this step). Round 56: a
+    CHECKMULTISIG form with both counts known pops
+    exactly keys + signatures + 3, keeps the contents
+    below, and pushes a known true when no signatures
+    are required, an unknown placeholder otherwise (the
+    VERIFY form pushes nothing).
     Assumes the caller's minimum-depth check already
     passed, so the minimum-depth forms find their elements
     except where OP_IFDUP on a known false top made the
@@ -3145,6 +3174,19 @@ def _known_stack_step(opcode: int, pushed, main: list,
                             "can be there, a guaranteed "
                             "stack underflow that fails "
                             "script execution"), True
+                # Round 56: both counts known, so the pop
+                # count is exact and the contents below
+                # survive. No signatures required means
+                # the matching loop never runs and the
+                # result is a known true; otherwise it is
+                # an unknown placeholder. The VERIFY form
+                # pushes nothing -- if its check fails the
+                # script fails there either way.
+                del main[-needed:]
+                if opcode == _OP_CHECKMULTISIG:
+                    main.append(b"\x01" if sigs == 0
+                                else None)
+                return None, True
         return None, False
     # Anything else here (the NOP forms, OP_CODESEPARATOR,
     # the timelock peeks) leaves the known stacks unchanged.
@@ -3269,7 +3311,14 @@ def _script_sig_limit_violation(script: bytes) -> str | None:
     undefined opcodes and the known-value failures reject
     as at depth zero and the exact known depth prices
     underflow, while a necessarily unexecuted or unknown
-    branch claims nothing either way.
+    branch claims nothing either way. Round 56 carries
+    the known contents through a CHECKMULTISIG form with
+    both counts known: it pops exactly keys + signatures
+    + 3, the contents below survive, and the result is a
+    known true when no signatures are required, an
+    unknown placeholder otherwise (the VERIFY form
+    pushes nothing); an unknown count still ends
+    decidability, where the pop count itself is unknown.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
     exactly 1,000 still passes.
@@ -4252,7 +4301,7 @@ def embed_anchor(chain: list[dict], height: int, root: bytes,
                              "output")
         parsed_tx = parse_bitcoin_transaction(tx)
         anchor_txid = parsed_tx["txid"]
-        # Rounds 39-55: nor a block containing an
+        # Rounds 39-56: nor a block containing an
         # intrinsically invalid transaction (duplicate input,
         # output sum past the money cap, null outpoint, weight
         # leaving no room under the whole-block cap for the
@@ -4409,7 +4458,7 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
             return False, ("anchor transaction does not carry the "
                            "anchored root in exactly one canonical "
                            "OP_RETURN output"), False
-        # Rounds 39-55: inclusion is not intrinsic
+        # Rounds 39-56: inclusion is not intrinsic
         # validity either. Duplicate inputs, an output sum past
         # the money cap, a null outpoint, a weight leaving no
         # room under the whole-block cap for the
