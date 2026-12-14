@@ -7488,10 +7488,16 @@ def test_anchor_nested_v0_witness_contents_rejects():
     # beside the same scriptSig.
     empty_script_program = nested(
         b"\x00\x20" + hashlib.sha256(b"").digest())
+    # Round 72: a stack item beside OP_1 leaves two
+    # elements, not a single TRUE, so the with-stack
+    # form now carries a script that consumes it.
+    drop_script = b"\x75\x51"  # OP_DROP OP_1
+    p2wsh_drop = nested(
+        b"\x00\x20" + hashlib.sha256(drop_script).digest())
     for script_sig, wit in (
             (p2wpkh, [sig, pubkey]),
             (p2wsh, [witness_script]),
-            (p2wsh, [b"\x01", witness_script]),
+            (p2wsh_drop, [b"\x01", drop_script]),
             (empty_script_program, [b"\x01", b""]),
             (nested(b"\x51\x14" + b"\x11" * 20), [sig]),
             (b"", [sig])):
@@ -7787,4 +7793,171 @@ def test_anchor_nested_p2wpkh_strict_der_rejects():
     assert ok, why
     ok, why = verdict(tx_with(p2wpkh, [],
                               second=(b"", [strict])))
+    assert ok, why
+
+
+def test_anchor_nested_p2wsh_witness_script_execution_rejects():
+    # Round 72: round 69 matched a nested P2WSH
+    # witnessScript to its program by SHA256 but never
+    # read the script. BIP 141 then executes it with
+    # the remaining witness stack, and it must not
+    # fail and must result in exactly a single TRUE.
+    # Both script and initial stack are in hand, so
+    # the decidable reading rounds 45-66 built for
+    # scriptSigs applies whole. Reproduced before the
+    # fix, each beside a hash-matching nested program
+    # at pinned mainnet height 900,030: OP_0, an empty
+    # script on an empty stack, OP_1 OP_1 and a stack
+    # item beside OP_1 (dirty final stacks), OP_CAT,
+    # an executed OP_RETURN, an unbalanced OP_IF, 202
+    # non-push operations, a 521-byte push inside the
+    # script, OP_0 OP_VERIFY and an underflowing
+    # OP_DROP each verified as included (round 69's
+    # own still-verify list even carried the dirty
+    # stack-item-beside-OP_1 form).
+    from merkle_demo import (anchor_root, embed_anchor,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+
+    def verdict(tx, expected="bitcoin"):
+        chain = simulated_chain(height - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, height)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, height, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=height,
+                             chain="bitcoin")
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def varint(n):
+        if n < 0xFD:
+            return bytes([n])
+        if n <= 0xFFFF:
+            return b"\xfd" + n.to_bytes(2, "little")
+        return b"\xfe" + n.to_bytes(4, "little")
+
+    def tx_with(inputs):
+        raw = (2).to_bytes(4, "little") + b"\x00\x01" \
+            + varint(len(inputs))
+        for i, (sig, _wit) in enumerate(inputs):
+            raw += bytes([i + 7]) * 32 \
+                + (0).to_bytes(4, "little") \
+                + varint(len(sig)) + sig \
+                + (0xFFFFFFFD).to_bytes(4, "little")
+        raw += b"\x02" + (0).to_bytes(8, "little") \
+            + b"\x22\x6a\x20" + root \
+            + (1000).to_bytes(8, "little") + b"\x01\x51"
+        for _sig, wit in inputs:
+            raw += varint(len(wit))
+            for item in wit:
+                raw += varint(len(item)) + item
+        return raw + (0).to_bytes(4, "little")
+
+    def p2wsh(script, stack=()):
+        program = b"\x00\x20" \
+            + hashlib.sha256(script).digest()
+        return (bytes([len(program)]) + program,
+                list(stack) + [script])
+
+    def push(data):
+        return bytes([len(data)]) + data
+
+    pubkey = b"\x02" + _GENERATOR_X
+    strict = (bytes([0x30, 0x44, 0x02, 0x20])
+              + b"\x11" * 32
+              + bytes([0x02, 0x20]) + b"\x22" * 32
+              + b"\x01")
+    non_der = b"\x30" * 71
+    checksig = b"\xac"  # OP_CHECKSIG
+    rejecting = [
+        p2wsh(b"\x00"),                    # single FALSE
+        p2wsh(b""),                       # empty stack
+        p2wsh(b"\x51\x51"),               # dirty stack
+        p2wsh(b"\x51", [b"\x01"]),        # dirty stack
+        p2wsh(b"\x51\x7e"),               # OP_CAT disabled
+        p2wsh(b"\x6a"),                   # OP_RETURN
+        p2wsh(b"\x63\x51", [b"\x01"]),    # unbalanced IF
+        p2wsh(b"\x61" * 202 + b"\x51"),   # 202 operations
+        p2wsh(b"\x4d\x09\x02" + b"\x11" * 521
+              + b"\x75\x51"),             # 521-byte push
+        p2wsh(b"\x00\x69\x51"),           # OP_VERIFY false
+        p2wsh(b"\x75\x51"),               # underflow
+        # Non-DER signature in a CHECKSIG, era pinned.
+        p2wsh(push(non_der) + push(pubkey) + checksig),
+        # Impossible signature (empty) in a CHECKSIG.
+        p2wsh(push(b"") + push(pubkey) + checksig),
+    ]
+    for script_sig, wit in rejecting:
+        ok, why = verdict(tx_with([(script_sig, wit)]))
+        assert not ok and "witnessScript" in why, why
+    # Era-free forms reject unpinned and as a second
+    # input too; embed_anchor refuses to build one.
+    ok, why = verdict(tx_with([p2wsh(b"\x00")]),
+                      expected=None)
+    assert not ok and "witnessScript" in why, why
+    ok, why = verdict(tx_with([(b"", [strict]),
+                               p2wsh(b"\x51\x51")]))
+    assert not ok and "witnessScript" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=tx_with([p2wsh(b"\x00")]))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose "
+            "witnessScript leaves a single FALSE")
+    # Still verify: OP_1, a stack item consumed before
+    # OP_1, an empty script on a single TRUE stack
+    # item, a plausible CHECKSIG (its BIP 143 sighash
+    # needs the spent output's value, so the result
+    # is an unknown single element), the non-DER
+    # CHECKSIG unpinned (era unknown, as in round
+    # 65), a nested future version and the native
+    # form (no program exposed), and an empty witness
+    # beside the same scriptSig.
+    for script_sig, wit in (
+            p2wsh(b"\x51"),
+            p2wsh(b"\x75\x51", [b"\x09"]),
+            p2wsh(b"", [b"\x01"]),
+            p2wsh(push(strict) + push(pubkey) + checksig),
+            (bytes([34]) + b"\x51\x20" + b"\x11" * 32,
+             [b"\x00"]),
+            (b"", [b"\x00"])):
+        ok, why = verdict(tx_with([(script_sig, wit)]))
+        assert ok, why
+    ok, why = verdict(
+        tx_with([p2wsh(push(non_der) + push(pubkey)
+                       + checksig)]),
+        expected=None)
+    assert ok, why
+    # The legacy SIGHASH_SINGLE bug is not read here:
+    # as a third input (index 2, past the 2 outputs) a
+    # strict-DER SIGHASH_SINGLE signature in the
+    # witnessScript still verifies unread, because
+    # the BIP 143 sighash has no constant-1 case.
+    single = strict[:-1] + b"\x03"
+    ok, why = verdict(tx_with([
+        (b"", [strict]), (b"", [strict]),
+        p2wsh(push(single) + push(pubkey) + checksig)]))
+    assert ok, why
+    script_sig, _wit = p2wsh(b"\x00")
+    ok, why = verdict(tx_with([(script_sig, []),
+                               (b"", [strict])]))
     assert ok, why

@@ -4255,7 +4255,9 @@ def _script_sig_limit_violation(
         csv_enforced: bool = False,
         tx_version=None, tx_locktime=None,
         input_sequence=None,
-        sighash_single_bug: bool = False) -> str | None:
+        sighash_single_bug: bool = False,
+        initial_stack=(),
+        require_single_true: bool = False) -> str | None:
     """Execution-limit violation in one input scriptSig (round 45).
 
     Returns a description, or None within the limits: script
@@ -4374,22 +4376,34 @@ def _script_sig_limit_violation(
     decidability, where the pop count itself is unknown.
     A guaranteed depth past 1,000
     elements fails execution whatever output is spent;
-    exactly 1,000 still passes.
+    exactly 1,000 still passes. Round 72 runs the same
+    reading over a nested P2WSH witnessScript, whose
+    initial stack is the remaining witness items --
+    known exactly, unlike a scriptSig's empty start --
+    and, where `require_single_true`, whose execution
+    must result in exactly a single TRUE on the stack
+    (BIP 141): a fully tracked final stack of any
+    other depth, or a single known false, rejects,
+    while a final stack tracking could not follow
+    (an unknown branch, an unknown multisig count)
+    claims nothing.
     """
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
                 f"{_MAX_SCRIPT_SIZE}-byte script size limit")
     ops = 0
     conditional_depth = 0
-    guaranteed_stack = 0
+    # Round 72: a witnessScript starts from the witness
+    # stack items, known exactly; a scriptSig from empty.
+    guaranteed_stack = len(initial_stack)
     # Round 53: greatest reachable main/alt depths, decidable
     # until the first conditional or CHECKMULTISIG form.
-    main_stack_max = 0
+    main_stack_max = len(initial_stack)
     alt_stack_max = 0
     stack_depth_known = True
     # Round 54: exact known stack contents (bytes, or None
     # for a hash/signature result) until decidability ends.
-    known_main: list | None = []
+    known_main: list | None = list(initial_stack)
     known_alt: list = []
     # Round 55: execution state per conditional level --
     # True / False when the branch necessarily executes /
@@ -4668,6 +4682,22 @@ def _script_sig_limit_violation(
                 "open (OP_IF / OP_NOTIF without its OP_ENDIF), "
                 "an unbalanced conditional that fails script "
                 "execution")
+    if require_single_true and known_main is not None:
+        # Round 72: BIP 141 -- the witnessScript must not
+        # fail and must result in exactly a single TRUE.
+        # A tracked final stack decides that unless its
+        # single element is an unknown placeholder (a
+        # hash or signature result this reading cannot
+        # evaluate without the spent output).
+        if len(known_main) != 1:
+            return (f"leaves {len(known_main)} element"
+                    f"{'s' if len(known_main) != 1 else ''} "
+                    "on the stack, not exactly a single "
+                    "TRUE")
+        if (known_main[0] is not None
+                and not _cast_to_bool(known_main[0])):
+            return ("leaves a single FALSE on the stack, "
+                    "not exactly a single TRUE")
     return None
 
 
@@ -5028,7 +5058,14 @@ def _single_push_payload(script: bytes):
 
 
 def _witness_form_violation(txin: dict,
-                            dersig_enforced: bool = False):
+                            dersig_enforced: bool = False,
+                            nulldummy_enforced: bool = False,
+                            cltv_enforced: bool = False,
+                            csv_enforced: bool = False,
+                            tx_version=None, tx_locktime=None):
+    # Round 72 threads the pinned era and the
+    # transaction fields in for the witnessScript
+    # execution reading below.
     """Round 67: non-empty witness, impossible scriptSig."""
     if not txin["witness"]:
         return None
@@ -5188,6 +5225,51 @@ def _witness_form_violation(txin: dict,
                             "the 32-byte version-0 witness "
                             "program (P2WSH) pushed in its "
                             "scriptSig (BIP 141)")
+                # Round 72: matching the hash is not
+                # enough -- BIP 141 then executes the
+                # witnessScript with the remaining
+                # witness stack, and it must not fail
+                # and must result in exactly a single
+                # TRUE. Both the script and its initial
+                # stack are in hand, so the decidable
+                # prefix reading rounds 45-66 built for
+                # scriptSigs applies whole: limits,
+                # presence-failing and executed-failing
+                # opcodes, conditional balance,
+                # guaranteed underflow, known-value
+                # failures (impossible signatures and
+                # keys, strict DER and NULLDUMMY and
+                # the timelock peeks where the pinned
+                # era enforces them), and a tracked
+                # final stack that is not a single
+                # TRUE. The legacy SIGHASH_SINGLE bug
+                # is not read here: the BIP 143 sighash
+                # has no constant-1 case. A plausible
+                # signature against a real-point key
+                # still verifies unread -- its sighash
+                # needs the spent output's value.
+                violation = _script_sig_limit_violation(
+                    witness[-1],
+                    nulldummy_enforced=nulldummy_enforced,
+                    dersig_enforced=dersig_enforced,
+                    cltv_enforced=cltv_enforced,
+                    csv_enforced=csv_enforced,
+                    tx_version=tx_version,
+                    tx_locktime=tx_locktime,
+                    input_sequence=txin["sequence"],
+                    initial_stack=witness[:-1],
+                    require_single_true=True)
+                if violation is not None:
+                    return ("carries a witnessScript that "
+                            f"{violation}, beside a push "
+                            "of a 32-byte version-0 "
+                            "witness program (P2WSH) "
+                            "whose witnessScript is "
+                            "executed with the remaining "
+                            "witness stack and must not "
+                            "fail and must result in "
+                            "exactly a single TRUE "
+                            "(BIP 141)")
         return None  # P2SH witness program form
     return ("carries a non-empty witness beside a scriptSig "
             "that is neither empty (the native witness "
@@ -5524,7 +5606,10 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
     # nested P2WPKH witness, whose era-free
     # impossible signature/key forms reject. Round
     # 71 joins them: BIP 66 strict DER inside that
-    # same witness, era read as in round 65.
+    # same witness, era read as in round 65. Round
+    # 72 joins them: the execution of a matching
+    # nested P2WSH witnessScript from its known
+    # initial stack, single-TRUE result included.
     nulldummy_enforced = (
         chain_name == "signet"
         or (chain_name == "bitcoin" and _is_int(height)
@@ -5547,7 +5632,12 @@ def _anchor_tx_intrinsically_valid(parsed: dict, height=None,
         # a push of a witness program is no spend type
         # at all (BIP 141).
         witness_violation = _witness_form_violation(
-            txin, dersig_enforced=dersig_enforced)
+            txin, dersig_enforced=dersig_enforced,
+            nulldummy_enforced=nulldummy_enforced,
+            cltv_enforced=cltv_enforced,
+            csv_enforced=csv_enforced,
+            tx_version=parsed["version"],
+            tx_locktime=parsed["locktime"])
         if witness_violation is not None:
             return False, (f"anchor transaction input "
                            f"{witness_violation}, so no "
