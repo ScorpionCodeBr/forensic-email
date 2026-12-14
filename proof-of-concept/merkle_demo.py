@@ -3640,12 +3640,19 @@ _CANONICAL_UNKNOWN = object()
 # Round 100: an affine depth form is (kind, offset) with
 # kind "depth" / "negdepth" at coefficient +-1 and
 # "depth<k>" / "negdepth<k>" above that; its value is
-# coefficient * unknown base + signed offset. The
-# coefficient is capped at 31: 31 * 1,000 (the stack
-# limit bounding the base) + 1,000 (the offset cap) is
-# 32,000, inside the two-byte script-number encoding
-# rounds 92/97 rely on, while 32 could pass it.
-_MAX_AFFINE_COEFFICIENT = 31
+# coefficient * unknown base + signed offset. Round
+# 101: the coefficient is capped where the encoding
+# stays within the four-byte script-number limit
+# every numeric consumer imposes: 2,147,482 * 1,000
+# (the stack limit bounding the base) + 1,000 (the
+# offset cap) is 2,147,483,000, inside the four-byte
+# range (2,147,483,647), while one more could pass
+# it. At most four bytes is still neither a 33- nor
+# a 65-byte key and never strict DER (round 92), and
+# OP_SIZE forks over the exact sizes the coefficient
+# and offset admit (round 101, in the OP_SIZE
+# reading below).
+_MAX_AFFINE_COEFFICIENT = 2_147_482
 
 
 def _affine_form(element):
@@ -4047,7 +4054,25 @@ def _false_result_fails(script: bytes, pos: int,
     arithmetic against a canonical unknown
     result, and an affine form at offset 0
     verified, counted or used as an index still
-    claim nothing. Anything the
+    claim nothing. Round 101 reads every
+    coefficient the four-byte script-number limit
+    admits, magnitude up to 2,147,482 (that times a
+    base of at most 1,000 plus a 1,000 offset is
+    2,147,483,000, inside the four-byte range every
+    numeric consumer imposes; one more could pass
+    it): the affine arithmetic and every consumer
+    above are coefficient-agnostic, at most four
+    bytes is still neither key form and never
+    strict DER, and OP_SIZE forks over the exact
+    encoding sizes the coefficient, offset and a
+    base of 0..1,000 admit (a coefficient of 64 at
+    offset 1 sizes 1, 2 or 3 as the base decides, a
+    coefficient past 32,767 at offset 1 sizes 2, 3
+    or 4 -- never 1, which the step jumps over).
+    A coefficient past the cap, arithmetic against
+    a canonical unknown result, and an affine form
+    at offset 0 verified, counted or used as an
+    index still claim nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4571,7 +4596,10 @@ def _false_result_fails(script: bytes, pos: int,
                 # Round 100: a coefficient of
                 # magnitude up to 31 joins them (the
                 # two-byte bound above); magnitude
-                # 32 or more stays unread.
+                # 32 or more stays unread. Round
+                # 101: every coefficient the
+                # four-byte limit admits joins them
+                # (magnitude up to 2,147,482).
                 def _depth_binary(first, second):
                     if first is None or second is None:
                         # Round 84: only the verifying
@@ -4727,20 +4755,20 @@ def _false_result_fails(script: bytes, pos: int,
                                 return ("value", b"")
                         return ("value", _CANONICAL_UNKNOWN)
                     if opcode in (0x93, 0x94):
-                        # Rounds 98-100: affine
+                        # Rounds 98-101: affine
                         # arithmetic in the shared
                         # base. A surviving
-                        # coefficient of magnitude
-                        # 1..31 is an affine form of
-                        # that coefficient (only at
-                        # offset 0..1000, keeping the
-                        # two-byte encoding round 92
-                        # relies on: 31 times a base
-                        # of at most 1,000 plus
-                        # 1,000 is 32,000), 0 a known
-                        # constant; a coefficient of
-                        # magnitude 32 or more and
-                        # arithmetic against a
+                        # coefficient within the
+                        # four-byte cap is an affine
+                        # form of that coefficient
+                        # (only at offset 0..1000:
+                        # 2,147,482 times a base of
+                        # at most 1,000 plus 1,000
+                        # is 2,147,483,000, inside
+                        # the four-byte script-number
+                        # range), 0 a known constant;
+                        # a coefficient past the cap
+                        # and arithmetic against a
                         # canonical unknown result
                         # stay unread.
                         if first is _CANONICAL_UNKNOWN \
@@ -5147,7 +5175,10 @@ def _false_result_fails(script: bytes, pos: int,
                 # since the shared base can only
                 # narrow them. OP_SIZE of unknown
                 # bytes pushes unknown bytes, handled
-                # in the move below.
+                # in the move below. Round 101: at a
+                # coefficient past 31 the size fork
+                # is the exact set _sizes reads off
+                # the coefficient and offset.
                 undecided = [
                     i for i in range(2)
                     if executing[i]
@@ -5156,12 +5187,34 @@ def _false_result_fails(script: bytes, pos: int,
                     if len(undecided) > _forks:
                         return False
 
-                    def _sizes(offset):
-                        if offset == 0:
-                            return (0, 1, 2)
-                        if offset < 128:
-                            return (1, 2)
-                        return (2,)
+                    def _sizes(element):
+                        # Round 101: the exact sizes
+                        # coefficient * base +/-
+                        # offset encodes in over a
+                        # base of 0..1,000 (the
+                        # stack limit), by magnitude:
+                        # 0 only at value 0, then 1,
+                        # 2, 3 or 4 bytes past 127,
+                        # 32,767 and 8,388,607. A
+                        # large coefficient steps
+                        # over the small sizes, so
+                        # the set is read off the
+                        # values, not the offset
+                        # alone (rounds 97/100 read
+                        # it off the offset, exact
+                        # only within two bytes).
+                        coefficient, constant = \
+                            _affine_form(element)
+                        return tuple(sorted({
+                            0 if magnitude == 0 else
+                            1 if magnitude <= 127 else
+                            2 if magnitude <= 32_767
+                            else 3 if magnitude
+                            <= 8_388_607 else 4
+                            for base in range(1001)
+                            for magnitude in (abs(
+                                coefficient * base
+                                + constant),)}))
 
                     assignments = [[]]
                     for i in undecided:
@@ -5169,7 +5222,7 @@ def _false_result_fails(script: bytes, pos: int,
                             assignment + [(i, size)]
                             for assignment in assignments
                             for size in _sizes(
-                                stacks[i][-1][1])]
+                                stacks[i][-1])]
                     for assignment in assignments:
                         fork_stacks = [list(s)
                                        for s in stacks]
@@ -5397,7 +5450,9 @@ def _false_result_fails(script: bytes, pos: int,
             # same way -- the 1,000-element combined
             # stack limit bounds its value, so its
             # encoding is at most two bytes whatever
-            # the unknown base: as a key it can
+            # the unknown base (four at the round-101
+            # coefficient cap, still neither key form
+            # and never strict DER): as a key it can
             # never verify, and as a signature it
             # is empty (offset 0, empty base) or
             # non-empty non-DER the encoding check
