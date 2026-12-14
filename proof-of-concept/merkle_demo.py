@@ -3944,7 +3944,31 @@ def _false_result_fails(script: bytes, pos: int,
     every fork necessarily fails the false case;
     OP_SIZE of unknown bytes pushes unknown
     bytes the same way, while OP_NEGATE of a
-    depth element still claims nothing. Anything the
+    depth element still claims nothing. Round 98
+    reads that negation: OP_NEGATE of a depth
+    element is ("negdepth", offset), the negated
+    unknown base minus the offset, and every
+    consumer of a depth element reads the negated
+    form by the same affine arithmetic -- unary
+    shifts and OP_ABS / OP_NOT / OP_0NOTEQUAL,
+    comparisons and OP_WITHIN over affine
+    operands in the shared base, OP_ADD / OP_SUB
+    cancelling the base where the coefficients
+    cancel (a depth plus its negation is the
+    known offset difference, a constant minus a
+    depth element is a negated depth form),
+    OP_MIN / OP_MAX keeping the operand the sign
+    decides, hash and OP_SIZE by the same
+    two-byte magnitude, a signature or key slot
+    as in round 92, and a necessarily negative
+    multisig count or OP_PICK / OP_ROLL index
+    failing execution outright -- while adding
+    two depth elements or two negated ones
+    (twice the base), arithmetic against a
+    canonical unknown result, and a negated
+    element at offset 0 verified, counted or
+    used as an index (zero or negative, as the
+    base decides) still claim nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4181,11 +4205,18 @@ def _false_result_fails(script: bytes, pos: int,
                                      or stacks[i][-1] is None
                                      or (isinstance(
                                          stacks[i][-1], tuple)
-                                         and (opcode == 0x8F
-                                              or (opcode == 0x8C
+                                         and ((opcode == 0x8C
+                                               and stacks[i][-1][0]
+                                               == "depth"
+                                               and stacks[i][-1][1]
+                                               == 0)
+                                              or (opcode == 0x8B
+                                                  and stacks[i][-1][0]
+                                                  == "negdepth"
                                                   and stacks[i][-1][1]
                                                   == 0)
-                                              or (opcode == 0x8B
+                                              or (opcode in (0x8B,
+                                                             0x8C)
                                                   and stacks[i][-1][1]
                                                   > 1000)))
                                      or (stacks[i][-1]
@@ -4211,8 +4242,22 @@ def _false_result_fails(script: bytes, pos: int,
                 # OP_0NOTEQUAL are known at offset
                 # >= 1 (necessarily positive) and
                 # canonical unknown at offset 0 (the
-                # base decides zero or positive);
-                # OP_NEGATE stays unread.
+                # base decides zero or positive).
+                # Round 98: OP_NEGATE of a depth
+                # element is ("negdepth", offset) --
+                # the negated unknown base minus the
+                # offset -- and negating it again
+                # returns the depth form; OP_1ADD /
+                # OP_1SUB shift a negated element's
+                # offset down / up (OP_1ADD only at
+                # offset >= 1, where the result stays
+                # a negated form; OP_1SUB only while
+                # the offset stays <= 1000), OP_ABS
+                # of one is the depth form, and
+                # OP_NOT / OP_0NOTEQUAL read it as
+                # they read a depth element (known
+                # non-zero at offset >= 1, canonical
+                # unknown at offset 0).
                 return False
             if executing[1] \
                     and isinstance(stacks[1][-1], bytes) \
@@ -4229,13 +4274,21 @@ def _false_result_fails(script: bytes, pos: int,
                 if stacks[i][-1] is _CANONICAL_UNKNOWN:
                     continue  # stays canonical unknown
                 if isinstance(stacks[i][-1], tuple):
-                    # Round 94: the depth readings
-                    # above; OP_NEGATE and OP_1SUB at
-                    # offset 0 never reach here.
-                    offset = stacks[i].pop()[1]
+                    # Rounds 94/98: the depth and
+                    # negated-depth readings above;
+                    # the unread shifts never reach
+                    # here.
+                    kind, offset = stacks[i].pop()
+                    flipped = "negdepth" \
+                        if kind == "depth" else "depth"
                     stacks[i].append({
-                        0x8B: ("depth", offset + 1),
-                        0x8C: ("depth", offset - 1),
+                        0x8B: (kind, offset + 1)
+                        if kind == "depth" else
+                        (kind, offset - 1),
+                        0x8C: (kind, offset - 1)
+                        if kind == "depth" else
+                        (kind, offset + 1),
+                        0x8F: (flipped, offset),
                         0x90: ("depth", offset),
                         0x91: b"" if offset else
                         _CANONICAL_UNKNOWN,
@@ -4276,6 +4329,17 @@ def _false_result_fails(script: bytes, pos: int,
                 first, second = stacks[i][-2], stacks[i][-1]
                 if first is None or second is None:
                     return True
+                if isinstance(first, tuple) \
+                        and isinstance(second, tuple):
+                    # Round 98: a depth element and a
+                    # negated one are equal only at
+                    # offset 0 with an empty base
+                    # (both zero); at any other offset
+                    # the depth form is past the
+                    # negated one for every base.
+                    return first[0] != second[0] \
+                        and first[1] == 0 \
+                        and second[1] == 0
                 if first is _CANONICAL_UNKNOWN \
                         and second is _CANONICAL_UNKNOWN:
                     return True
@@ -4365,6 +4429,29 @@ def _false_result_fails(script: bytes, pos: int,
                 # arithmetic against a canonical
                 # unknown result, and a minimum or
                 # maximum the offset does not decide
+                # stay unread. Round 98: a negated
+                # depth element (the negated base
+                # minus its offset) reads by the same
+                # affine arithmetic -- each operand is
+                # a coefficient (+1 depth, -1 negated,
+                # 0 constant) times the shared base
+                # plus a constant, so a comparison is
+                # decided by the difference's range
+                # over a non-negative base, OP_ADD /
+                # OP_SUB keep the form whose
+                # coefficient survives (cancelling to
+                # a known constant where the
+                # coefficients cancel, a constant
+                # minus a depth element leaving a
+                # negated form), OP_BOOLAND / OP_BOOLOR
+                # follow the same truthiness, and
+                # OP_MIN / OP_MAX keep the operand
+                # the sign decides (a negated element
+                # never past a depth element or a
+                # canonical unknown result); adding
+                # two of the same kind (twice the
+                # base, either sign) and arithmetic
+                # against a canonical unknown result
                 # stay unread.
                 def _depth_binary(first, second):
                     if first is None or second is None:
@@ -4377,22 +4464,73 @@ def _false_result_fails(script: bytes, pos: int,
                                   0xA0, 0xA1, 0xA2):
                         if isinstance(first, tuple) \
                                 and isinstance(second, tuple):
-                            a, b = first[1], second[1]
-                            outcome = {
-                                0x9C: a == b, 0x9D: a == b,
-                                0x9E: a != b, 0x9F: a < b,
-                                0xA0: a > b, 0xA1: a <= b,
-                                0xA2: a >= b,
-                            }[opcode]
+                            # Round 98: the difference
+                            # is affine in the shared
+                            # base -- a coefficient of
+                            # -2, 0 or 2 times the base
+                            # plus a constant -- so its
+                            # range over a non-negative
+                            # base decides the comparison
+                            # where it lies wholly on
+                            # one side.
+                            def _affine(element):
+                                return (1, element[1]) \
+                                    if element[0] == "depth" \
+                                    else (-1, -element[1])
+
+                            a_coeff, a_const = _affine(first)
+                            b_coeff, b_const = _affine(second)
+                            coeff = a_coeff - b_coeff
+                            const = a_const - b_const
+                            lo = const if coeff >= 0 else None
+                            hi = const if coeff <= 0 else None
+                            always = {
+                                0x9C: lo == hi == 0,
+                                0x9E: (hi is not None
+                                       and hi < 0)
+                                or (lo is not None
+                                    and lo > 0),
+                                0x9F: hi is not None
+                                and hi < 0,
+                                0xA0: lo is not None
+                                and lo > 0,
+                                0xA1: hi is not None
+                                and hi <= 0,
+                                0xA2: lo is not None
+                                and lo >= 0,
+                            }
+                            never = {
+                                0x9C: always[0x9E],
+                                0x9E: always[0x9C],
+                                0x9F: lo is not None
+                                and lo >= 0,
+                                0xA0: hi is not None
+                                and hi <= 0,
+                                0xA1: lo is not None
+                                and lo > 0,
+                                0xA2: hi is not None
+                                and hi < 0,
+                            }
                             if opcode == 0x9D:
-                                return ("pass",) if outcome \
-                                    else ("fail",)
+                                return ("fail",) \
+                                    if always[0x9E] \
+                                    else ("pass",)
+                            if always[opcode]:
+                                return ("value", b"\x01")
+                            if never[opcode]:
+                                return ("value", b"")
                             return ("value",
-                                    b"\x01" if outcome
-                                    else b"")
+                                    _CANONICAL_UNKNOWN)
                         def _bounds(element):
                             if isinstance(element, tuple):
-                                return element[1], None
+                                # Round 98: a depth
+                                # element is bounded
+                                # below by its offset, a
+                                # negated one above by
+                                # the negated offset.
+                                return (element[1], None) \
+                                    if element[0] == "depth" \
+                                    else (None, -element[1])
                             if element is _CANONICAL_UNKNOWN:
                                 return 0, 1
                             value = _script_num_decode(
@@ -4402,32 +4540,43 @@ def _false_result_fails(script: bytes, pos: int,
                         a_lo, a_hi = _bounds(first)
                         b_lo, b_hi = _bounds(second)
                         # None as a bound is unbounded
-                        # above (a depth element).
+                        # on that side (a depth or
+                        # negated depth element).
                         always = {
                             0x9C: a_lo == a_hi == b_lo == b_hi,
                             0x9E: (a_hi is not None
+                                   and b_lo is not None
                                    and a_hi < b_lo)
                             or (b_hi is not None
+                                and a_lo is not None
                                 and b_hi < a_lo),
                             0x9F: a_hi is not None
+                            and b_lo is not None
                             and a_hi < b_lo,
                             0xA0: b_hi is not None
+                            and a_lo is not None
                             and b_hi < a_lo,
                             0xA1: a_hi is not None
+                            and b_lo is not None
                             and a_hi <= b_lo,
                             0xA2: b_hi is not None
+                            and a_lo is not None
                             and b_hi <= a_lo,
                         }
                         never = {
                             0x9C: always[0x9E],
                             0x9E: always[0x9C],
                             0x9F: b_hi is not None
+                            and a_lo is not None
                             and a_lo >= b_hi,
                             0xA0: a_hi is not None
+                            and b_lo is not None
                             and b_lo >= a_hi,
                             0xA1: b_hi is not None
+                            and a_lo is not None
                             and a_lo > b_hi,
                             0xA2: a_hi is not None
+                            and b_lo is not None
                             and b_lo > a_hi,
                         }
                         if opcode == 0x9D:
@@ -4461,44 +4610,90 @@ def _false_result_fails(script: bytes, pos: int,
                                 return ("value", b"")
                         return ("value", _CANONICAL_UNKNOWN)
                     if opcode in (0x93, 0x94):
-                        if isinstance(first, tuple) \
-                                and isinstance(second, tuple):
-                            if opcode == 0x94:
-                                return ("value",
-                                        _script_num_encode(
-                                            first[1]
-                                            - second[1]))
+                        # Round 98: affine arithmetic
+                        # in the shared base. A
+                        # surviving coefficient of +1
+                        # is a depth form, -1 a
+                        # negated form (either only at
+                        # offset 0..1000, keeping the
+                        # two-byte encoding round 92
+                        # relies on), 0 a known
+                        # constant; a coefficient of
+                        # +-2 (twice the base, either
+                        # sign) and arithmetic against
+                        # a canonical unknown result
+                        # stay unread.
+                        if first is _CANONICAL_UNKNOWN \
+                                or second is \
+                                _CANONICAL_UNKNOWN:
                             return ("unread",)
-                        if isinstance(first, tuple) \
-                                and isinstance(second, bytes):
-                            offset = first[1] + (
-                                _script_num_decode(second)
-                                if opcode == 0x93 else
-                                -_script_num_decode(second))
-                            if 0 <= offset <= 1000:
-                                return ("value",
-                                        ("depth", offset))
-                            return ("unread",)
-                        if opcode == 0x93 \
-                                and isinstance(first, bytes) \
-                                and isinstance(second, tuple):
-                            offset = second[1] \
-                                + _script_num_decode(first)
-                            if 0 <= offset <= 1000:
-                                return ("value",
-                                        ("depth", offset))
+
+                        def _form(element):
+                            if isinstance(element, tuple):
+                                return (1, element[1]) \
+                                    if element[0] == "depth" \
+                                    else (-1, -element[1])
+                            return (0, _script_num_decode(
+                                element))
+
+                        a_coeff, a_const = _form(first)
+                        b_coeff, b_const = _form(second)
+                        if opcode == 0x93:
+                            coeff = a_coeff + b_coeff
+                            const = a_const + b_const
+                        else:
+                            coeff = a_coeff - b_coeff
+                            const = a_const - b_const
+                        if coeff == 0:
+                            return ("value",
+                                    _script_num_encode(const))
+                        if coeff == 1 \
+                                and 0 <= const <= 1000:
+                            return ("value",
+                                    ("depth", const))
+                        if coeff == -1 \
+                                and 0 <= -const <= 1000:
+                            return ("value",
+                                    ("negdepth", -const))
                         return ("unread",)
                     # OP_MIN / OP_MAX.
                     if isinstance(first, tuple) \
                             and isinstance(second, tuple):
-                        offset = min(first[1], second[1]) \
+                        if first[0] != second[0]:
+                            # Round 98: a negated
+                            # element is never past a
+                            # depth element.
+                            negated = first \
+                                if first[0] == "negdepth" \
+                                else second
+                            depth = second \
+                                if negated is first else first
+                            return ("value", negated) \
+                                if opcode == 0xA3 else \
+                                ("value", depth)
+                        if first[0] == "depth":
+                            offset = min(first[1], second[1]) \
+                                if opcode == 0xA3 else \
+                                max(first[1], second[1])
+                            return ("value",
+                                    ("depth", offset))
+                        offset = max(first[1], second[1]) \
                             if opcode == 0xA3 else \
-                            max(first[1], second[1])
-                        return ("value", ("depth", offset))
+                            min(first[1], second[1])
+                        return ("value",
+                                ("negdepth", offset))
                     depth = first if isinstance(first, tuple) \
                         else second
                     other = second if depth is first else first
                     if other is _CANONICAL_UNKNOWN:
+                        if depth[0] == "negdepth":
+                            # Round 98: a negated
+                            # element is never past
+                            # 0-or-1.
+                            return ("value", depth) \
+                                if opcode == 0xA3 else \
+                                ("value",
+                                 _CANONICAL_UNKNOWN)
                         if opcode == 0xA3:
                             # The minimum of a depth
                             # element and 0-or-1 is 0 or 1.
@@ -4508,6 +4703,18 @@ def _false_result_fails(script: bytes, pos: int,
                             return ("value", depth)
                         return ("unread",)
                     constant = _script_num_decode(other)
+                    if depth[0] == "negdepth":
+                        # Round 98: a negated element
+                        # at or below the constant is
+                        # the minimum, the constant
+                        # the maximum.
+                        if -depth[1] <= constant:
+                            return ("value", depth) \
+                                if opcode == 0xA3 else \
+                                ("value",
+                                 _script_num_encode(
+                                     constant))
+                        return ("unread",)
                     if depth[1] >= constant:
                         return ("value", depth) \
                             if opcode == 0xA4 else \
@@ -4665,7 +4872,13 @@ def _false_result_fails(script: bytes, pos: int,
                     operands = []
                     for j, element in enumerate(elements):
                         if isinstance(element, tuple):
-                            operands.append((1, element[1]))
+                            # Round 98: a negated
+                            # element is affine with
+                            # coefficient -1.
+                            operands.append(
+                                (1, element[1])
+                                if element[0] == "depth"
+                                else (-1, -element[1]))
                         elif element is _CANONICAL_UNKNOWN:
                             operands.append(
                                 (0, mask >> canonical.index(j)
@@ -4686,11 +4899,18 @@ def _false_result_fails(script: bytes, pos: int,
                             if diff == 0:
                                 if rhs < 0:
                                     return False
-                            elif diff == 1:
-                                upper = rhs if upper is None \
-                                    else min(upper, rhs)
+                            elif diff > 0:
+                                # diff * base <= rhs
+                                bound = rhs // diff
+                                upper = bound \
+                                    if upper is None \
+                                    else min(upper, bound)
                             else:
-                                lower = max(lower, -rhs)
+                                # diff * base <= rhs
+                                # with diff negative
+                                # bounds the base below.
+                                bound = -((-rhs) // diff)
+                                lower = max(lower, bound)
                         return upper is None or lower <= upper
 
                     if _possible([(low, x),
@@ -4928,7 +5148,22 @@ def _false_result_fails(script: bytes, pos: int,
                 # negative index, fails the executing
                 # case whatever lies below; an index
                 # reaching below the simulated stack
-                # claims nothing.
+                # claims nothing. Round 98: a negated
+                # depth element at offset >= 1 is a
+                # necessarily negative index and fails
+                # the same way; at offset 0 it is zero
+                # or negative and claims nothing.
+                negative = [
+                    executing[i]
+                    and isinstance(stacks[i][-1], tuple)
+                    and stacks[i][-1][0] == "negdepth"
+                    and stacks[i][-1][1] >= 1
+                    for i in range(2)]
+                if negative[1]:
+                    return True
+                if negative[0]:
+                    alive[0] = False
+                    executing[0] = False
                 if any(executing[i] and (
                         isinstance(stacks[i][-1], tuple)
                         or _unknown_element(stacks[i][-1]))
@@ -5181,9 +5416,17 @@ def _false_result_fails(script: bytes, pos: int,
                     continue
                 keys_element = stack[-1]
                 if isinstance(keys_element, tuple):
+                    # Round 98: a negated element at
+                    # offset >= 1 is a necessarily
+                    # negative count.
                     outcomes.append(
-                        "fail" if keys_element[1]
-                        > _MAX_MULTISIG_KEYS else "unread")
+                        "fail" if (
+                            keys_element[0] == "depth"
+                            and keys_element[1]
+                            > _MAX_MULTISIG_KEYS)
+                        or (keys_element[0] == "negdepth"
+                            and keys_element[1] >= 1)
+                        else "unread")
                     continue
                 if _unknown_element(keys_element):
                     outcomes.append("unread")
@@ -5201,7 +5444,11 @@ def _false_result_fails(script: bytes, pos: int,
                 sigs_element = stack[-2 - keys]
                 if isinstance(sigs_element, tuple):
                     outcomes.append(
-                        "fail" if sigs_element[1] > keys
+                        "fail" if (
+                            sigs_element[0] == "depth"
+                            and sigs_element[1] > keys)
+                        or (sigs_element[0] == "negdepth"
+                            and sigs_element[1] >= 1)
                         else "unread")
                     continue
                 if _unknown_element(sigs_element):
