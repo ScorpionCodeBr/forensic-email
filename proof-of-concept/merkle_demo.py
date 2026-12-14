@@ -3796,10 +3796,10 @@ def _false_result_fails(script: bytes, pos: int,
     result, and an undecidable consumer above the result
     verified or dropped before it all fail in the false
     case either way; a consumer whose counts are unknown
-    bytes, a depth element in a signature
-    or key slot, and a digest of the result in a slot
+    bytes and a digest of the result in a slot
     claim nothing (a canonical-unknown count is round
-    91). Round 87 reads a canonical unknown
+    91, a depth element in a slot round 92). Round 87
+    reads a canonical unknown
     result numerically: its value is 0 or 1, so a numeric
     consumer is decidable over that pair -- OP_2
     OP_NUMEQUALVERIFY and OP_2 OP_EQUALVERIFY on one fail
@@ -3865,7 +3865,18 @@ def _false_result_fails(script: bytes, pos: int,
     case may survive (one verifier where two are
     needed, a negated consumer result) still claims
     nothing; a count of unknown bytes or a depth
-    element still claims nothing. Anything the
+    element still claims nothing. Round 92 reads a
+    depth element in a signature or key slot: the
+    combined stack limit (1,000) bounds its value, so
+    its script-number encoding is at most two bytes
+    whatever the unknown base -- as a key it is
+    neither the 33- nor the 65-byte form and can
+    never verify, and as a signature it is empty
+    (offset 0 with an empty base) or a non-empty
+    non-DER element the encoding check refuses,
+    exactly the canonical unknown result's two
+    readings, with a depth at offset >= 1 known
+    non-empty. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4566,15 +4577,18 @@ def _false_result_fails(script: bytes, pos: int,
             # b"\x01" as a signature is refused by
             # the encoding check, b"" checks false,
             # and neither canonical form is a key
-            # that can verify. A depth element as either
-            # operand is not read: its bytes depend on
-            # the unknown base.
+            # that can verify. Round 92: a depth
+            # element as either operand reads the
+            # same way -- the 1,000-element combined
+            # stack limit bounds its value, so its
+            # encoding is at most two bytes whatever
+            # the unknown base: as a key it can
+            # never verify, and as a signature it
+            # is empty (offset 0, empty base) or
+            # non-empty non-DER the encoding check
+            # refuses, known non-empty at offset
+            # >= 1.
             if any(executing[i] and len(stacks[i]) < 2
-                   for i in range(2)):
-                return False
-            if any(executing[i] and (
-                    isinstance(stacks[i][-2], tuple)
-                    or isinstance(stacks[i][-1], tuple))
                    for i in range(2)):
                 return False
             for i in range(2):
@@ -4583,15 +4597,19 @@ def _false_result_fails(script: bytes, pos: int,
                 signature, public_key = (
                     stacks[i][-2], stacks[i][-1])
                 del stacks[i][-2:]
-                if isinstance(signature, bytes) \
-                        and signature \
+                if (isinstance(signature, bytes)
+                        and signature
                         and not _strict_der_signature(
-                            signature):
+                            signature)) or (
+                        isinstance(signature, tuple)
+                        and signature[1] >= 1):
                     if i == 1:
                         return True
                     alive[0] = False
                 elif signature is _CANONICAL_UNKNOWN \
                         or public_key is _CANONICAL_UNKNOWN \
+                        or isinstance(signature, tuple) \
+                        or isinstance(public_key, tuple) \
                         or _checksig_known_false(
                             signature, public_key):
                     if opcode == _OP_CHECKSIGVERIFY:
@@ -4661,10 +4679,17 @@ def _false_result_fails(script: bytes, pos: int,
             # check. Both counts simulated constants pop
             # exactly dummy + signatures + counts + keys;
             # a count that is unknown bytes
-            # or a depth element, operands reaching
-            # below the simulated stack, or a depth
-            # element in a signature or key slot claims
-            # nothing. A count past the 4-byte
+            # or a depth element, or operands reaching
+            # below the simulated stack, claims
+            # nothing. Round 92: a depth element in
+            # a signature or key slot is read like
+            # the canonical unknown result -- at
+            # most two bytes whatever the unknown
+            # base (the 1,000-element stack limit),
+            # so as a key it can never verify and
+            # as a signature it is empty or
+            # non-empty non-DER, known non-empty
+            # at offset >= 1. A count past the 4-byte
             # script-number limit, a key count outside
             # 0..20, or a signature count outside
             # 0..keys fails the executing case. A
@@ -4733,17 +4758,16 @@ def _false_result_fails(script: bytes, pos: int,
                                    -needed + 1 + sigs]
                 keys_elements = stack[-1 - keys:-1] \
                     if keys else []
-                if any(isinstance(element, tuple)
-                       for element in signatures
-                       + keys_elements):
-                    outcomes.append("unread")
-                    continue
-                non_der = [isinstance(sig, bytes) and sig
-                           and not _strict_der_signature(sig)
-                           for sig in signatures]
+                non_der = [
+                    (isinstance(sig, bytes) and sig
+                     and not _strict_der_signature(sig))
+                    or (isinstance(sig, tuple)
+                        and sig[1] >= 1)
+                    for sig in signatures]
                 known_false = sigs > 0 and (
                     any(non_der)
                     or any(sig is _CANONICAL_UNKNOWN
+                           or isinstance(sig, tuple)
                            or not _signature_form_possible(
                                sig)
                            for sig in signatures)
