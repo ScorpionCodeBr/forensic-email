@@ -3662,18 +3662,30 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
     verifying opcode that succeeds in both cases is
     popped and the simulation continues past it; one
     that succeeds only in the false case, or fails in
-    both, claims nothing here. Anything the simulation
+    both, claims nothing here. Round 80 adds the two
+    remaining exact consumers of a known element:
+    OP_WITHIN, whose three operands are all simulated
+    (OP_1 OP_2 OP_WITHIN OP_VERIFY reads the result as
+    x in [1, 2); OP_0 OP_0 OP_ROT OP_WITHIN OP_VERIFY
+    reads it as the exclusive upper bound), and the
+    hash opcodes, whose digest of a known element is
+    known (OP_SHA256 <sha256(b"\\x01")> OP_EQUALVERIFY,
+    and likewise OP_RIPEMD160 / OP_SHA1 / OP_HASH160 /
+    OP_HASH256; a verifying opcode on a digest that
+    succeeds in both cases, e.g. OP_DUP OP_SHA256
+    OP_SIZE <32> OP_NUMEQUALVERIFY OP_DROP, is popped
+    and the simulation continues to the OP_VERIFY on
+    the result). Anything the simulation
     cannot follow exactly also claims nothing: a stack
     move, consumer or OP_FROMALTSTACK reaching below
     the simulated stack into elements this reading does
     not know (OP_SWAP or OP_2DUP on the bare result,
     OP_DROP discarding it and verifying what lay below,
-    OP_IFDUP OP_DROP OP_VERIFY), a conditional, a hash
-    or OP_WITHIN consumer, OP_DEPTH (the depth below is
-    unknown), a truncated push, or a numeric operand or
-    result past the 4-byte script-number limit -- that
-    operand fails execution in both cases, a different
-    reading.
+    OP_IFDUP OP_DROP OP_VERIFY), a conditional,
+    OP_DEPTH (the depth below is unknown), a truncated
+    push, or a numeric operand or result past the
+    4-byte script-number limit -- that operand fails
+    execution in both cases, a different reading.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -3766,6 +3778,35 @@ def _result_verified_true(script: bytes, pos: int) -> bool:
             for stack, value in zip(stacks, results):
                 del stack[-2:]
                 stack.append(_script_num_encode(value))
+            continue
+        if opcode == _OP_WITHIN:
+            # Round 80: x min max -> min <= x < max, all
+            # three operands simulated; an operand past
+            # the 4-byte script-number limit fails in
+            # both cases and claims nothing.
+            if any(len(stack) < 3
+                   or any(len(e) > 4 for e in stack[-3:])
+                   for stack in stacks):
+                return False
+            for stack in stacks:
+                x, low, high = (
+                    _script_num_decode(e)
+                    for e in stack[-3:])
+                del stack[-3:]
+                stack.append(
+                    b"\x01" if low <= x < high else b"")
+            continue
+        if opcode in _HASH_OPCODES:
+            # Round 80: the digest of a known element is
+            # known; an element past the 520-byte stack
+            # element limit could not have been pushed,
+            # so it claims nothing here.
+            if any(not stack or len(stack[-1]) > 520
+                   for stack in stacks):
+                return False
+            for stack in stacks:
+                stack.append(_hash_opcode_digest(
+                    opcode, stack.pop()))
             continue
         # Round 79: stack moves, simulated exactly while
         # every element they touch is in the simulated
