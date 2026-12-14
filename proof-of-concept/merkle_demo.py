@@ -3796,9 +3796,10 @@ def _false_result_fails(script: bytes, pos: int,
     result, and an undecidable consumer above the result
     verified or dropped before it all fail in the false
     case either way; a consumer whose counts are unknown
-    or canonical-unknown, a depth element in a signature
+    bytes, a depth element in a signature
     or key slot, and a digest of the result in a slot
-    claim nothing. Round 87 reads a canonical unknown
+    claim nothing (a canonical-unknown count is round
+    91). Round 87 reads a canonical unknown
     result numerically: its value is 0 or 1, so a numeric
     consumer is decidable over that pair -- OP_2
     OP_NUMEQUALVERIFY and OP_2 OP_EQUALVERIFY on one fail
@@ -3847,7 +3848,24 @@ def _false_result_fails(script: bytes, pos: int,
     whatever the transaction's locktime, sequence or
     version, while a peek the false case may survive
     (the result dropped after it, then a known true
-    verified) still claims nothing. Anything the
+    verified) still claims nothing. Round 91 forks a
+    multisig consumer whose count is a canonical
+    unknown result: the count is 0 or 1 and that is
+    the only unknown, so the simulation forks over
+    every assignment of the undecided cases, under
+    the round-88 budget, resolving the key count
+    first and then the signature count its layout
+    locates -- a canonical key count under a
+    signature count of 1 either fails execution (a
+    count of 0) or leaves an unknown result the
+    following verifiers refuse in the false case, a
+    canonical signature count under one key either
+    needs no signature or one, and both counts
+    canonical fork in turn, while a fork the false
+    case may survive (one verifier where two are
+    needed, a negated consumer result) still claims
+    nothing; a count of unknown bytes or a depth
+    element still claims nothing. Anything the
     simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4587,11 +4605,62 @@ def _false_result_fails(script: bytes, pos: int,
             continue
         if opcode in (_OP_CHECKMULTISIG,
                       _OP_CHECKMULTISIGVERIFY):
+            # Round 91: a count that is a canonical
+            # unknown result is 0 or 1, and that is the
+            # only unknown: fork over every assignment
+            # of the undecided cases, under the round-88
+            # budget, and claim only when every fork
+            # necessarily fails the false case. The key
+            # count (the top element) resolves first;
+            # resuming at this opcode then locates the
+            # signature count under the resolved layout
+            # and forks it the same way, so both counts
+            # canonical fork in turn. A count of unknown
+            # bytes or a depth element stays unread
+            # below.
+            undecided = []
+            for i in range(2):
+                if not executing[i] or not stacks[i]:
+                    continue
+                if stacks[i][-1] is _CANONICAL_UNKNOWN:
+                    undecided.append(
+                        (i, len(stacks[i]) - 1))
+                    continue
+                keys_element = stacks[i][-1]
+                if isinstance(keys_element, bytes) \
+                        and len(keys_element) <= 4:
+                    keys = _script_num_decode(
+                        keys_element)
+                    if 0 <= keys <= _MAX_MULTISIG_KEYS \
+                            and len(stacks[i]) >= keys + 2:
+                        index = len(stacks[i]) - 2 - keys
+                        if stacks[i][index] \
+                                is _CANONICAL_UNKNOWN:
+                            undecided.append((i, index))
+            if undecided:
+                if len(undecided) > _forks:
+                    return False
+                for mask in range(1 << len(undecided)):
+                    fork_stacks = [list(s) for s in stacks]
+                    fork_alts = [list(a) for a in alts]
+                    fork_conds = [list(c) for c in conds]
+                    for j, (i, index) in enumerate(
+                            undecided):
+                        fork_stacks[i][index] = (
+                            b"\x01" if mask >> j & 1
+                            else b"")
+                    if not _false_result_fails(
+                            script, pos - 1,
+                            _state=(fork_stacks, fork_alts,
+                                    fork_conds, list(alive)),
+                            _forks=_forks - len(undecided)):
+                        return False
+                return True
             # Round 86: a multisig consumer on simulated
             # operands, read per case like round 84's
             # check. Both counts simulated constants pop
             # exactly dummy + signatures + counts + keys;
-            # a count that is unknown, canonical-unknown
+            # a count that is unknown bytes
             # or a depth element, operands reaching
             # below the simulated stack, or a depth
             # element in a signature or key slot claims
