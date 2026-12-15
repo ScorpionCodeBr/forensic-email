@@ -14346,3 +14346,202 @@ def test_anchor_checkmultisig_bounded_crossing_strict_der_rejects():
     assert ok, why
     ok, why = verdict(with_scriptsig(consumed), expected=None)
     assert ok, why
+
+
+def test_anchor_checkmultisig_crossing_count_strict_der_rejects():
+    # Round 111: a multisig consumer whose count
+    # crosses the legal values was unread -- a bounded
+    # count (round 110), an affine depth count (rounds
+    # 93/98) or a count of unknown bytes (round 86) --
+    # although the consumer survives only at a legal
+    # count: 0..20 keys, 0..keys signatures, anything
+    # else (or an encoding past four bytes) failing at
+    # the consumer itself. So the false case forks over
+    # every legal value the count element can hold --
+    # the bounds intersected with the legal range, the
+    # values some non-negative base names for an affine
+    # form, every legal value for unknown bytes --
+    # resolving the key count first and then the
+    # signature count its layout locates, under the
+    # round-88 budget charged in bits (a 21-value key
+    # count spends five of the six). Only the false
+    # case forks: round 83's claim never needed the
+    # true case, so it is left dead in each fork, a
+    # consumer unread only in the true case no longer
+    # blocks a failing false case, and the round-88
+    # conditional fork likewise forks only the false
+    # case, which is what leaves budget for a wide
+    # count under an unknown conditional. The consumer
+    # sits inside a conditional testing a canonical
+    # unknown result, where exact stack tracking is
+    # lost and the false-result simulation is the only
+    # reading. Reproduced before the fix: every
+    # rejecting form below verified as included at
+    # pinned mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = base + possible + key + b"\xac"
+
+    def wrap(inner):
+        return canon + b"\x63" + inner + b"\x67\x6a\x68"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    # |base-1| is a bounded element (0, open); the
+    # count is built while the simulated stack holds
+    # only the result, parked on the alt stack while
+    # its operands are pushed, then retrieved on top.
+    # The zero operands make every legal layout a
+    # 0-of-k consumer (or an empty required signature)
+    # whose result, dropped or verified, leaves a zero
+    # or the false result for the following OP_VERIFY.
+    mz = b"\x74\x52\x94\x90"
+    opp = b"\x74" + b"\x76\x93\x51\x94" * 5 + b"\x52\x94"
+    nz = opp + b"\x90"  # |32*base-1|, known non-zero
+    zeros23 = b"\x00" * 23
+    rejecting = [
+        # Bounded key counts crossing the legal range:
+        # mz-1 (21 legal values), min(mz, 1), and the
+        # known-non-zero nz (1..20).
+        wrap(mz + b"\x8c\x6b" + zeros23 + b"\x6c\xae\x75\x69"),
+        wrap(mz + b"\x51\xa3\x6b\x00\x00\x00\x00\x6c\xae\x75\x69"),
+        wrap(nz + b"\x6b" + zeros23 + b"\x6c\xae\x75\x69"),
+        # Bounded signature count under two keys, plain
+        # and VERIFY forms: 0 signatures leaves a true
+        # the first OP_VERIFY spends before the false
+        # result, 1 or 2 require an empty signature.
+        wrap(mz + b"\x8c\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xae\x69\x69"),
+        wrap(mz + b"\x8c\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xaf\x69"),
+        # Affine counts: base-1 as key and signature
+        # count, and its negation 1-base as a signature
+        # count (legal only at base 0 or 1).
+        wrap(b"\x74\x52\x94\x6b" + zeros23 + b"\x6c\xae\x75\x69"),
+        wrap(b"\x74\x52\x94\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xae\x69\x69"),
+        wrap(b"\x74\x52\x94\x8f\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xae\x69\x69"),
+        # Both counts bounded, forked in turn.
+        wrap(mz + b"\x51\xa3\x6b" + mz
+             + b"\x51\xa3\x6b\x00\x00\x00\x6c\x00\x6c\xae\x69\x69"),
+        # A count whose bounds differ between the cases
+        # (mz plus the result itself): only the false
+        # case forks, the true case left dead.
+        wrap(mz + b"\x51\x79\x93\x6b" + zeros23
+             + b"\x6c\xae\x75\x69"),
+        # A count unread only in the true case (a
+        # conditional on the result builds a bounded
+        # count there, a known 0 in the false case) no
+        # longer blocks the failing false case.
+        wrap(b"\x00" * 22
+             + b"\x01\x16\x79\x63\x74\x01\x18\x94\x90"
+             b"\x67\x00\x68\xae\x75\x69"),
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a crossing-count "
+            "consumer carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: the crossing count dropped, a
+    # consumer result the false case survives in a
+    # branch, a stack too short for the larger legal
+    # counts (their operands would reach below the
+    # simulated stack), an index whose bounds cross
+    # the legal values (it can reach below the
+    # simulated stack, so it stays unread), a
+    # strict-DER second slot under the consumer, a
+    # necessarily unexecuted branch, and the form
+    # before activation or unpinned.
+    for script_sig in (
+            wrap(mz + b"\x8c\x75\x51\x69"),
+            wrap(mz + b"\x8c\x6b" + zeros23
+                 + b"\x6c\xae\x75\x63\x6a\x67\x51\x68"),
+            wrap(mz + b"\x8c\x6b\x00\x00\x6c\xae\x75\x69"),
+            wrap(mz + b"\x8c\x7a\x75\x69"),
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + possible + key + b"\xac\x63" + mz
+            + b"\x8c\x6b" + zeros23 + b"\x6c\xae\x75\x69"
+            b"\x67\x6a\x68",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why

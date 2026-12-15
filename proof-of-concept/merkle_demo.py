@@ -3870,6 +3870,42 @@ def _element_bounds(element):
     return None
 
 
+def _count_options(element, legal_max: int):
+    """Legal multisig counts an unread element can hold.
+
+    Round 111: a count the simulation cannot read
+    exactly -- unknown bytes, a bounded element, or an
+    affine depth form -- still survives the consumer
+    only at a legal value: outside 0..legal_max (or
+    past the four-byte script-number limit) execution
+    fails at the consumer itself, the failure the
+    reading claims either way. So the surviving
+    values are enumerable: every legal value for
+    unknown bytes, the bounds intersected with the
+    legal range for a bounded element, and the legal
+    values some non-negative base names for an affine
+    form. Returns None for an element read another
+    way (known bytes, a canonical unknown result, a
+    digest), and an empty list where no legal value
+    survives.
+    """
+    if element is None:
+        return list(range(legal_max + 1))
+    if isinstance(element, _Bounded):
+        lo = 0 if element.lo is None \
+            else max(0, element.lo)
+        hi = legal_max if element.hi is None \
+            else min(legal_max, element.hi)
+        return list(range(lo, hi + 1))
+    if isinstance(element, tuple):
+        coefficient, constant = _affine_form(element)
+        return [value
+                for value in range(legal_max + 1)
+                if (value - constant) % coefficient == 0
+                and (value - constant) // coefficient >= 0]
+    return None
+
+
 def _unknown_element(element) -> bool:
     """A placeholder element: unknown bytes or canonical."""
     return element is None \
@@ -4318,8 +4354,27 @@ def _false_result_fails(script: bytes, pos: int,
     and comparisons, OP_WITHIN carrying both bounds,
     disjoint-range equality, and a count or index
     whose bounds lie wholly outside the legal values
-    read it, while a count or index whose bounds
-    cross the legal values still claims nothing.
+    read it. Round 111 forks a multisig count whose
+    bounds cross the legal values -- and likewise an
+    affine or unknown-bytes count, the honest limit
+    since rounds 86/93/110: the consumer survives
+    only at a legal count (0..20 keys, 0..keys
+    signatures; anything else, or an encoding past
+    four bytes, fails at the consumer itself), so
+    the simulation forks the false case over every
+    legal value the element can hold, resolving the
+    key count first and then the signature count its
+    layout locates, under the round-88 budget charged
+    in bits. Only the false case forks: round 83's
+    claim never needed the true case, so the true
+    case is left dead in each fork, and a consumer
+    unread only in the true case no longer blocks a
+    false case that fails; the round-88 conditional
+    fork likewise forks only the false case, which
+    is what leaves budget for a 21-value count under
+    an unknown conditional. An index whose bounds
+    cross the legal values still claims nothing,
+    because it can reach below the simulated stack.
     Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
@@ -4387,45 +4442,41 @@ def _false_result_fails(script: bytes, pos: int,
                     or (isinstance(stacks[i][-1], tuple)
                         and not _affine_never_zero(
                             stacks[i][-1])))]
+            if undecided and 1 not in undecided:
+                # Round 111: undecided only in the true
+                # case, whose behaviour the claim never
+                # needed (round 83); leave it dead and
+                # follow the false case deterministically
+                # below.
+                alive[0] = False
+                executing[0] = False
+                undecided = []
             if undecided:
-                if len(undecided) > _forks:
+                # Round 111: only the false case forks,
+                # for the same reason; forking the true
+                # case too only multiplied the assignments
+                # (and spent the budget a wide count fork
+                # below needs). The true case is left dead
+                # in each fork, its conditional level
+                # recorded dead so nesting stays in step.
+                if _forks < 1:
                     return False
-                for mask in range(1 << len(undecided)):
+                for truthy in (False, True):
                     fork_stacks = [list(s) for s in stacks]
                     fork_alts = [list(a) for a in alts]
                     fork_conds = [list(c) for c in conds]
-                    for i in range(2):
-                        if not executing[i]:
-                            # A conditional inside a dead
-                            # branch still opens a level;
-                            # its test element is not
-                            # spent.
-                            fork_conds[i].append(False)
-                            continue
-                        element = fork_stacks[i].pop()
-                        if i in undecided:
-                            taken = bool(
-                                mask >> undecided.index(i)
-                                & 1)
-                        elif isinstance(element, tuple) \
-                                or _sentinel_nonzero(
-                                    element):
-                            # Round 82: a depth at
-                            # offset >= 1 is necessarily
-                            # positive. Round 105: so
-                            # is a known-non-zero
-                            # OP_ABS result.
-                            taken = True
-                        else:
-                            taken = _cast_to_bool(element)
-                        if opcode == _OP_NOTIF:
-                            taken = not taken
-                        fork_conds[i].append(taken)
+                    fork_conds[0].append(False)
+                    fork_stacks[1].pop()
+                    taken = truthy
+                    if opcode == _OP_NOTIF:
+                        taken = not taken
+                    fork_conds[1].append(taken)
                     if not _false_result_fails(
                             script, pos,
                             _state=(fork_stacks, fork_alts,
-                                    fork_conds, list(alive)),
-                            _forks=_forks - len(undecided)):
+                                    fork_conds,
+                                    [False, alive[1]]),
+                            _forks=_forks - 1):
                         return False
                 return True
             for i in range(2):
@@ -6340,6 +6391,59 @@ def _false_result_fails(script: bytes, pos: int,
                             _forks=_forks - len(undecided)):
                         return False
                 return True
+            # Round 111: a false-case count that is
+            # unknown bytes, bounded or affine, crossing
+            # the legal values, forks over every legal
+            # value it can hold (see _count_options);
+            # values outside the legal range fail at
+            # this opcode itself. The key count resolves
+            # first; resuming at this opcode then locates
+            # the signature count under the resolved
+            # layout and forks it the same way. Only the
+            # false case forks -- the claim is its
+            # necessary failure (round 83), so the true
+            # case is left dead in each fork rather than
+            # multiplied through the assignments. The
+            # round-88 budget is charged in bits, so a
+            # 21-value key count spends five of the six.
+            if executing[1] and stacks[1]:
+                fork = None
+                options = _count_options(
+                    stacks[1][-1], _MAX_MULTISIG_KEYS)
+                if options:
+                    fork = (len(stacks[1]) - 1, options)
+                elif options is None and isinstance(
+                        stacks[1][-1], bytes) \
+                        and len(stacks[1][-1]) <= 4:
+                    keys = _script_num_decode(
+                        stacks[1][-1])
+                    if 0 <= keys <= _MAX_MULTISIG_KEYS \
+                            and len(stacks[1]) >= keys + 2:
+                        index = len(stacks[1]) - 2 - keys
+                        options = _count_options(
+                            stacks[1][index], keys)
+                        if options:
+                            fork = (index, options)
+                if fork is not None:
+                    index, options = fork
+                    bits = (len(options) - 1).bit_length()
+                    if bits > _forks:
+                        return False
+                    for value in options:
+                        fork_stacks = [list(s_)
+                                       for s_ in stacks]
+                        fork_stacks[1][index] = \
+                            _script_num_encode(value)
+                        if not _false_result_fails(
+                                script, pos - 1,
+                                _state=(
+                                    fork_stacks,
+                                    [list(a) for a in alts],
+                                    [list(c) for c in conds],
+                                    [False, alive[1]]),
+                                _forks=_forks - bits):
+                            return False
+                    return True
             # Round 86: a multisig consumer on simulated
             # operands, read per case like round 84's
             # check. Both counts simulated constants pop
@@ -6528,8 +6632,15 @@ def _false_result_fails(script: bytes, pos: int,
                 outcomes.append((needed, sigs, known_false))
             if outcomes[1] == "fail":
                 return True
-            if "unread" in outcomes:
+            if outcomes[1] == "unread":
                 return False
+            if outcomes[0] == "unread":
+                # Round 111: unread only in the true
+                # case, whose behaviour the claim never
+                # needed (round 83); leave it dead and
+                # follow the false case on.
+                alive[0] = False
+                executing[0] = False
             for i in range(2):
                 if not executing[i]:
                     continue
