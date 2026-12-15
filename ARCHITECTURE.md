@@ -67,7 +67,7 @@ Each attachment is hashed independently (`SHA-256` of its raw bytes), and the li
 ### 2.4 Hash input
 
 ```
-hash_input =  "FE2" ||
+hash_input =  "FE3" ||
               len64(canonical_body) || canonical_body ||
               len64(covered_headers) || covered_headers ||
               count64(attachments) || attachment_hashes ||
@@ -76,7 +76,11 @@ hash_input =  "FE2" ||
 H = SHA-256(hash_input)
 ```
 
-`"FE2"` is the domain-separation tag (round 33; it replaces the FE1 NUL-separated concatenation, in which a separator byte that field content may itself contain was asked to be a boundary, the attachment count and freshness presence were implicit in presenter-controlled lengths, and covered-header names were not validated — see §2.2). Every field is length-prefixed and the counts/flags are explicit. FE1 hashes do not verify under FE2 and there is no legacy form: accepting both would keep the ambiguous encoding alive for exactly the bundles an attacker presents. Domain separation prevents cross-protocol confusion (the same hash being mistaken for a hash of something else).
+`"FE3"` is the domain-separation tag (round 133; FE2 in round 33 replaced the FE1 NUL-separated concatenation, in which a separator byte that field content may itself contain was asked to be a boundary, the attachment count and freshness presence were implicit in presenter-controlled lengths, and covered-header names were not validated — see §2.2). Every field is length-prefixed and the counts/flags are explicit. FE1/FE2 hashes do not verify under FE3 and there is no legacy form: accepting an older encoding would keep it alive for exactly the bundles an attacker presents. Domain separation prevents cross-protocol confusion (the same hash being mistaken for a hash of something else).
+
+### 2.5 The freeze (round 133)
+
+Real-mail canonicalization is frozen as implemented in `proof-of-concept/mail_canonical.py`, with a golden test vector pinning the hash: raw RFC 5322 / MIME bytes in, the exact `(body, covered headers, attachments)` triple out, or rejection — ambiguity never gets a best-effort guess. Covered headers are the §2.2 set when present (`from` and `date` required, duplicates reject, transport headers ignored); RFC 2047 encoded-words decode strictly and malformed ones reject; raw non-ASCII header bytes reject. MIME parts recurse in document order: the first `text/plain` leaf is the body (allowlisted charset, strict decode, NFC), every other leaf — including a `text/html` alternative — is an attachment over its transfer-decoded raw bytes, so the HTML cannot be swapped under a verified plain text. Transfer decoding is strict (base64 validates, 7bit is ASCII). The canonical body strips only space/tab per line and ends with exactly one CRLF (empty stays empty); header whitespace collapse likewise treats only space/tab as folding whitespace — Unicode whitespace is content. A message with no `text/plain` leaf rejects: HTML-only mail has no frozen canonical form in v1, an honest limit rather than a renderer-dependent hash. Any change that moves the golden vector is a new freeze under a new tag, never a silent edit. Canonicalization makes one presented message hash one way; it does not show the presented bytes are bytes any server saw, and it does not weaken the legacy-mail claim: mail issued outside the protocol still carries nothing in its artifacts showing the operator did not fabricate it.
 
 ---
 
@@ -292,7 +296,7 @@ A message MUST declare its mode in its headers, and a verifier MUST report the m
 
 ## 9. Open design questions
 
-1. **Canonicalization of HTML and rich text.** The canonical form for HTML bodies — whether to hash the raw HTML, a normalized DOM, or the plain-text rendering — needs a decision, with a test suite.
+1. **Canonicalization of HTML and rich text.** Decided for v1 (round 133, §2.5): an HTML alternative is bound as an attachment over its raw transfer-decoded bytes, and HTML-only mail rejects — no DOM normalization, no rendering. A future freeze could define an HTML-only form under a new tag.
 2. **Anchorer identity and aggregation.** Should roots mix hashes from many organizations (better privacy) or be per-organization (simpler accountability)? The draft recommends mixing, with a per-organization opt-out.
 3. **Receipt clock trust.** A recipient's clock can be wrong or manipulated. Should receipts require a trusted timestamp (RFC 3161) as well as the recipient's own timestamp? The draft recommends: recipient timestamp for immediacy, plus the anchor as the authoritative "no later than" bound.
 4. **Revocation semantics.** If an author's key is reported compromised *after* a message was anchored, what should a verifier conclude? Proposed rule: the message remains verified as of the anchor time if the compromise is reported after the anchor; it is flagged if the compromise predates the anchor and the key was already revoked. This needs legal input, not just technical input.

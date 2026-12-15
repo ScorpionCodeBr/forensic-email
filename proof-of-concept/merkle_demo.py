@@ -81,15 +81,29 @@ import secrets
 # ---------------------------------------------------------------------------
 
 def canonical_body(body: str) -> bytes:
-    """Minimal canonicalization for the demo: CRLF, strip trailing space.
+    """Frozen canonical body (FE3, round 133): CRLF line endings,
+    trailing space/tab stripped per line, exactly one trailing CRLF,
+    empty body stays empty.
 
     Lone CR is a line ending too (round 33): before, "a\\rb" and
     "a\\r\\nb" canonicalized differently although mail transports
-    treat both as two lines, so the same presented message could
-    hash two ways depending on which line ending a presenter kept.
+    treat both as two lines.  Round 133 freezes the rest, because
+    the pre-freeze form contradicted ARCHITECTURE.md section 2.1
+    ("a single trailing CRLF is enforced") and erased content:
+    "a", "a\\n" and "a\\n\\n" hashed three ways although transports
+    add and drop trailing newlines freely, so one presented message
+    had several hashes and a presenter could shop between them;
+    and str.rstrip() with no argument strips Unicode whitespace,
+    so a line ending in a non-breaking or em space hashed as if
+    that character were absent.  Only space and tab -- the folding
+    whitespace mail itself defines -- strip now.
     """
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    lines = [line.rstrip() for line in lines]
+    lines = [line.rstrip(" \t") for line in lines]
+    while lines and lines[-1] == "":
+        lines.pop()
+    if not lines:
+        return b""
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
@@ -138,7 +152,13 @@ def covered_headers(headers: dict) -> bytes:
             raise ValueError(
                 f"covered header {lowered!r} appears more than "
                 "once under case-insensitive comparison")
-        seen[lowered] = " ".join(value.split())
+        # FE3 (round 133): collapse only space/tab, the folding
+        # whitespace mail defines.  str.split() also splits on
+        # Unicode whitespace, erasing e.g. a non-breaking space
+        # inside a subject from the hash.
+        seen[lowered] = " ".join(
+            part for part in value.replace("\t", " ").split(" ")
+            if part)
     parts = []
     for lowered in sorted(seen):
         name_bytes = lowered.encode("ascii")
@@ -155,7 +175,7 @@ def _framed(data: bytes) -> bytes:
 
 def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes,
                  freshness_block_hash: bytes | None = None) -> bytes:
-    """H = SHA-256("FE2" || framed(body) || framed(headers) ||
+    """H = SHA-256("FE3" || framed(body) || framed(headers) ||
     count || att_hashes || freshness_flag [|| B_F] || framed(salt))
 
     Round 33 replaces the FE1 NUL-separated concatenation: a
@@ -165,8 +185,11 @@ def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes
     input, and the attachment count / freshness presence were
     implicit in lengths a presenter also controls. Every field is
     now length-prefixed, the attachment count and the freshness
-    presence are explicit, and the domain tag is FE2 -- FE1 hashes
-    do not verify under this formula and there is no legacy form,
+    presence are explicit, and the domain tag was FE2; round 133
+    freezes real-mail canonicalization (mail_canonical.py), fixes
+    canonical_body / header whitespace to the frozen rules, and
+    moves the tag to FE3 -- FE1/FE2 hashes do not verify under this
+    formula and there is no legacy form,
     as with the receipt and author-signature upgrades (rounds
     26-28): accepting both encodings would keep the ambiguous one
     alive for exactly the bundles an attacker presents.
@@ -181,7 +204,7 @@ def message_hash(body: str, headers: dict, attachments: list[bytes], salt: bytes
             or len(freshness_block_hash) != 32):
         raise ValueError("freshness block hash must be 32 bytes")
     data = (
-        b"FE2"
+        b"FE3"
         + _framed(canonical_body(body))
         + _framed(covered_headers(headers))
         + len(attachments).to_bytes(8, "big")

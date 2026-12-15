@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Frozen real-mail canonicalization (round 133, v1.0 milestone).
+
+Until this round ARCHITECTURE.md section 2 described the canonical
+form of a real message -- MIME body after transfer decoding, charset
+normalized to UTF-8, critical headers covered -- but the PoC only
+accepted a Python ``str`` body and a header ``dict`` somebody else had
+already extracted.  The extraction is where real mail breaks
+canonicalization: folding, RFC 2047 encoded-words, charsets,
+quoted-printable/base64, multipart structure, and transports that
+add or drop trailing newlines.  Two honest extractors could hash the
+same presented message two ways, and a presenter could shop between
+extractions.  This module freezes the extraction: raw RFC 5322 /
+MIME bytes in, the exact (body, headers, attachments) triple
+``message_hash`` consumes out, or a ``ValueError`` -- never a
+best-effort guess.  Ambiguity rejects; it does not get normalized
+away silently.
+
+Frozen rules (FE3; see ARCHITECTURE.md section 2):
+
+- Header block ends at the first blank line; CRLF or LF endings are
+  accepted there, a lone CR rejects.  Continuation lines unfold.
+  A header line without a colon, an invalid field name, or a control
+  character rejects.
+- Covered headers are ``from, to, cc, date, subject, message-id,
+  in-reply-to, references`` when present; ``from`` and ``date`` are
+  required.  A covered header appearing twice rejects (the same
+  rule ``covered_headers`` applies case-insensitively).  Transport
+  headers (``Received``, ``Authentication-Results``, ...) are not
+  covered and do not affect the hash.
+- RFC 2047 encoded-words in covered values decode (B and Q,
+  allowlisted charset, strict); whitespace between adjacent
+  encoded-words is dropped per RFC 2047 section 6.2.  A malformed
+  encoded-word rejects instead of passing through as literal text,
+  so the same subject cannot hash as decoded for one verifier and
+  literal for another.  Values are NFC-normalized; folding
+  whitespace collapses in ``covered_headers``.
+- MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
+  strictly (defaults text/plain, charset us-ascii, 7bit).
+  Multipart requires a boundary; parts recurse in document order.
+  The first ``text/plain`` leaf is the body; every other leaf --
+  including a ``text/html`` alternative -- is an attachment, hashed
+  over its transfer-decoded raw bytes, in order.  Binding the HTML
+  alternative means it cannot be swapped under a verified plain
+  text.  A message with no ``text/plain`` leaf rejects: HTML-only
+  mail has no frozen canonical form in v1 (honest limit, recorded
+  in ARCHITECTURE.md section 9), and inventing one by rendering
+  would make the hash depend on the renderer.
+- Transfer decoding is strict: base64 must validate, 7bit must be
+  ASCII.  The body charset must be on the allowlist and decode
+  without error; the text is NFC-normalized.  A charset outside the
+  allowlist rejects rather than being guessed -- the allowlist is
+  part of the freeze and grows only by a new round, never by a
+  presenter-supplied fallback.
+- Body line endings and trailing whitespace are canonicalized by
+  ``canonical_body`` (FE3: only space/tab strip, exactly one
+  trailing CRLF, empty body stays empty).
+
+What this does not prove: that the raw bytes presented are the bytes
+any server ever saw.  Canonicalization makes one presented message
+hash one way; it cannot show a legacy message was not fabricated by
+the operator who presents it.  That remains the thesis's honest
+"nothing, from the artifacts alone" for mail issued outside the
+protocol.
+"""
+
+import base64
+import binascii
+import quopri
+import re
+import unicodedata
+
+COVERED_HEADERS = ("from", "to", "cc", "date", "subject",
+                   "message-id", "in-reply-to", "references")
+REQUIRED_HEADERS = ("from", "date")
+
+# Part of the freeze.  Python codec names, normalized (lowercase,
+# underscores to hyphens) before lookup.  Deliberately no utf-7
+# (stateful, historically abused for filter evasion) and no
+# "unknown-8bit" style guesses.
+CHARSET_ALLOWLIST = frozenset({
+    "utf-8", "us-ascii", "iso-8859-1", "iso-8859-2", "iso-8859-15",
+    "windows-1250", "windows-1251", "windows-1252", "koi8-r",
+    "koi8-u", "shift-jis", "euc-jp", "iso-2022-jp", "gbk", "big5",
+    "euc-kr",
+})
+_CHARSET_ALIASES = {"utf8": "utf-8", "ascii": "us-ascii",
+                    "latin1": "iso-8859-1", "sjis": "shift-jis"}
+
+_ENCODED_WORD = re.compile(
+    r"=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=")
+_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _decode_charset(data: bytes, charset: str) -> str:
+    name = charset.strip().lower().replace("_", "-")
+    name = _CHARSET_ALIASES.get(name, name)
+    if name not in CHARSET_ALLOWLIST:
+        raise ValueError(f"charset {charset!r} is not on the frozen "
+                         "allowlist")
+    try:
+        return data.decode(name, errors="strict")
+    except (UnicodeDecodeError, LookupError) as exc:
+        raise ValueError(f"bytes do not decode as {name}: {exc}") \
+            from exc
+
+
+def _decode_header_value(raw: bytes) -> str:
+    """One unfolded header value: ASCII/encoded-words -> NFC text."""
+    if any(b < 32 and b != 9 or b == 127 for b in raw):
+        raise ValueError("header value carries a control character")
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        # Raw 8-bit header bytes have no agreed charset; guessing
+        # one is exactly the ambiguity the freeze removes.
+        raise ValueError("header value carries raw non-ASCII bytes; "
+                         "RFC 2047 encoded-words are the frozen "
+                         "form") from None
+    if "=?" not in text:
+        return unicodedata.normalize("NFC", text)
+    pieces, pos, prev_word = [], 0, False
+    for match in _ENCODED_WORD.finditer(text):
+        between = text[pos:match.start()]
+        if "=?" in between:
+            raise ValueError("malformed RFC 2047 encoded-word")
+        if not (prev_word and between.strip(" \t") == ""):
+            pieces.append(between)
+        charset, encoding, payload = match.groups()
+        if encoding in "Bb":
+            try:
+                data = base64.b64decode(payload, validate=True)
+            except binascii.Error as exc:
+                raise ValueError("encoded-word base64 does not "
+                                 f"validate: {exc}") from exc
+        else:
+            data = quopri.decodestring(
+                payload.replace("_", " ").encode("ascii"))
+        pieces.append(_decode_charset(data, charset))
+        pos, prev_word = match.end(), True
+    tail = text[pos:]
+    if "=?" in tail:
+        raise ValueError("malformed RFC 2047 encoded-word")
+    pieces.append(tail)
+    return unicodedata.normalize("NFC", "".join(pieces))
+
+
+def _parse_header_block(block: bytes) -> list:
+    """[(lowercased name, raw unfolded value bytes)] in order."""
+    if b"\r" in block.replace(b"\r\n", b""):
+        raise ValueError("lone CR in header block")
+    lines = block.replace(b"\r\n", b"\n").split(b"\n")
+    fields = []
+    for line in lines:
+        if line[:1] in (b" ", b"\t"):
+            if not fields:
+                raise ValueError("continuation line before any field")
+            name, value = fields[-1]
+            fields[-1] = (name, value + b" " + line.strip(b" \t"))
+            continue
+        name, sep, value = line.partition(b":")
+        if not sep or not name or any(
+                not (33 <= b <= 57 or 59 <= b <= 126) for b in name):
+            raise ValueError(f"malformed header line {line!r}")
+        fields.append((name.decode("ascii").lower(),
+                       value.strip(b" \t")))
+    return fields
+
+
+def _split_head_body(raw: bytes):
+    for sep in (b"\r\n\r\n", b"\n\n", b"\r\n\n", b"\n\r\n"):
+        idx = raw.find(sep)
+        if idx != -1:
+            return raw[:idx], raw[idx + len(sep):]
+    raise ValueError("no blank line separating headers from body")
+
+
+def _parse_content_type(value: str):
+    parts = value.split(";")
+    maintype = parts[0].strip().lower()
+    if "/" not in maintype or not all(
+            _TOKEN.match(p) for p in maintype.split("/", 1)):
+        raise ValueError(f"malformed Content-Type {value!r}")
+    params = {}
+    for part in parts[1:]:
+        if not part.strip():
+            continue
+        key, sep, val = part.partition("=")
+        key, val = key.strip().lower(), val.strip()
+        if not sep or not _TOKEN.match(key):
+            raise ValueError(f"malformed Content-Type parameter "
+                             f"{part!r}")
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+        if key in params:
+            raise ValueError(f"duplicate Content-Type parameter "
+                             f"{key!r}")
+        params[key] = val
+    return maintype, params
+
+
+def _transfer_decode(data: bytes, encoding: str) -> bytes:
+    encoding = encoding.strip().lower()
+    if encoding == "base64":
+        compact = b"".join(data.split())
+        try:
+            return base64.b64decode(compact, validate=True)
+        except binascii.Error as exc:
+            raise ValueError(f"base64 body does not validate: "
+                             f"{exc}") from exc
+    if encoding == "quoted-printable":
+        return quopri.decodestring(data)
+    if encoding == "7bit":
+        if any(b > 127 for b in data):
+            raise ValueError("7bit body carries non-ASCII bytes")
+        return data
+    if encoding in ("8bit", "binary"):
+        return data
+    raise ValueError(f"transfer encoding {encoding!r} is not in "
+                     "the frozen set")
+
+
+def _leaves(fields: list, body: bytes) -> list:
+    """[(content_type, params, transfer-decoded bytes)] in order."""
+    ctype = cte = None
+    for name, value in fields:
+        if name == "content-type":
+            if ctype is not None:
+                raise ValueError("duplicate Content-Type")
+            ctype = _decode_header_value(value)
+        elif name == "content-transfer-encoding":
+            if cte is not None:
+                raise ValueError("duplicate "
+                                 "Content-Transfer-Encoding")
+            cte = _decode_header_value(value)
+    maintype, params = (_parse_content_type(ctype) if ctype
+                        else ("text/plain", {}))
+    if maintype.startswith("multipart/"):
+        boundary = params.get("boundary")
+        if not boundary:
+            raise ValueError("multipart without a boundary")
+        marker = b"--" + boundary.encode("ascii", "strict") \
+            if all(ord(c) < 128 for c in boundary) else None
+        if marker is None:
+            raise ValueError("non-ASCII multipart boundary")
+        leaves, current = [], None
+        for line in body.replace(b"\r\n", b"\n").split(b"\n"):
+            stripped = line.rstrip(b" \t")
+            if stripped in (marker, marker + b"--"):
+                if current is not None:
+                    leaves.append(current)
+                current = [] if stripped == marker else None
+                if stripped == marker + b"--":
+                    break
+            elif current is not None:
+                current.append(line)
+        if not leaves:
+            raise ValueError("multipart with no parts")
+        out = []
+        for part_lines in leaves:
+            part = b"\n".join(part_lines)
+            if part.startswith(b"\n"):
+                head, part_body = b"", part[1:]
+            else:
+                head, part_body = _split_head_body(part)
+            out.extend(_leaves(
+                _parse_header_block(head) if head else [], part_body))
+        return out
+    decoded = _transfer_decode(body, cte or "7bit")
+    return [(maintype, params, decoded)]
+
+
+def canonicalize_mail(raw: bytes):
+    """Raw message bytes -> (body str, covered headers, attachments).
+
+    The triple feeds ``merkle_demo.message_hash`` unchanged.  Raises
+    ValueError on anything the freeze does not define.
+    """
+    if not isinstance(raw, bytes):
+        raise ValueError("raw message must be bytes")
+    head, body = _split_head_body(raw)
+    fields = _parse_header_block(head)
+    headers = {}
+    for name, value in fields:
+        if name not in COVERED_HEADERS:
+            continue
+        if name in headers:
+            raise ValueError(f"covered header {name!r} appears "
+                             "more than once")
+        headers[name] = _decode_header_value(value)
+    for required in REQUIRED_HEADERS:
+        if required not in headers:
+            raise ValueError(f"required covered header {required!r} "
+                             "is missing")
+    leaves = _leaves(fields, body)
+    body_text, attachments = None, []
+    for maintype, params, data in leaves:
+        if maintype == "text/plain" and body_text is None:
+            text = _decode_charset(data,
+                                   params.get("charset", "us-ascii"))
+            body_text = unicodedata.normalize("NFC", text)
+        else:
+            attachments.append(data)
+    if body_text is None:
+        raise ValueError("no text/plain leaf: HTML-only mail has no "
+                         "frozen canonical form in v1")
+    return body_text, headers, attachments
