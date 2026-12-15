@@ -115,6 +115,13 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   interlinear annotation (U+FFF9-U+FFFB) and deprecated format
   controls (U+206A-U+206F) hide the same way; variation
   selectors bind as written, selecting a visible glyph form.
+  The invisible math operators reject too (round 149):
+  U+2061-U+2064 (function application, invisible times,
+  separator and plus) are the gap rounds 147/148 left between
+  U+2060 and U+2066 -- non-displaying by design, they bound a
+  semantic operator (or a steganographic alphabet) no reader
+  sees in the exhibit, while visible operators and the soft
+  hyphen bind as written.
   Values are
   NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
@@ -342,6 +349,25 @@ def _checked_header_text(text: str) -> str:
         raise ValueError("decoded header value carries an "
                          "invisible tag or deprecated format "
                          "control")
+    # Round 149: the invisible math operators U+2061-U+2064
+    # (function application, invisible times, invisible
+    # separator, invisible plus) -- the gap rounds 147/148
+    # left between U+2060 and U+2066.  Unicode defines them as
+    # non-displaying (UTR #25 section 2.14: they denote an
+    # implied operator "without altering the appearance"), so
+    # in a header claim they bind a semantic operator -- or,
+    # as a four-symbol alphabet, hidden data -- that no reader
+    # sees in the exhibit: "3<INVISIBLE PLUS>1/2" and
+    # "31/2" exhibit identically yet hash differently, and
+    # the bound reading is not the exhibited one.  Their
+    # legitimate home is math markup, not a mail header; a
+    # subject that means multiplication can write the visible
+    # operator.  Visible math signs and the soft hyphen
+    # (U+00AD, a visible hyphen where the break falls) bind
+    # as written.
+    if any(0x2061 <= ord(c) <= 0x2064 for c in text):
+        raise ValueError("decoded header value carries an "
+                         "invisible math operator")
     return unicodedata.normalize("NFC", text)
 
 

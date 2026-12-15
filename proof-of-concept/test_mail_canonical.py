@@ -607,6 +607,33 @@ def test_invisible_tag_and_deprecated_format_controls_reject():
         assert headers["subject"] == good
 
 
+def test_invisible_math_operators_reject():
+    # Round 149: U+2061-U+2064 are non-displaying by design,
+    # so they bound a semantic operator (or hidden data) no
+    # reader sees in the exhibit -- the gap between the
+    # round-147 U+2060 and the round-147/148 U+2066-U+206F.
+    # Visible operators and the soft hyphen bind as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("f\u2061(x)", "m\u2062c", "i\u2063j",
+                "3\u20641/2"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\u2062".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("f(x)", "m\u00d7c", "3+1/2", "a\u00adb",
+                 "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
