@@ -447,6 +447,37 @@ def test_comment_only_covered_header_rejects():
     assert headers["date"].endswith("(UTC)")
 
 
+def test_phrase_only_address_header_rejects():
+    # Round 144: From is a mailbox-list, To/Cc address-lists
+    # (RFC 5322 section 3.6) -- a phrase alone bound a display
+    # name with no addr-spec, the empty author claim one layer
+    # up from rounds 141/143.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"Alice", b'"Alice"', b'""', b"alice",
+                  b'"alice@example.org"', b"<alice>",
+                  b"Alice (alice@example.org)",
+                  b"Alice, bob@example.org",
+                  b"undisclosed-recipients:;",
+                  b"=?UTF-8?Q?Alice?=",
+                  b"=?UTF-8?Q?alice=40example.org?="):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    for field in (b"To: Alice", b"Cc: \"Bob\"",
+                  b"To: team: Alice;"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Real mailboxes bind as before, including an encoded-word
+    # display name beside one; an empty group is legitimate in
+    # To (address-list) though not in From (mailbox-list).
+    _, headers, _ = canonicalize_mail(
+        b"From: =?UTF-8?Q?Alice?= <alice@example.org>\r\n"
+        b"To: undisclosed-recipients:;\r\n"
+        b"Cc: team: alice@example.org, bob@example.org;\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["to"] == "undisclosed-recipients:;"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

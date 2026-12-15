@@ -38,6 +38,20 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   checked after decoding) rejects the same way, while a comment
   beside a real value (``... +0000 (UTC)``) binds as before and
   ``Subject: (hello)`` stays literal *text.
+  An address field must carry a mailbox (round 144): ``from`` is
+  a mailbox-list and ``to``/``cc`` address-lists (RFC 5322
+  section 3.6), so a phrase alone -- ``From: Alice``,
+  ``From: "Alice"``, ``From: ""``, ``To: Alice`` -- bound a
+  display name with no addr-spec under the hash, the empty
+  author/recipient claim one layer up from rounds 141/143.
+  Each top-level address must contain an ``@`` outside comments,
+  quoted-strings and encoded-words (an encoded-word is phrase
+  text, section 5, even when it decodes to an address-shaped
+  string), or, in ``to``/``cc`` only, be a group
+  (``undisclosed-recipients:;`` is a legitimate empty group;
+  ``from`` admits no group).  This is a presence check, not a
+  full address grammar: a malformed addr-spec that contains
+  ``@`` still binds as written.
   A covered header appearing twice rejects (the same
   rule ``covered_headers`` applies case-insensitively).  Transport
   headers (``Received``, ``Authentication-Results``, ...) are not
@@ -293,6 +307,92 @@ def _outside_comments(text: str) -> str:
         else:
             out.append(char)
     return "".join(out)
+
+
+def _address_segments(text: str) -> list:
+    """Top-level comma-separated addresses in a raw field value.
+
+    Comments and encoded-words are removed first (neither is a
+    mailbox: a comment is CFWS, an encoded-word is phrase text).
+    Commas inside a quoted-string, angle brackets or a group
+    (between its ``:`` and ``;``) do not separate addresses.
+    """
+    text = _outside_comments(_ENCODED_WORD.sub(" ", text))
+    segments, current = [], []
+    in_quote = escaped = in_group = False
+    angle = 0
+    for char in text:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\" and in_quote:
+            current.append(char)
+            escaped = True
+        elif in_quote:
+            current.append(char)
+            if char == '"':
+                in_quote = False
+        elif char == '"':
+            in_quote = True
+            current.append(char)
+        elif char == "<":
+            angle += 1
+            current.append(char)
+        elif char == ">":
+            angle = max(0, angle - 1)
+            current.append(char)
+        elif char == ":" and not angle and not in_group:
+            in_group = True
+            current.append(char)
+        elif char == ";" and in_group:
+            in_group = False
+            current.append(char)
+        elif char == "," and not angle and not in_group:
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    segments.append("".join(current))
+    return segments
+
+
+def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
+    segment = segment.strip(" \t")
+    if not segment:
+        # An empty list element (obsolete list syntax) carries
+        # no claim either way; the field as a whole must still
+        # yield a mailbox or group somewhere.
+        return True
+    if allow_group and re.match(r"^[^:;]+:.*;$", segment):
+        # group = display-name ":" [mailbox-list] ";" -- the
+        # empty group (undisclosed-recipients:;) is legitimate,
+        # but a non-empty mailbox-list must carry mailboxes,
+        # not phrases (team: Alice; is phrase-only inside).
+        inner = segment.partition(":")[2].rstrip(";").strip(" \t")
+        return not inner or all(
+            _segment_has_mailbox(s, False)
+            for s in _address_segments(inner))
+    # An @ inside a quoted-string is display-name text, not an
+    # addr-spec separator: From: "alice@example.org" has no
+    # mailbox.  Strip quoted-strings (quoted-pair aware) first.
+    unquoted = re.sub(r'"(?:\\.|[^"\\])*"', " ", segment)
+    return "@" in unquoted
+
+
+def _check_address_field(raw: bytes, field: str) -> None:
+    """Round 144: an address field must carry a mailbox.
+
+    Runs on the raw value (already known ASCII and control-free
+    once ``_decode_header_value`` has accepted it) so an
+    encoded-word phrase decoding to an address-shaped string
+    cannot supply the mailbox it merely displays.
+    """
+    segments = _address_segments(raw.decode("ascii"))
+    if not any(s.strip(" \t") for s in segments) or not all(
+            _segment_has_mailbox(s, field != "from")
+            for s in segments):
+        raise ValueError(f"covered header {field!r} carries no "
+                         "mailbox (phrase-only address)")
 
 
 def _parse_header_block(block: bytes) -> list:
@@ -567,6 +667,11 @@ def canonicalize_mail(raw: bytes):
             # non-empty string with no author claim in it.
             raise ValueError(f"covered header {name!r} is present "
                              "but empty")
+        if name in ("from", "to", "cc"):
+            # Round 144: a phrase alone (From: Alice, From: "")
+            # is a display name with no addr-spec -- no author
+            # or recipient claim for the hash to bind.
+            _check_address_field(value, name)
     for required in REQUIRED_HEADERS:
         if required not in headers:
             raise ValueError(f"required covered header {required!r} "
