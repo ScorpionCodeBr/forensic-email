@@ -3777,35 +3777,97 @@ def _digest_length(element):
 # arithmetic crossing back above zero stays unread.
 # Round 108: OP_WITHIN reads a sentinel in any operand
 # position as a variable on one side of zero, independent
-# of the base and of any other sentinel.
-_ABS_NONZERO = object()
-_ABS_MAYBE_ZERO = object()
-_NEG_NONZERO = object()
-_NEG_MAYBE_ZERO = object()
+# of the base and of any other sentinel. Round 110:
+# arithmetic crossing zero was the remaining unread
+# sentinel consumer, but a sentinel is only a value
+# between two bounds -- the OP_ABS result is at least 0
+# or 1 and unbounded above, its negation the mirror --
+# and every consumer already reads it through those
+# bounds, so the four sentinels become one bounded
+# element carrying (lo, hi), either side possibly
+# unbounded (None). Shifting, negating, OP_ABS, adding
+# or subtracting a constant, a canonical result or
+# another bounded element, and OP_MIN / OP_MAX of any
+# two bounded-readable operands then stay bounded with
+# exact bounds, crossing zero or not; the encoding is
+# still at most five bytes in a surviving execution
+# (each numeric operand ran at four bytes or fewer, or
+# the script failed at that opcode, the failure the
+# reading claims either way), so it is still neither
+# key form and never strict DER, known non-zero
+# exactly when the bounds exclude zero. A bound past
+# what a surviving execution can hold only means the
+# execution already failed at a building opcode, so
+# claims read off the bounds stay sound either way.
+class _Bounded:
+    """A script number between lo and hi (None: open)."""
+
+    __slots__ = ("lo", "hi")
+
+    def __init__(self, lo, hi):
+        self.lo = lo
+        self.hi = hi
+
+    def __eq__(self, other):
+        return isinstance(other, _Bounded) \
+            and (self.lo, self.hi) == (other.lo, other.hi)
+
+    def __hash__(self):
+        return hash((self.lo, self.hi))
+
+    def __repr__(self):
+        return f"_Bounded({self.lo!r}, {self.hi!r})"
+
+
+_ABS_NONZERO = _Bounded(1, None)
+_ABS_MAYBE_ZERO = _Bounded(0, None)
+_NEG_NONZERO = _Bounded(None, -1)
+_NEG_MAYBE_ZERO = _Bounded(None, 0)
 
 
 def _abs_element(element) -> bool:
-    """A positive OP_ABS result sentinel (round 105)."""
-    return element is _ABS_NONZERO \
-        or element is _ABS_MAYBE_ZERO
+    """A bounded element known non-negative."""
+    return isinstance(element, _Bounded) \
+        and element.lo is not None and element.lo >= 0
 
 
 def _neg_element(element) -> bool:
-    """A negated sentinel, non-positive (round 107)."""
-    return element is _NEG_NONZERO \
-        or element is _NEG_MAYBE_ZERO
+    """A bounded element known non-positive."""
+    return isinstance(element, _Bounded) \
+        and element.hi is not None and element.hi <= 0
 
 
 def _sentinel_element(element) -> bool:
-    """Either sentinel: one sign, at most five bytes."""
-    return _abs_element(element) \
-        or _neg_element(element)
+    """A bounded element: at most five encoding bytes."""
+    return isinstance(element, _Bounded)
 
 
 def _sentinel_nonzero(element) -> bool:
-    """A sentinel known non-zero, either sign."""
-    return element is _ABS_NONZERO \
-        or element is _NEG_NONZERO
+    """A bounded element whose bounds exclude zero."""
+    return isinstance(element, _Bounded) and (
+        (element.lo is not None and element.lo > 0)
+        or (element.hi is not None and element.hi < 0))
+
+
+def _element_bounds(element):
+    """(lo, hi) value bounds, None for an open side.
+
+    Reads a bounded element, a canonical unknown result
+    (0 or 1), an affine depth form (one side open) and
+    a known constant; anything else is unread (None).
+    """
+    if isinstance(element, _Bounded):
+        return element.lo, element.hi
+    if element is _CANONICAL_UNKNOWN:
+        return 0, 1
+    if isinstance(element, tuple):
+        coefficient, constant = _affine_form(element)
+        return (constant, None) if coefficient > 0 \
+            else (None, constant)
+    if isinstance(element, bytes):
+        value = _script_num_decode(element)
+        return value, value
+    return None
 
 
 def _unknown_element(element) -> bool:
@@ -4245,7 +4307,20 @@ def _false_result_fails(script: bytes, pos: int,
     execution, however many outer levels close or
     flip in turn, so a consumer after the outer
     OP_ENDIF (or after the outer OP_ELSE branch) is
-    read exactly as one in the same branch. Anything
+    read exactly as one in the same branch. Round 110
+    reads arithmetic crossing zero on a sentinel: the
+    four sentinels are one bounded element carrying
+    (lo, hi), either side possibly open, so shifting,
+    negating, OP_ABS, adding or subtracting a
+    constant, a canonical result, an affine form or
+    another bounded element, and OP_MIN / OP_MAX stay
+    bounded with exact bounds, crossing zero or not,
+    and comparisons, OP_WITHIN carrying both bounds,
+    disjoint-range equality, and a count or index
+    whose bounds lie wholly outside the legal values
+    read it, while a count or index whose bounds
+    cross the legal values still claims nothing.
+    Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -4509,12 +4584,6 @@ def _false_result_fails(script: bytes, pos: int,
             if any(executing[i] and (not stacks[i]
                                      or stacks[i][-1] is None
                                      or (stacks[i][-1]
-                                         is _ABS_MAYBE_ZERO
-                                         and opcode == 0x8C)
-                                     or (stacks[i][-1]
-                                         is _NEG_MAYBE_ZERO
-                                         and opcode == 0x8B)
-                                     or (stacks[i][-1]
                                          is _CANONICAL_UNKNOWN
                                          and opcode not in (
                                              0x90, 0x91, 0x92)))
@@ -4595,7 +4664,12 @@ def _false_result_fails(script: bytes, pos: int,
                 # a second OP_NEGATE return the
                 # positive sentinel; OP_1ADD of the
                 # possibly-zero mirror can cross above
-                # zero and stays unread.
+                # zero and stays unread. Round 110:
+                # those crossing shifts read too --
+                # the sentinel is a bounded element
+                # and its bounds shift, flip or fold
+                # exactly (see the bounded-element
+                # note above).
                 return False
             # Round 104: a digest operand is 20 or 32
             # bytes, past the four-byte limit, and
@@ -4619,24 +4693,51 @@ def _false_result_fails(script: bytes, pos: int,
                 if stacks[i][-1] is _CANONICAL_UNKNOWN:
                     continue  # stays canonical unknown
                 if _sentinel_element(stacks[i][-1]):
+                    # Round 110: the bounds shift, flip
+                    # or fold exactly, crossing zero or
+                    # not (OP_1SUB of the possibly-zero
+                    # OP_ABS result is at least -1,
+                    # OP_1ADD of its mirror at most 1).
                     element = stacks[i].pop()
-                    negative = _neg_element(element)
+                    lo, hi = element.lo, element.hi
                     nonzero = _sentinel_nonzero(element)
+                    folded = None
+                    if opcode == 0x90:  # OP_ABS folds
+                        if lo is not None and lo >= 0:
+                            folded = _Bounded(lo, hi)
+                        elif hi is not None and hi <= 0:
+                            folded = _Bounded(
+                                -hi,
+                                -lo if lo is not None
+                                else None)
+                        else:
+                            folded = _Bounded(
+                                0,
+                                None if lo is None
+                                or hi is None
+                                else max(-lo, hi))
                     stacks[i].append({
-                        0x8B: _NEG_MAYBE_ZERO
-                        if negative else _ABS_NONZERO,
-                        0x8C: _NEG_NONZERO
-                        if negative else _ABS_MAYBE_ZERO,
-                        0x8F: (_ABS_NONZERO if nonzero
-                               else _ABS_MAYBE_ZERO)
-                        if negative else
-                        (_NEG_NONZERO if nonzero
-                         else _NEG_MAYBE_ZERO),
-                        0x90: _ABS_NONZERO if nonzero
-                        else _ABS_MAYBE_ZERO,
-                        0x91: b"" if nonzero
+                        0x8B: _Bounded(
+                            lo + 1 if lo is not None
+                            else None,
+                            hi + 1 if hi is not None
+                            else None),
+                        0x8C: _Bounded(
+                            lo - 1 if lo is not None
+                            else None,
+                            hi - 1 if hi is not None
+                            else None),
+                        0x8F: _Bounded(
+                            -hi if hi is not None
+                            else None,
+                            -lo if lo is not None
+                            else None),
+                        0x90: folded,
+                        0x91: b"\x01" if lo == hi == 0
+                        else b"" if nonzero
                         else _CANONICAL_UNKNOWN,
-                        0x92: b"\x01" if nonzero
+                        0x92: b"" if lo == hi == 0
+                        else b"\x01" if nonzero
                         else _CANONICAL_UNKNOWN,
                     }[opcode])
                     continue
@@ -4764,12 +4865,33 @@ def _false_result_fails(script: bytes, pos: int,
                     # a short constant, a canonical
                     # result, an affine form or
                     # another sentinel it is
-                    # undecided.
+                    # undecided. Round 110: the
+                    # bounds decide more -- disjoint
+                    # value ranges (against another
+                    # bounded element, a canonical
+                    # result, an affine form or a
+                    # short constant) cannot encode
+                    # equal bytes.
                     other = second \
                         if _sentinel_element(first) \
                         else first
-                    return not (isinstance(other, bytes)
-                                and len(other) > 5)
+                    if isinstance(other, bytes) \
+                            and len(other) > 5:
+                        return False
+                    first_bounds = _element_bounds(first)
+                    second_bounds = _element_bounds(second)
+                    if first_bounds is None \
+                            or second_bounds is None:
+                        return True
+                    (a_lo, a_hi), (b_lo, b_hi) = \
+                        first_bounds, second_bounds
+                    return not (
+                        (a_hi is not None
+                         and b_lo is not None
+                         and a_hi < b_lo)
+                        or (b_hi is not None
+                            and a_lo is not None
+                            and b_hi < a_lo))
                 if first is _CANONICAL_UNKNOWN \
                         and second is _CANONICAL_UNKNOWN:
                     return True
@@ -4854,165 +4976,71 @@ def _false_result_fails(script: bytes, pos: int,
                 # sentinel reads the same way with the
                 # sign flipped -- bounds at most -1
                 # known-non-zero, at most 0 possibly
-                # zero, unbounded below.
+                # zero, unbounded below. Round 110:
+                # the bounded element carries both
+                # bounds, so arithmetic crossing zero
+                # and OP_MIN / OP_MAX against any
+                # bounded-readable operand read the
+                # same way.
                 def _abs_binary(first, second):
                     if first is None or second is None:
                         return ("pass",) if opcode == 0x9D \
                             else ("unread",)
-                    if opcode in (0x93, 0x94):
-                        # Rounds 106-107: sign-preserving
-                        # arithmetic on a sentinel, either
-                        # sign. A result keeping one sign
-                        # is that sign's sentinel, known
-                        # non-zero exactly when its bound
-                        # past zero is positive; a result
-                        # that can cross zero stays unread.
-                        if isinstance(first, tuple) \
-                                or isinstance(second,
-                                              tuple):
-                            return ("unread",)
-
-                        def _sentinel(negative, nonzero):
-                            return ("value",
-                                    (_NEG_NONZERO if nonzero
-                                     else _NEG_MAYBE_ZERO)
-                                    if negative else
-                                    (_ABS_NONZERO if nonzero
-                                     else _ABS_MAYBE_ZERO))
-
-                        def _low(element):
-                            return 1 if _sentinel_nonzero(
-                                element) else 0
-
-                        if opcode == 0x93:
-                            if _sentinel_element(first) \
-                                    and _sentinel_element(
-                                        second):
-                                if _neg_element(first) \
-                                        != _neg_element(
-                                            second):
-                                    return ("unread",)
-                                return _sentinel(
-                                    _neg_element(first),
-                                    _sentinel_nonzero(first)
-                                    or _sentinel_nonzero(
-                                        second))
-                            sentinel = first \
-                                if _sentinel_element(first) \
-                                else second
-                            other = second \
-                                if sentinel is first \
-                                else first
-                            negative = _neg_element(sentinel)
-                            low = _low(sentinel)
-                            if other is \
-                                    _CANONICAL_UNKNOWN:
-                                if not negative:
-                                    return _sentinel(
-                                        False, low > 0)
-                                return _sentinel(True, False) \
-                                    if low else ("unread",)
-                            if isinstance(other, bytes):
-                                value = \
-                                    _script_num_decode(
-                                        other)
-                                if negative:
-                                    if value > low:
-                                        return ("unread",)
-                                    return _sentinel(
-                                        True, value < low)
-                                if value < -low:
-                                    return ("unread",)
-                                return _sentinel(
-                                    False, low + value > 0)
-                            return ("unread",)
-                        # OP_SUB.
-                        if _sentinel_element(first) \
-                                and _sentinel_element(second):
-                            if _neg_element(first) \
-                                    == _neg_element(second):
-                                return ("unread",)
-                            return _sentinel(
-                                _neg_element(first),
-                                _sentinel_nonzero(first)
-                                or _sentinel_nonzero(second))
-                        if _sentinel_element(first):
-                            negative = _neg_element(first)
-                            low = _low(first)
-                            if second is \
-                                    _CANONICAL_UNKNOWN:
-                                if negative:
-                                    return _sentinel(
-                                        True, low > 0)
-                                return _sentinel(False,
-                                                 False) \
-                                    if low else ("unread",)
-                            if isinstance(second, bytes):
-                                value = _script_num_decode(
-                                    second)
-                                if negative:
-                                    if value < -low:
-                                        return ("unread",)
-                                    return _sentinel(
-                                        True, value > -low)
-                                if value > low:
-                                    return ("unread",)
-                                return _sentinel(
-                                    False, low - value > 0)
-                            return ("unread",)
-                        # A canonical result or a constant
-                        # minus a negated sentinel is a
-                        # positive sentinel; minus a
-                        # positive one it can cross zero.
-                        if not _neg_element(second):
-                            return ("unread",)
-                        low = _low(second)
-                        if first is _CANONICAL_UNKNOWN:
-                            return _sentinel(False, low > 0)
-                        if isinstance(first, bytes):
-                            value = _script_num_decode(first)
-                            if value < -low:
-                                return ("unread",)
-                            return _sentinel(
-                                False, value + low > 0)
+                    # Round 110: every operand here has
+                    # exact value bounds (a bounded
+                    # element, a canonical result, an
+                    # affine form, a constant), so
+                    # arithmetic, boolean forms,
+                    # OP_MIN / OP_MAX and comparisons
+                    # all read off the bounds, crossing
+                    # zero or not. Treating a bounded
+                    # element and an affine form as
+                    # independent only widens the
+                    # result range, never narrows it.
+                    first_bounds = _element_bounds(first)
+                    second_bounds = _element_bounds(second)
+                    if first_bounds is None \
+                            or second_bounds is None:
                         return ("unread",)
+                    (a_lo, a_hi), (b_lo, b_hi) = \
+                        first_bounds, second_bounds
+                    if opcode in (0x93, 0x94):
+                        if opcode == 0x93:  # OP_ADD
+                            lo = None if a_lo is None \
+                                or b_lo is None \
+                                else a_lo + b_lo
+                            hi = None if a_hi is None \
+                                or b_hi is None \
+                                else a_hi + b_hi
+                        else:  # OP_SUB
+                            lo = None if a_lo is None \
+                                or b_hi is None \
+                                else a_lo - b_hi
+                            hi = None if a_hi is None \
+                                or b_lo is None \
+                                else a_hi - b_lo
+                        return ("value", _Bounded(lo, hi))
 
-                    def _bounds(element):
-                        if _abs_element(element):
-                            return (1 if element
-                                    is _ABS_NONZERO
-                                    else 0), None
-                        if _neg_element(element):
-                            return None, (-1 if element
-                                          is _NEG_NONZERO
-                                          else 0)
-                        if isinstance(element, tuple):
-                            coeff, const = \
-                                _affine_form(element)
-                            return (const, None) \
-                                if coeff > 0 else \
-                                (None, const)
-                        if element is _CANONICAL_UNKNOWN:
-                            return 0, 1
-                        value = _script_num_decode(element)
-                        return value, value
-
-                    def _truth(element):
-                        if _sentinel_nonzero(element):
+                    def _truth(element, bounds):
+                        lo, hi = bounds
+                        if (lo is not None and lo > 0) \
+                                or (hi is not None
+                                    and hi < 0):
                             return True
-                        if _sentinel_element(element) or \
-                                element is \
-                                _CANONICAL_UNKNOWN:
-                            return None
+                        if lo == hi == 0:
+                            return False
                         if isinstance(element, tuple):
                             return True if \
                                 _affine_never_zero(element) \
                                 else None
-                        return _script_num_decode(
-                            element) != 0
+                        if isinstance(element, bytes):
+                            return _script_num_decode(
+                                element) != 0
+                        return None
 
                     if opcode in (0x9A, 0x9B):
-                        a, b = _truth(first), _truth(second)
+                        a = _truth(first, first_bounds)
+                        b = _truth(second, second_bounds)
                         if opcode == 0x9A:
                             if a is False or b is False:
                                 return ("value", b"")
@@ -5024,8 +5052,6 @@ def _false_result_fails(script: bytes, pos: int,
                             if a is False and b is False:
                                 return ("value", b"")
                         return ("value", _CANONICAL_UNKNOWN)
-                    a_lo, a_hi = _bounds(first)
-                    b_lo, b_hi = _bounds(second)
                     if opcode in (0xA3, 0xA4):
                         if a_hi is not None \
                                 and b_lo is not None \
@@ -5039,87 +5065,26 @@ def _false_result_fails(script: bytes, pos: int,
                             return ("value", second) \
                                 if opcode == 0xA3 else \
                                 ("value", first)
-                        if _sentinel_element(first) \
-                                and _sentinel_element(second):
-                            # Same sign (opposite signs
-                            # were decided by the bounds
-                            # above): a minimum is known
-                            # non-zero where the deciding
-                            # side is -- both positive
-                            # forms, either negated form --
-                            # and a maximum the converse.
-                            negative = _neg_element(first)
-                            both = _sentinel_nonzero(first) \
-                                and _sentinel_nonzero(second)
-                            either = _sentinel_nonzero(
-                                first) \
-                                or _sentinel_nonzero(second)
-                            nonzero = (either if negative
-                                       else both) \
-                                if opcode == 0xA3 else \
-                                (both if negative
-                                 else either)
-                            return ("value",
-                                    (_NEG_NONZERO if nonzero
-                                     else _NEG_MAYBE_ZERO)
-                                    if negative else
-                                    (_ABS_NONZERO if nonzero
-                                     else _ABS_MAYBE_ZERO))
-                        sentinel = first \
-                            if _sentinel_element(first) \
-                            else second
-                        other = second \
-                            if sentinel is first else first
-                        negative = _neg_element(sentinel)
-                        nonzero = _sentinel_nonzero(sentinel)
-                        if other is _CANONICAL_UNKNOWN:
-                            if negative:
-                                return ("value", sentinel) \
-                                    if opcode == 0xA3 else \
-                                    ("value",
-                                     _CANONICAL_UNKNOWN)
-                            if opcode == 0xA3:
-                                return ("value",
-                                        _CANONICAL_UNKNOWN)
-                            return ("value", sentinel
-                                    if nonzero
-                                    else _ABS_MAYBE_ZERO)
-                        if isinstance(other, bytes):
-                            # Against a constant the sign
-                            # decides (round 105, mirrored
-                            # in round 107): the form the
-                            # constant cannot pass is kept,
-                            # and past it the result is a
-                            # sentinel of the same sign.
-                            value = _script_num_decode(
-                                other)
-                            if negative:
-                                if opcode == 0xA3:
-                                    if value >= 0:
-                                        return ("value",
-                                                sentinel)
-                                    return ("value",
-                                            _NEG_NONZERO)
-                                if value >= 0:
-                                    return ("value", other)
-                                return ("value", sentinel)
-                            if opcode == 0xA3:
-                                if value <= 0:
-                                    return ("value",
-                                            other)
-                                return ("value",
-                                        _ABS_NONZERO
-                                        if nonzero
-                                        else
-                                        _ABS_MAYBE_ZERO)
-                            if value <= 0:
-                                return ("value",
-                                        sentinel)
-                            return ("value",
-                                    _ABS_NONZERO)
-                        return ("unread",)
+                        if opcode == 0xA3:  # OP_MIN
+                            lo = None if a_lo is None \
+                                or b_lo is None \
+                                else min(a_lo, b_lo)
+                            hi = b_hi if a_hi is None \
+                                else a_hi if b_hi is None \
+                                else min(a_hi, b_hi)
+                        else:  # OP_MAX
+                            lo = b_lo if a_lo is None \
+                                else a_lo if b_lo is None \
+                                else max(a_lo, b_lo)
+                            hi = None if a_hi is None \
+                                or b_hi is None \
+                                else max(a_hi, b_hi)
+                        return ("value", _Bounded(lo, hi))
                     always = {
-                        0x9C: a_lo == a_hi == b_lo == b_hi,
+                        # Round 110: open bounds on both
+                        # sides are not a known value.
+                        0x9C: a_lo is not None
+                        and a_lo == a_hi == b_lo == b_hi,
                         0x9E: (a_hi is not None
                                and b_lo is not None
                                and a_hi < b_lo)
@@ -5731,16 +5696,18 @@ def _false_result_fails(script: bytes, pos: int,
                                 ({}, mask
                                  >> canonical.index(j) & 1))
                         elif _sentinel_element(element):
+                            # Round 110: a bounded
+                            # element is a variable
+                            # between its bounds, either
+                            # side possibly open.
                             var = ("sentinel", j)
                             operands.append(({var: 1}, 0))
-                            if element is _ABS_NONZERO:
-                                bounds.append(({var: -1}, -1))
-                            elif element is _ABS_MAYBE_ZERO:
-                                bounds.append(({var: -1}, 0))
-                            elif element is _NEG_NONZERO:
-                                bounds.append(({var: 1}, -1))
-                            else:
-                                bounds.append(({var: 1}, 0))
+                            if element.lo is not None:
+                                bounds.append(
+                                    ({var: -1}, -element.lo))
+                            if element.hi is not None:
+                                bounds.append(
+                                    ({var: 1}, element.hi))
                         else:
                             operands.append(
                                 ({}, _script_num_decode(
@@ -6134,7 +6101,20 @@ def _false_result_fails(script: bytes, pos: int,
                          # Round 107: a known-non-zero
                          # negated sentinel is a
                          # necessarily negative index.
-                         or stacks[i][-1] is _NEG_NONZERO)
+                         # Round 110: a bounded index
+                         # whose bounds lie wholly below
+                         # zero, or at or past the
+                         # 1,000-element stack limit,
+                         # fails the same way.
+                         or (_sentinel_element(
+                                 stacks[i][-1])
+                             and ((stacks[i][-1].hi
+                                   is not None
+                                   and stacks[i][-1].hi < 0)
+                                  or (stacks[i][-1].lo
+                                      is not None
+                                      and stacks[i][-1].lo
+                                      >= _MAX_STACK_SIZE))))
                     for i in range(2)]
                 # Round 104: a digest index is 20 or
                 # 32 bytes, past the script-number
@@ -6442,10 +6422,18 @@ def _false_result_fails(script: bytes, pos: int,
                     # past the four-byte limit.
                     outcomes.append("fail")
                     continue
-                if keys_element is _NEG_NONZERO:
+                if _sentinel_element(keys_element) and (
+                        (keys_element.hi is not None
+                         and keys_element.hi < 0)
+                        or (keys_element.lo is not None
+                            and keys_element.lo
+                            > _MAX_MULTISIG_KEYS)):
                     # Round 107: a known-non-zero
                     # negated sentinel is a necessarily
-                    # negative count.
+                    # negative count. Round 110: a
+                    # bounded count whose bounds lie
+                    # wholly outside 0..20 fails the
+                    # same way.
                     outcomes.append("fail")
                     continue
                 if _unknown_element(keys_element):
@@ -6477,10 +6465,17 @@ def _false_result_fails(script: bytes, pos: int,
                         is not None:
                     outcomes.append("fail")
                     continue
-                if sigs_element is _NEG_NONZERO:
+                if _sentinel_element(sigs_element) and (
+                        (sigs_element.hi is not None
+                         and sigs_element.hi < 0)
+                        or (sigs_element.lo is not None
+                            and sigs_element.lo > keys)):
                     # Round 107: a known-non-zero
                     # negated sentinel is a necessarily
-                    # negative count.
+                    # negative count. Round 110: a
+                    # bounded count whose bounds lie
+                    # wholly outside 0..keys fails the
+                    # same way.
                     outcomes.append("fail")
                     continue
                 if _unknown_element(sigs_element):
