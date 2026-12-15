@@ -3708,9 +3708,43 @@ def _affine_never_zero(element) -> bool:
         or -constant // coefficient < 0
 
 
+# Round 104: a digest of an unknown element -- an
+# affine depth form, a canonical unknown result, or
+# unknown bytes -- has unknown bytes but an exact
+# length: 20 bytes for OP_RIPEMD160 / OP_SHA1 /
+# OP_HASH160, 32 for OP_SHA256 / OP_HASH256. The
+# length alone decides consumers the plain None
+# placeholder left unread: OP_SIZE is known, a
+# numeric opcode / OP_PICK index / multisig count
+# on it fails past the four-byte script-number
+# limit, equality against anything of another
+# length (a constant, a canonical result, an affine
+# form's at-most-five-byte encoding, the other
+# digest length) is a known false, and as a public
+# key it is neither key form and can never verify.
+# Its bytes stay unknown: truthiness is undecided
+# (an all-zero digest is false), equality against
+# its own length is undecided, and as a signature
+# 20 or 32 bytes can be strict DER, so a check on
+# it stays a canonical unknown result.
+_DIGEST_20 = object()
+_DIGEST_32 = object()
+
+
+def _digest_length(element):
+    """Exact length of a digest element, else None."""
+    if element is _DIGEST_20:
+        return 20
+    if element is _DIGEST_32:
+        return 32
+    return None
+
+
 def _unknown_element(element) -> bool:
     """A placeholder element: unknown bytes or canonical."""
-    return element is None or element is _CANONICAL_UNKNOWN
+    return element is None \
+        or element is _CANONICAL_UNKNOWN \
+        or _digest_length(element) is not None
 
 
 def _false_result_fails(script: bytes, pos: int,
@@ -4430,13 +4464,20 @@ def _false_result_fails(script: bytes, pos: int,
                 # OP_0NOTEQUAL are known exactly when
                 # the form never hits zero.
                 return False
-            if executing[1] \
-                    and isinstance(stacks[1][-1], bytes) \
-                    and len(stacks[1][-1]) > 4:
+            # Round 104: a digest operand is 20 or 32
+            # bytes, past the four-byte limit, and
+            # fails the executing case the same way.
+            if executing[1] and (
+                    _digest_length(stacks[1][-1])
+                    is not None
+                    or (isinstance(stacks[1][-1], bytes)
+                        and len(stacks[1][-1]) > 4)):
                 return True
-            if executing[0] \
-                    and isinstance(stacks[0][-1], bytes) \
-                    and len(stacks[0][-1]) > 4:
+            if executing[0] and (
+                    _digest_length(stacks[0][-1])
+                    is not None
+                    or (isinstance(stacks[0][-1], bytes)
+                        and len(stacks[0][-1]) > 4)):
                 alive[0] = False
                 executing[0] = False
             for i in range(2):
@@ -4505,6 +4546,28 @@ def _false_result_fails(script: bytes, pos: int,
                 first, second = stacks[i][-2], stacks[i][-1]
                 if first is None or second is None:
                     return True
+                # Round 104: a digest's length is
+                # exact, so equality is undecided
+                # only against its own length -- a
+                # constant that long or a digest of
+                # the same length. A canonical result
+                # (0 or 1 byte), an affine form (at
+                # most five bytes in a surviving
+                # execution) and the other digest
+                # length are known unequal.
+                first_len = _digest_length(first)
+                second_len = _digest_length(second)
+                if first_len is not None \
+                        or second_len is not None:
+                    if first_len is not None \
+                            and second_len is not None:
+                        return first_len == second_len
+                    digest_len, other = (
+                        (first_len, second)
+                        if first_len is not None
+                        else (second_len, first))
+                    return isinstance(other, bytes) \
+                        and len(other) == digest_len
                 if isinstance(first, tuple) \
                         and isinstance(second, tuple):
                     # Rounds 98-100: bytewise equality
@@ -4572,9 +4635,14 @@ def _false_result_fails(script: bytes, pos: int,
             if any(executing[i] and len(stacks[i]) < 2
                    for i in range(2)):
                 return False
+            # Round 104: a digest operand (20 or 32
+            # bytes) is oversized the same way.
             oversized = [executing[i] and (
-                (isinstance(stacks[i][-2], bytes)
-                 and len(stacks[i][-2]) > 4)
+                _digest_length(stacks[i][-2]) is not None
+                or _digest_length(stacks[i][-1])
+                is not None
+                or (isinstance(stacks[i][-2], bytes)
+                    and len(stacks[i][-2]) > 4)
                 or (isinstance(stacks[i][-1], bytes)
                     and len(stacks[i][-1]) > 4))
                 for i in range(2)]
@@ -5075,7 +5143,8 @@ def _false_result_fails(script: bytes, pos: int,
                    for i in range(2)):
                 return False
             oversized = [executing[i] and any(
-                isinstance(e, bytes) and len(e) > 4
+                _digest_length(e) is not None
+                or (isinstance(e, bytes) and len(e) > 4)
                 for e in stacks[i][-3:])
                 for i in range(2)]
             if oversized[1]:
@@ -5182,8 +5251,14 @@ def _false_result_fails(script: bytes, pos: int,
                     element = stacks[i].pop()
                     # Round 84: the digest of a
                     # placeholder is a placeholder.
+                    # Round 104: its length is exact
+                    # (20 or 32 by opcode), so the
+                    # placeholder carries it.
                     stacks[i].append(
-                        None if _unknown_element(element)
+                        (_DIGEST_20 if opcode in (
+                            0xA6, 0xA7, 0xA9)
+                         else _DIGEST_32)
+                        if _unknown_element(element)
                         or isinstance(element, tuple) else
                         _hash_opcode_digest(opcode, element))
             continue
@@ -5308,6 +5383,17 @@ def _false_result_fails(script: bytes, pos: int,
                                     _CANONICAL_UNKNOWN:
                                 fork_stacks[i].append(
                                     _CANONICAL_UNKNOWN)
+                            elif _digest_length(
+                                    fork_stacks[i][-1]) \
+                                    is not None:
+                                # Round 104: a
+                                # digest's size is
+                                # its exact length.
+                                fork_stacks[i].append(
+                                    _script_num_encode(
+                                        _digest_length(
+                                            fork_stacks[i]
+                                            [-1])))
                             elif fork_stacks[i][-1] is None:
                                 fork_stacks[i].append(None)
                             else:
@@ -5385,7 +5471,13 @@ def _false_result_fails(script: bytes, pos: int,
                                     fork_stacks[i].append(
                                         None)
                             elif truthy:  # unknown bytes
-                                fork_stacks[i].append(None)
+                                # Round 104: a digest
+                                # duplicated keeps its
+                                # exact length (and in
+                                # the falsy fork the
+                                # all-zero digest left
+                                # behind keeps it too).
+                                fork_stacks[i].append(element)
                         if not _false_result_fails(
                                 script, pos,
                                 _state=(fork_stacks,
@@ -5414,9 +5506,17 @@ def _false_result_fails(script: bytes, pos: int,
                     and stacks[i][-1][0].startswith("neg")
                     and stacks[i][-1][1] >= 1
                     for i in range(2)]
-                if negative[1]:
+                # Round 104: a digest index is 20 or
+                # 32 bytes, past the script-number
+                # limit, and fails the same way.
+                digest_index = [
+                    executing[i]
+                    and _digest_length(stacks[i][-1])
+                    is not None
+                    for i in range(2)]
+                if negative[1] or digest_index[1]:
                     return True
-                if negative[0]:
+                if negative[0] or digest_index[0]:
                     alive[0] = False
                     executing[0] = False
                 if any(executing[i] and (
@@ -5487,6 +5587,10 @@ def _false_result_fails(script: bytes, pos: int,
                     stack.append(
                         _CANONICAL_UNKNOWN
                         if stack[-1] is _CANONICAL_UNKNOWN
+                        else _script_num_encode(
+                            _digest_length(stack[-1]))
+                        if _digest_length(stack[-1])
+                        is not None
                         else None if stack[-1] is None
                         else _script_num_encode(
                             len(stack[-1])))
@@ -5524,7 +5628,11 @@ def _false_result_fails(script: bytes, pos: int,
             # is empty (offset 0, empty base) or
             # non-empty non-DER the encoding check
             # refuses, known non-empty at offset
-            # >= 1.
+            # >= 1. Round 104: a digest as the key
+            # is 20 or 32 bytes, neither key form,
+            # and can never verify; as the
+            # signature it can be strict DER, so
+            # the check stays undecided there.
             if any(executing[i] and len(stacks[i]) < 2
                    for i in range(2)):
                 return False
@@ -5547,8 +5655,13 @@ def _false_result_fails(script: bytes, pos: int,
                         or public_key is _CANONICAL_UNKNOWN \
                         or isinstance(signature, tuple) \
                         or isinstance(public_key, tuple) \
+                        or _digest_length(public_key) \
+                        is not None \
                         or _checksig_known_false(
-                            signature, public_key):
+                            None if _digest_length(
+                                signature) is not None
+                            else signature,
+                            public_key):
                     if opcode == _OP_CHECKSIGVERIFY:
                         if i == 1:
                             return True
@@ -5688,6 +5801,12 @@ def _false_result_fails(script: bytes, pos: int,
                             and keys_element[1] >= 1)
                         else "unread")
                     continue
+                if _digest_length(keys_element) \
+                        is not None:
+                    # Round 104: a digest count is
+                    # past the four-byte limit.
+                    outcomes.append("fail")
+                    continue
                 if _unknown_element(keys_element):
                     outcomes.append("unread")
                     continue
@@ -5712,6 +5831,10 @@ def _false_result_fails(script: bytes, pos: int,
                             .startswith("neg")
                             and sigs_element[1] >= 1)
                         else "unread")
+                    continue
+                if _digest_length(sigs_element) \
+                        is not None:
+                    outcomes.append("fail")
                     continue
                 if _unknown_element(sigs_element):
                     outcomes.append("unread")
@@ -5741,8 +5864,11 @@ def _false_result_fails(script: bytes, pos: int,
                     any(non_der)
                     or any(sig is _CANONICAL_UNKNOWN
                            or isinstance(sig, tuple)
-                           or not _signature_form_possible(
-                               sig)
+                           or (_digest_length(sig)
+                               is None
+                               and not
+                               _signature_form_possible(
+                                   sig))
                            for sig in signatures)
                     or sum(element is None
                            or (isinstance(element, bytes)
