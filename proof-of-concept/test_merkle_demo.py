@@ -15101,15 +15101,18 @@ def test_anchor_checkmultisig_false_case_only_fork_strict_der_rejects():
     ok, why = verdict(raw)
     assert not ok and "witnessScript" in why \
         and "strict DER" in why, why
-    # Still verify: a seventh fork, where the budget
-    # is genuinely exhausted by the false case alone;
+    # Still verify: a seventh fork the false case
+    # survives (round 122 reads it past the budget by
+    # restart, so the surviving variant verifies a
+    # known true after it; the size and count seventh
+    # forks forget the result the same way);
     # a fork sequence the false case survives (a known
     # true verified after it); a strict-DER second
     # slot under the consumer; a necessarily
     # unexecuted branch; and the form before
     # activation or unpinned.
     for script_sig in (
-            base + ifdup * 6 + canon + b"\x73\x69\x69\x00\x69",
+            base + ifdup * 6 + canon + b"\x73\x69\x69\x51\x69",
             base + size * 7 + b"\x69",
             base + count * 7 + b"\x69",
             base + ifdup * 3 + canon + b"\x73\x69\x51\x69",
@@ -16374,6 +16377,186 @@ def test_anchor_checkmultisig_count_fork_budget_strict_der_rejects():
             + b"\x52" + key + key + b"\x52\xae" + save
             + b"\x75" + spender * 2 + b"\x01\x14\xae\x75"
             + restore,
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_fork_budget_restart_strict_der_rejects():
+    # Round 122: the remaining non-conditional fork
+    # sites still claimed nothing past the budget --
+    # OP_IFDUP on an element of undecided truthiness
+    # (round 89), OP_SIZE of an affine or bounded
+    # element (rounds 97/105), and an OP_PICK /
+    # OP_ROLL index fork (round 112) -- round 121's
+    # stated honest limit, although each either fails
+    # there (an underflow the materialized elements
+    # stand for, an illegal index), the failure the
+    # reading claims either way, or leaves a top
+    # element a restart keeps: the OP_IFDUP element
+    # itself, duplicated or not, an affine form
+    # widened to its bounded value bounds; the
+    # non-negative OP_SIZE result as a bounded
+    # element; the picked or rolled element as
+    # unknown bytes. The simulated stack below that
+    # top is forgotten into the unknown base and an
+    # alt affine form widens at no guaranteed
+    # shrink, exactly the rounds 119-121 restart.
+    # Where a fork fits the remaining budget it
+    # still runs, keeping its narrower reading; an
+    # undecided conditional past the budget still
+    # claims nothing. Reproduced before the fix:
+    # every rejecting form below verified as
+    # included at pinned mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = possible + key + b"\xac"
+    save = b"\x76\x6b"       # DUP TOALTSTACK
+    restore = b"\x6c\x69"    # FROMALTSTACK VERIFY
+    # A budget spender the false case survives in
+    # every fork: a canonical unknown result tested
+    # by a conditional whose branches both leave a
+    # dropped true. Six spenders leave no budget
+    # for the fork site under test.
+    spender = possible + key + b"\xac\x63\x51\x67\x51\x68\x75"
+    prefix = base + save + b"\x75" + spender * 6
+    targets = [
+        canon + b"\x73\x75",            # IFDUP canonical
+        canon + b"\xa8\x73\x75",        # IFDUP digest
+        b"\x74\x73\x75",                # IFDUP affine
+        b"\x74\x90\x73\x75",            # IFDUP bounded
+        b"\x74\x82\x75\x75",            # SIZE affine
+        b"\x74\x90\x82\x75\x75",        # SIZE bounded
+        b"\x51" + canon + b"\x79\x75",  # PICK canonical
+        b"\x51" + canon + b"\x7a\x75",  # ROLL canonical
+        b"\x51\x52" + canon + b"\x8b\x79\x75",
+        canon + b"\x7c\x82\x79\x75",    # PICK unknown
+        canon + b"\x7c\x82\x7a\x75",    # ROLL unknown
+        b"\x51\x52\x74\x8c\x8c\x79\x75",  # PICK affine
+    ]
+    rejecting = [prefix + target + restore
+                 for target in targets]
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        length = bytes([len(script_sig)]) \
+            if len(script_sig) < 0xFD else \
+            b"\xfd" + len(script_sig).to_bytes(2, "little")
+        return tx[:41] + length + script_sig + tx[42:]
+
+    # The alt-stack widening and the saved budget
+    # are pinned directly on the simulation: a depth
+    # element (base + 1) saved to the alt stack
+    # before an OP_IFDUP past the budget widens to
+    # at least 1, so numeric equality against 0
+    # fails either way while equality against 1
+    # stays undecided and the false case survives
+    # it; and each restart claims with no fork
+    # budget at all.
+    from merkle_demo import _false_result_fails
+    assert _false_result_fails(
+        b"\x74\x6b\x75" + canon + b"\x73\x75\x6c\x50\x9d",
+        0, _forks=0)
+    assert not _false_result_fails(
+        b"\x74\x6b\x75" + canon + b"\x73\x75\x6c\x51\x9d"
+        b"\x51\x69", 0, _forks=0)
+    for target in targets:
+        assert _false_result_fails(
+            save + b"\x75" + target + restore, 0,
+            _forks=0)
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a fork-budget restart "
+            "carries a non-DER signature in a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a fork-budget restart the false
+    # case survives (its result and the saved result
+    # both dropped); an undecided conditional past
+    # the budget, the remaining honest limit; a
+    # strict-DER second slot under the restart; a
+    # necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    for script_sig in (
+            prefix + targets[0] + b"\x6c\x75\x51\x69",
+            prefix + canon + b"\x63\x51\x67\x51\x68\x75"
+            + restore,
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae" + save + b"\x75"
+            + spender * 6 + targets[0] + restore,
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why

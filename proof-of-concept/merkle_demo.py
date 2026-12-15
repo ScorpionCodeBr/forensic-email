@@ -4601,7 +4601,26 @@ def _false_result_fails(script: bytes, pos: int,
     affine forms widened by that at-least shrink,
     is unchanged. Where a fork fits the remaining
     budget it still runs, keeping its narrower
-    reading.
+    reading. Round 122 extends the restart to the
+    remaining non-conditional fork sites past the
+    budget -- OP_IFDUP on an element of undecided
+    truthiness, OP_SIZE of an affine or bounded
+    element, and an OP_PICK / OP_ROLL index fork:
+    each either fails there (an underflow the
+    materialized elements stand for, an illegal
+    index), the failure the reading claims either
+    way, or leaves a top element the restart keeps
+    -- the OP_IFDUP element itself, an affine form
+    widened to its bounded value bounds; the
+    non-negative OP_SIZE result as a bounded
+    element; the picked or rolled element as
+    unknown bytes -- over the simulated stack
+    forgotten into the unknown base, an alt affine
+    form widening to the bounded element a
+    non-negative base leaves. An undecided
+    conditional past the budget still claims
+    nothing: neither branch can be followed for
+    the other.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4677,6 +4696,19 @@ def _false_result_fails(script: bytes, pos: int,
         # The true case, whose behaviour the claim
         # never needed (round 83), is left dead.
         shrink = max(0, min_needed - len(stacks[1]))
+        _widen_alt(shrink)
+        stacks[1] = ([] if verify_form
+                     else [_CANONICAL_UNKNOWN])
+        alive[0] = False
+
+    def _widen_alt(shrink):
+        # Rounds 119-122: an affine form on the alt
+        # stack names the old unknown base, shrunk by
+        # at least `shrink` elements in a surviving
+        # execution (so the base held at least that
+        # many), and widens to the bounded element
+        # that leaves, losing its correlation with a
+        # later OP_DEPTH but no value it can hold.
         for j, element in enumerate(alts[1]):
             if isinstance(element, tuple):
                 coefficient, constant = _affine_form(
@@ -4686,8 +4718,22 @@ def _false_result_fails(script: bytes, pos: int,
                     None) if coefficient > 0 else _Bounded(
                         None,
                         constant + shrink * coefficient)
-        stacks[1] = ([] if verify_form
-                     else [_CANONICAL_UNKNOWN])
+
+    def _abstract_restart(top):
+        # Round 122: a non-conditional fork site past
+        # the budget -- OP_IFDUP, OP_SIZE, OP_PICK /
+        # OP_ROLL -- either fails there, the failure
+        # the reading claims either way, or leaves
+        # `top` over the stack below it. Restarting
+        # the simulated main stack from that top over
+        # the unknown base forgets the simulated
+        # elements below into that base -- a widening,
+        # never a narrowing -- and an alt affine form
+        # widens at no guaranteed shrink. The true
+        # case, whose behaviour the claim never
+        # needed (round 83), is left dead.
+        _widen_alt(0)
+        stacks[1] = [top]
         alive[0] = False
 
     while pos < len(script):
@@ -6350,7 +6396,16 @@ def _false_result_fails(script: bytes, pos: int,
                     # the assignments and spent the
                     # budget twice for one unknown.
                     if _forks < 1:
-                        return False
+                        # Round 122: no budget for the
+                        # size fork, but OP_SIZE either
+                        # underflows on the materialized
+                        # element -- the failure the
+                        # reading claims either way --
+                        # or pushes a non-negative size,
+                        # a bounded element, over the
+                        # stack the restart forgets.
+                        _abstract_restart(_Bounded(0, None))
+                        continue
 
                     def _sizes(element):
                         # Round 105: a sentinel encodes
@@ -6451,7 +6506,25 @@ def _false_result_fails(script: bytes, pos: int,
                     # each fork instead of doubling
                     # the assignments and the budget.
                     if _forks < 1:
-                        return False
+                        # Round 122: no budget for the
+                        # OP_IFDUP fork, but it either
+                        # underflows on the materialized
+                        # element -- the failure the
+                        # reading claims either way --
+                        # or leaves that element on top,
+                        # duplicated or not, over the
+                        # stack the restart forgets; an
+                        # affine form widens to its
+                        # bounded value bounds, its
+                        # correlation with the forgotten
+                        # base lost.
+                        element = stacks[1][-1]
+                        _abstract_restart(
+                            _Bounded(*_element_bounds(
+                                element))
+                            if isinstance(element, tuple)
+                            else element)
+                        continue
                     element = stacks[1][-1]
                     for truthy in (False, True):
                         fork_stacks = [list(s_)
@@ -6570,7 +6643,19 @@ def _false_result_fails(script: bytes, pos: int,
                         bits = (len(readings)
                                 - 1).bit_length()
                         if bits > _forks:
-                            return False
+                            # Round 122: the index fork
+                            # passes the remaining
+                            # budget, but the opcode
+                            # either fails there -- an
+                            # illegal index, the failure
+                            # the reading claims either
+                            # way -- or leaves the picked
+                            # or rolled element, unknown
+                            # bytes at this widening, over
+                            # the stack the restart
+                            # forgets.
+                            _abstract_restart(None)
+                            continue
                         for value in readings:
                             fork_stacks = [
                                 list(s) for s in stacks]
