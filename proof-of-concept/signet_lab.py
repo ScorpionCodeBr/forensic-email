@@ -79,7 +79,12 @@ from merkle_demo import (
     merkle_root,
     message_hash,
     tx_merkle_root,
-    verify_issued_bundle,
+)
+from production_verifier import (
+    BUNDLE_FORMAT,
+    VerifierConfigError,
+    parse_headers_file,
+    verify_production_bundle,
 )
 
 ESPLORA_BASE = "https://blockstream.info/signet/api"
@@ -834,7 +839,11 @@ def verify(state: dict) -> dict:
         raise SystemExit(
             f"anchor at {h_a}, tip {tip}: need {K_A_REFERENCE} "
             f"confirmations past the anchor (tip >= {h_a + K_A_REFERENCE})")
-    chain = fetch_headers(h_f - 20, h_a + K_A_REFERENCE)
+    # Headers run through the tip: the checkpoint span must be one
+    # worked, linked chain (round 36), so stopping at h_a + K_A left
+    # the checkpoint beyond the supplied headers whenever the tip
+    # had moved on -- the live verify could not pass as written.
+    chain = fetch_headers(h_f - 20, tip)
     root = bytes.fromhex(issued["root_hex"])
     anchor = fetch_anchor_record(issued["anchor_txid"], root, chain)
     # Checkpoint pinned from a fresh independent tip read, never from
@@ -853,17 +862,45 @@ def verify(state: dict) -> dict:
     else:
         cross = {"second_source_checked": False, "heights": {}}
     leaf = bytes.fromhex(issued["leaf_hex"])
-    result = verify_issued_bundle(
-        issued["body"], issued["headers"], [],
-        bytes.fromhex(issued["salt_hex"]),
-        bytes.fromhex(issued["author_public_key_hex"]),
-        bytes.fromhex(issued["signature_hex"]),
-        merkle_proof([leaf], 0), anchor, issued["freshness"],
-        issued["claimed_send_time"], chain=chain,
-        require_real_anchor_tx=True,
-        checkpoint=checkpoint,
-        expected_chain="signet",
-    )
+    # Round 132: the full production profile, not a hand-assembled
+    # flag subset (this call previously ran with no PoW ceiling and
+    # no difficulty schedule). Signet has no baked-in PoW limit in
+    # the profile, so the operator names it explicitly; absent
+    # that, verification refuses instead of silently weakening.
+    pow_limit_text = os.environ.get("CRONOHASH_SIGNET_POW_LIMIT_BITS", "")
+    try:
+        pow_limit_bits = int(pow_limit_text, 0) if pow_limit_text else None
+        result = verify_production_bundle(
+            {
+                "format": BUNDLE_FORMAT,
+                "body": issued["body"],
+                "headers": issued["headers"],
+                "attachments_hex": [],
+                "salt_hex": issued["salt_hex"],
+                "author_signature_hex": issued["signature_hex"],
+                "merkle_proof": [
+                    {"sibling": step["sibling"].hex(),
+                     "is_left": step["is_left"]}
+                    for step in merkle_proof([leaf], 0)],
+                "anchor": anchor,
+                "freshness": issued["freshness"],
+                "claimed_send_time": issued["claimed_send_time"],
+            },
+            parse_headers_file([
+                {"height": header["height"],
+                 "header_hex": header["header_bytes"].hex()}
+                for header in chain]),
+            author_public_key=bytes.fromhex(
+                issued["author_public_key_hex"]),
+            checkpoint=checkpoint,
+            chain_name="signet",
+            pow_limit_bits=pow_limit_bits,
+        )
+    except (VerifierConfigError, ValueError) as error:
+        raise SystemExit(
+            f"production verification not configured: {error}; set "
+            "CRONOHASH_SIGNET_POW_LIMIT_BITS to Signet's PoW limit "
+            "bits (integer or 0x...)")
     return {"h_f": h_f, "h_a": h_a, "gap_blocks": h_a - h_f,
             "tip": tip, "cross_check": cross, "result": result}
 

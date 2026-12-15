@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 251 tests, standard library only
+python3 run_tests.py          # 260 tests, standard library only
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -38,8 +38,19 @@ Esplora API, no node or wallet). `signet_lab.py` is the live Signet
 issuance lab (round 129): a Taproot key-path lab wallet (the working
 no-account Signet faucet accepts `tb1p` addresses only), issuance
 against the real Signet tip, a real OP_RETURN anchor transaction
-broadcast through the public Esplora API, and production-settings
-verification (`require_real_anchor_tx=True`, checkpoint pinned from an
-independent tip read) once the anchor has `K_A` confirmations. The lab
-key lives in a state file outside the repository; Signet coins are test
-coins and the lab never touches mainnet.
+broadcast through the public Esplora API, and verification through
+the production profile below once the anchor has `K_A`
+confirmations. The lab key lives in a state file outside the
+repository; Signet coins are test coins and the lab never touches
+mainnet. `regtest_lab.py` (round 131) runs the same issuance and
+verification path on a locally mined regtest-format chain, with no
+faucet, account or external node. `production_verifier.py`
+(round 132) is the one production entry point: it refuses to run
+without the author key, checkpoint and chain pinned out of band,
+takes headers only from the verifier's own SPV header file
+(`{"height", "header_hex"}` entries, everything else re-parsed from
+the raw bytes), rejects bundles that carry trust roots or unknown
+fields, forces the real-anchor, PoW-ceiling and difficulty-schedule
+checks, and downgrades any pass whose check flags are not all set.
+Exit codes: 0 verified, 1 bundle rejected, 2 verifier
+configuration error (no verdict).
