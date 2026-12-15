@@ -410,6 +410,43 @@ def test_encoded_word_decoding_to_controls_rejects():
     assert headers["subject"] == "a\tb"
 
 
+
+def test_comment_only_covered_header_rejects():
+    # Round 143: a comment is CFWS, not content -- From: (nobody)
+    # and Date: (today) bound a non-empty string carrying no
+    # mailbox/date claim, the round-141 empty claim in disguise.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    _rejects(b"From: (nobody)\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From: ((nested) comment) (another)\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From: alice@example.org\r\nDate: (today)\r\n"
+             b"\r\nhello\r\n")
+    for field in (b"To: (bob)", b"Cc: (bob)",
+                  b"Message-ID: (abc)", b"In-Reply-To: (abc)",
+                  b"References: (abc)"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # An encoded-word decoding to a comment-only value, and an
+    # unterminated comment with nothing outside it, reject too.
+    _rejects(b"From: =?UTF-8?B?KG5vYm9keSk=?=\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From: (nobody\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    # A comment beside a real value still binds as before, a
+    # quoted parenthesis is content, and Subject is literal *text.
+    _, headers, _ = canonicalize_mail(
+        b"From: \"Alice (CEO)\" <alice@example.org>\r\n"
+        b"Date: Mon, 15 Dec 2026 10:00:00 -0300 (UTC)\r\n"
+        b"Subject: (hello)\r\n\r\nhello\r\n")
+    assert headers["subject"] == "(hello)"
+    assert headers["date"].endswith("(UTC)")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

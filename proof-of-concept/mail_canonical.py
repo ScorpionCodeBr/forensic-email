@@ -30,6 +30,14 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``date:`` satisfied the letter of "required" while binding an
   empty author/date claim under the hash, and no covered syntax
   (mailbox-list, date-time, address-list, msg-id) admits empty.
+  Comment-only is empty too (round 143): a comment is CFWS
+  (RFC 5322 section 3.2.2), not a mailbox, date or msg-id, so
+  ``From: (nobody)`` / ``Date: (today)`` bound a non-empty string
+  carrying no author/date claim at all; a covered value with
+  nothing outside its comments (nested and quoted-pair aware,
+  checked after decoding) rejects the same way, while a comment
+  beside a real value (``... +0000 (UTC)``) binds as before and
+  ``Subject: (hello)`` stays literal *text.
   A covered header appearing twice rejects (the same
   rule ``covered_headers`` applies case-insensitively).  Transport
   headers (``Received``, ``Authentication-Results``, ...) are not
@@ -245,6 +253,46 @@ def _checked_header_text(text: str) -> str:
         raise ValueError("decoded header value carries a control "
                          "character")
     return unicodedata.normalize("NFC", text)
+
+
+def _outside_comments(text: str) -> str:
+    """Covered value with RFC 5322 comments removed.
+
+    Round 143: comments are CFWS, not content, so a value that is
+    only comments carries no mailbox/date/msg-id claim although
+    its string is non-empty.  Nested comments and quoted-pairs
+    are honoured, and parentheses inside a quoted-string are
+    content, not a comment.  An unterminated comment yields
+    whatever stood outside it (empty for a comment-only value,
+    which then rejects as present-but-empty).
+    """
+    out, depth, in_quote, escaped = [], 0, False, False
+    for char in text:
+        if escaped:
+            if depth == 0:
+                out.append(char)
+            escaped = False
+        elif char == "\\" and (in_quote or depth):
+            if depth == 0:
+                out.append(char)
+            escaped = True
+        elif in_quote:
+            out.append(char)
+            if char == '"':
+                in_quote = False
+        elif depth:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+        elif char == '"':
+            in_quote = True
+            out.append(char)
+        elif char == "(":
+            depth = 1
+        else:
+            out.append(char)
+    return "".join(out)
 
 
 def _parse_header_block(block: bytes) -> list:
@@ -507,12 +555,16 @@ def canonicalize_mail(raw: bytes):
             raise ValueError(f"covered header {name!r} appears "
                              "more than once")
         headers[name] = _decode_header_value(value, name)
-        if name != "subject" and not headers[name].strip(" \t"):
+        if name != "subject" and not _outside_comments(
+                headers[name]).strip(" \t"):
             # Round 141: present-but-empty satisfied "required"
             # while binding '' as the author/date claim; RFC 5322
             # admits empty only for Subject (*text).  Checked
             # after decoding, so an encoded-word decoding to
-            # whitespace alone rejects the same way.
+            # whitespace alone rejects the same way.  Round 143:
+            # comment-only is empty too -- a comment is CFWS, not
+            # a mailbox/date/msg-id, so From: (nobody) bound a
+            # non-empty string with no author claim in it.
             raise ValueError(f"covered header {name!r} is present "
                              "but empty")
     for required in REQUIRED_HEADERS:
