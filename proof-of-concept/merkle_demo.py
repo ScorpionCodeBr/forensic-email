@@ -4440,7 +4440,22 @@ def _false_result_fails(script: bytes, pos: int,
     on either stack are rewritten against the base
     one smaller. An index unread only in the true
     case, or a known index reaching below only
-    there, leaves the true case dead. Anything
+    there, leaves the true case dead. Round 114
+    applies round 111's false-case-only fork to the
+    three fork sites that still forked both cases --
+    OP_IFDUP (round 89), OP_SIZE of an affine or
+    bounded element (rounds 97/105) and a canonical
+    multisig count (round 91): each charged the
+    round-88 budget once per undecided case and
+    multiplied the assignments by the true case's
+    readings, so a fourth such fork in a row was
+    unread purely for budget the claim never needed
+    to spend, although the false case's readings
+    alone decide it. Each now forks only the false
+    case at a charge of one, and an element undecided
+    only in the true case leaves it dead while the
+    false case is followed deterministically.
+    Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -5998,14 +6013,12 @@ def _false_result_fails(script: bytes, pos: int,
                 # decides, at offset 1..127 it is 1
                 # or 2, and at offset >= 128 it is
                 # known to be 2. The fork ranges over
-                # every assignment of the undecided
-                # cases under the round-88 budget and
-                # claims only when every fork
-                # necessarily fails the false case;
-                # forking the two cases independently
-                # only widens the assignments read,
-                # since the shared base can only
-                # narrow them. OP_SIZE of unknown
+                # the false case's sizes under the
+                # round-88 budget and claims only
+                # when every fork necessarily fails
+                # the false case (round 114: the
+                # true case no longer forks with it).
+                # OP_SIZE of unknown
                 # bytes pushes unknown bytes, handled
                 # in the move below. Round 101: at a
                 # coefficient past 31 the size fork
@@ -6017,8 +6030,24 @@ def _false_result_fails(script: bytes, pos: int,
                     and (isinstance(stacks[i][-1], tuple)
                          or _sentinel_element(
                              stacks[i][-1]))]
+                if undecided and 1 not in undecided:
+                    # Round 114: undecided only in the
+                    # true case, whose behaviour the
+                    # claim never needed (round 83);
+                    # leave it dead and follow the
+                    # false case deterministically in
+                    # the move below.
+                    alive[0] = False
+                    executing[0] = False
+                    undecided = []
                 if undecided:
-                    if len(undecided) > _forks:
+                    # Round 114: only the false case
+                    # forks, as round 111 made the
+                    # conditional fork do; forking the
+                    # true case too only multiplied
+                    # the assignments and spent the
+                    # budget twice for one unknown.
+                    if _forks < 1:
                         return False
 
                     def _sizes(element):
@@ -6063,56 +6092,20 @@ def _false_result_fails(script: bytes, pos: int,
                                 coefficient * base
                                 + constant),)}))
 
-                    assignments = [[]]
-                    for i in undecided:
-                        assignments = [
-                            assignment + [(i, size)]
-                            for assignment in assignments
-                            for size in _sizes(
-                                stacks[i][-1])]
-                    for assignment in assignments:
-                        fork_stacks = [list(s)
-                                       for s in stacks]
-                        fork_alts = [list(a) for a in alts]
-                        fork_conds = [list(c)
-                                      for c in conds]
-                        for i in range(2):
-                            if not executing[i]:
-                                continue
-                            if i in undecided:
-                                size = dict(assignment)[i]
-                                fork_stacks[i].append(
-                                    _script_num_encode(size))
-                            elif fork_stacks[i][-1] is \
-                                    _CANONICAL_UNKNOWN:
-                                fork_stacks[i].append(
-                                    _CANONICAL_UNKNOWN)
-                            elif _digest_length(
-                                    fork_stacks[i][-1]) \
-                                    is not None:
-                                # Round 104: a
-                                # digest's size is
-                                # its exact length.
-                                fork_stacks[i].append(
-                                    _script_num_encode(
-                                        _digest_length(
-                                            fork_stacks[i]
-                                            [-1])))
-                            elif fork_stacks[i][-1] is None:
-                                fork_stacks[i].append(None)
-                            else:
-                                fork_stacks[i].append(
-                                    _script_num_encode(
-                                        len(fork_stacks[i]
-                                            [-1])))
+                    for size in _sizes(stacks[1][-1]):
+                        fork_stacks = [list(s_)
+                                       for s_ in stacks]
+                        fork_stacks[1].append(
+                            _script_num_encode(size))
                         if not _false_result_fails(
                                 script, pos,
                                 _state=(fork_stacks,
-                                        fork_alts,
-                                        fork_conds,
-                                        list(alive)),
-                                _forks=_forks
-                                - len(undecided)):
+                                        [list(a)
+                                         for a in alts],
+                                        [list(c)
+                                         for c in conds],
+                                        [False, alive[1]]),
+                                _forks=_forks - 1):
                             return False
                     return True
             if opcode == _OP_IFDUP:
@@ -6140,60 +6133,57 @@ def _false_result_fails(script: bytes, pos: int,
                         or (isinstance(stacks[i][-1], tuple)
                             and not _affine_never_zero(
                                 stacks[i][-1])))]
+                if undecided and 1 not in undecided:
+                    # Round 114: undecided only in the
+                    # true case (round 83); leave it
+                    # dead and follow the false case
+                    # deterministically in the move
+                    # below.
+                    alive[0] = False
+                    executing[0] = False
+                    undecided = []
                 if undecided:
-                    if len(undecided) > _forks:
+                    # Round 114: only the false case
+                    # forks (round 111's principle);
+                    # the true case is left dead in
+                    # each fork instead of doubling
+                    # the assignments and the budget.
+                    if _forks < 1:
                         return False
-                    for mask in range(1 << len(undecided)):
-                        fork_stacks = [list(s)
-                                       for s in stacks]
-                        fork_alts = [list(a) for a in alts]
-                        fork_conds = [list(c)
-                                      for c in conds]
-                        for i in range(2):
-                            if not executing[i]:
-                                continue
-                            element = fork_stacks[i][-1]
-                            if i not in undecided:
-                                if isinstance(element, tuple) \
-                                        or _sentinel_nonzero(
-                                            element) \
-                                        or _cast_to_bool(
-                                            element):
-                                    fork_stacks[i].append(
-                                        element)
-                                continue
-                            truthy = bool(
-                                mask >> undecided.index(i)
-                                & 1)
-                            if element is _CANONICAL_UNKNOWN:
-                                fork_stacks[i][-1] = (
-                                    b"\x01" if truthy
-                                    else b"")
-                                if truthy:
-                                    fork_stacks[i].append(
-                                        b"\x01")
-                            elif isinstance(element, tuple):
-                                fork_stacks[i][-1] = (
-                                    None if truthy else b"")
-                                if truthy:
-                                    fork_stacks[i].append(
-                                        None)
-                            elif truthy:  # unknown bytes
-                                # Round 104: a digest
-                                # duplicated keeps its
-                                # exact length (and in
-                                # the falsy fork the
-                                # all-zero digest left
-                                # behind keeps it too).
-                                fork_stacks[i].append(element)
+                    element = stacks[1][-1]
+                    for truthy in (False, True):
+                        fork_stacks = [list(s_)
+                                       for s_ in stacks]
+                        if element is _CANONICAL_UNKNOWN:
+                            fork_stacks[1][-1] = (
+                                b"\x01" if truthy
+                                else b"")
+                            if truthy:
+                                fork_stacks[1].append(
+                                    b"\x01")
+                        elif isinstance(element, tuple):
+                            fork_stacks[1][-1] = (
+                                None if truthy else b"")
+                            if truthy:
+                                fork_stacks[1].append(
+                                    None)
+                        elif truthy:  # unknown bytes
+                            # Round 104: a digest
+                            # duplicated keeps its
+                            # exact length (and in
+                            # the falsy fork the
+                            # all-zero digest left
+                            # behind keeps it too).
+                            fork_stacks[1].append(element)
                         if not _false_result_fails(
                                 script, pos,
                                 _state=(fork_stacks,
-                                        fork_alts,
-                                        fork_conds,
-                                        list(alive)),
-                                _forks=_forks
-                                - len(undecided)):
+                                        [list(a)
+                                         for a in alts],
+                                        [list(c)
+                                         for c in conds],
+                                        [False, alive[1]]),
+                                _forks=_forks - 1):
                             return False
                     return True
             if opcode in (_OP_PICK, _OP_ROLL):
@@ -6520,23 +6510,31 @@ def _false_result_fails(script: bytes, pos: int,
                         if stacks[i][index] \
                                 is _CANONICAL_UNKNOWN:
                             undecided.append((i, index))
-            if undecided:
-                if len(undecided) > _forks:
+            # Round 114: only the false case forks
+            # (round 111's principle, applied to the
+            # three fork sites that still forked both
+            # cases); a canonical count undecided only
+            # in the true case falls through to the
+            # outcome reading below, which leaves that
+            # case dead, instead of spending budget on
+            # assignments the claim never needed.
+            false_undecided = [
+                index for i, index in undecided if i == 1]
+            if false_undecided:
+                if _forks < 1:
                     return False
-                for mask in range(1 << len(undecided)):
-                    fork_stacks = [list(s) for s in stacks]
-                    fork_alts = [list(a) for a in alts]
-                    fork_conds = [list(c) for c in conds]
-                    for j, (i, index) in enumerate(
-                            undecided):
-                        fork_stacks[i][index] = (
-                            b"\x01" if mask >> j & 1
-                            else b"")
+                index = false_undecided[0]
+                for value in (b"", b"\x01"):
+                    fork_stacks = [list(s_)
+                                   for s_ in stacks]
+                    fork_stacks[1][index] = value
                     if not _false_result_fails(
                             script, pos - 1,
-                            _state=(fork_stacks, fork_alts,
-                                    fork_conds, list(alive)),
-                            _forks=_forks - len(undecided)):
+                            _state=(fork_stacks,
+                                    [list(a) for a in alts],
+                                    [list(c) for c in conds],
+                                    [False, alive[1]]),
+                            _forks=_forks - 1):
                         return False
                 return True
             # Round 111: a false-case count that is
