@@ -321,6 +321,39 @@ def test_mime_structural_parameter_grammar():
     assert canonicalize_mail(multi(b"B", b"B"))[0] == "hello"
 
 
+def test_encoded_word_placement_grammar():
+    # Round 140: encoded-words decoded wherever they appeared --
+    # in Date/Message-ID (structured fields where RFC 2047
+    # section 5 allows one only in a comment/phrase), glued to
+    # adjacent text (section 5 requires linear-whitespace
+    # separation; section 6.1 readers recognize one only after
+    # whitespace), past the 75-character cap and with empty
+    # encoded-text (section 2).  Each hashed a decoded value
+    # every conforming reader shows as literal text.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    _rejects(b"From: alice@example.org\r\n"
+             b"Date: =?UTF-8?Q?Mon=2C_15_Dec_2026?=\r\n\r\nhello\r\n")
+    _rejects(head + b"Message-ID: =?UTF-8?Q?<m1@example.org>?=\r\n"
+             b"\r\nhello\r\n")
+    _rejects(head + b"References: =?UTF-8?Q?<m0@example.org>?=\r\n"
+             b"\r\nhello\r\n")
+    _rejects(head + b"Subject: x=?UTF-8?Q?y?=z\r\n\r\nhello\r\n")
+    _rejects(head + b"Subject: =?UTF-8?Q?y?=: approved\r\n"
+             b"\r\nhello\r\n")
+    _rejects(head + b"Subject: =?UTF-8?Q?" + b"a" * 100
+             + b"?=\r\n\r\nhello\r\n")
+    _rejects(head + b"Subject: =?UTF-8?Q??=\r\n\r\nhello\r\n")
+    # The frozen locations still decode: Subject *text and an
+    # address phrase, whitespace-separated, within the cap.
+    body, headers, _ = canonicalize_mail(
+        b"From: =?UTF-8?Q?Alice?= <alice@example.org>\r\n"
+        b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+        b"Subject: Re: =?UTF-8?Q?approved?=\r\n\r\nhello\r\n")
+    assert headers["from"] == "Alice <alice@example.org>"
+    assert headers["subject"] == "Re: approved"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

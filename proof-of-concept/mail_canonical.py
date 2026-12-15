@@ -33,7 +33,16 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   encoded-words is dropped per RFC 2047 section 6.2.  A malformed
   encoded-word rejects instead of passing through as literal text,
   so the same subject cannot hash as decoded for one verifier and
-  literal for another.  Values are NFC-normalized; folding
+  literal for another.  Placement is part of the grammar (round
+  140): an encoded-word is at most 75 characters with non-empty
+  encoded-text (section 2), separated from adjacent text by
+  linear whitespace (section 5 rules (1) and (3); section 6.1
+  readers only recognize one after whitespace), and never appears
+  in the structured covered fields ``date``, ``message-id``,
+  ``in-reply-to`` or ``references``, where section 5 allows one
+  only inside a comment or phrase those fields do not carry in
+  the freeze -- decoding one there hashed a date/message-id no
+  conforming reader displays.  Values are NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
   strictly (defaults text/plain, charset us-ascii, 7bit).
@@ -130,8 +139,19 @@ def _decode_charset(data: bytes, charset: str) -> str:
             from exc
 
 
-def _decode_header_value(raw: bytes) -> str:
-    """One unfolded header value: ASCII/encoded-words -> NFC text."""
+# Covered fields whose bodies are structured and carry no phrase
+# in the freeze: RFC 2047 section 5 allows an encoded-word in a
+# structured field body only within a comment or phrase, so one
+# in Date/Message-ID/In-Reply-To/References is literal text to
+# every conforming reader -- decoding it here (round 140) hashed
+# a value nobody else displays.  Subject (*text) and the address
+# fields' phrases (from/to/cc) are the frozen locations.
+_STRUCTURED_COVERED = frozenset(
+    {"date", "message-id", "in-reply-to", "references"})
+
+
+def _decode_header_value(raw: bytes, field: str) -> str:
+    """One unfolded covered value: ASCII/encoded-words -> NFC text."""
     if any(b < 32 and b != 9 or b == 127 for b in raw):
         raise ValueError("header value carries a control character")
     try:
@@ -144,8 +164,29 @@ def _decode_header_value(raw: bytes) -> str:
                          "form") from None
     if "=?" not in text:
         return unicodedata.normalize("NFC", text)
+    if field in _STRUCTURED_COVERED:
+        raise ValueError(
+            f"encoded-word in structured covered header {field!r}")
     pieces, pos, prev_word = [], 0, False
     for match in _ENCODED_WORD.finditer(text):
+        if len(match.group()) > 75 or not match.group(3):
+            # RFC 2047 section 2: at most 75 characters including
+            # delimiters, encoded-text is 1* printable.  A reader
+            # examines sequences of up to 75 characters (section
+            # 6.1), so a longer one is ordinary text to it.
+            raise ValueError("encoded-word outside the RFC 2047 "
+                             "section 2 grammar (75 characters, "
+                             "non-empty encoded-text)")
+        if (match.start() and text[match.start() - 1] not in " \t"
+                or match.end() < len(text)
+                and text[match.end()] not in " \t"):
+            # RFC 2047 section 5 rules (1)/(3): separated from
+            # adjacent text/word/special by linear whitespace.
+            # Glued to neighbouring text (``x=?..?=z``) a
+            # conforming reader treats the whole token as literal
+            # text; decoding the middle hashed a third reading.
+            raise ValueError("encoded-word not separated from "
+                             "adjacent text by whitespace")
         between = text[pos:match.start()]
         if "=?" in between:
             raise ValueError("malformed RFC 2047 encoded-word")
@@ -436,7 +477,7 @@ def canonicalize_mail(raw: bytes):
         if name in headers:
             raise ValueError(f"covered header {name!r} appears "
                              "more than once")
-        headers[name] = _decode_header_value(value)
+        headers[name] = _decode_header_value(value, name)
     for required in REQUIRED_HEADERS:
         if required not in headers:
             raise ValueError(f"required covered header {required!r} "
