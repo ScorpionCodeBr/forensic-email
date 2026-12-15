@@ -37,7 +37,10 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
   strictly (defaults text/plain, charset us-ascii, 7bit).
-  Multipart requires a boundary; parts recurse in document order.
+  Multipart requires a boundary and its closing delimiter
+  (round 137: without one the last part was silently dropped, so
+  a truncated presentation hashed like the shorter message);
+  parts recurse in document order.
   The first ``text/plain`` leaf is the body; every other leaf --
   including a ``text/html`` alternative -- is an attachment, hashed
   over its transfer-decoded raw bytes, in order.  Binding the HTML
@@ -297,7 +300,7 @@ def _leaves(fields: list, body: bytes) -> list:
         # Scan line spans in the original bytes; the one line
         # ending before a delimiter belongs to the delimiter
         # (RFC 2046), everything else is preserved exactly.
-        leaves, current = [], None
+        leaves, current, closed = [], None, False
         for match in re.finditer(rb"[^\r\n]*(?:\r\n|\n|\r|$)", body):
             line = match.group()
             if not line:
@@ -314,9 +317,19 @@ def _leaves(fields: list, body: bytes) -> list:
                 current = [] if content.rstrip(b" \t") == marker \
                     else None
                 if content.rstrip(b" \t") == marker + b"--":
+                    closed = True
                     break
             elif current is not None:
                 current.append(line)
+        if not closed:
+            # Round 137: a multipart body with no closing
+            # delimiter silently dropped its last part, so the
+            # truncated presentation hashed exactly like the
+            # shorter message without that part -- while other
+            # extractors include the unterminated part or reject.
+            # Truncation is ambiguity; it rejects.
+            raise ValueError("multipart without a closing "
+                             "boundary delimiter")
         if not leaves:
             raise ValueError("multipart with no parts")
         out = []

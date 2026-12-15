@@ -243,6 +243,34 @@ def test_strict_quoted_printable_and_identity_multipart_cte():
              b"aGVsbG8=\r\n--B--\r\n")
 
 
+def test_multipart_without_closing_delimiter_rejects():
+    # Round 137: with no closing delimiter the last part was
+    # silently dropped, so a truncated two-part presentation
+    # hashed exactly like the one-part message -- while other
+    # extractors include the unterminated part or reject.
+    head = (b"From: a@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: multipart/mixed; boundary=B\r\n\r\n")
+    part1 = (b"--B\r\nContent-Type: text/plain\r\n\r\nhello\r\n")
+    part2 = (b"--B\r\nContent-Type: application/octet-stream\r\n"
+             b"\r\nSECRET\r\n")
+    closed = head + part1 + part2 + b"--B--\r\n"
+    assert canonicalize_mail(closed)[2] == [b"SECRET"]
+    _rejects(head + part1 + part2)            # truncated: no close
+    _rejects(head + part1)                    # single part, no close
+    _rejects(head + b"preamble only\r\n")     # no delimiter at all
+    # A nested multipart missing its own closing delimiter
+    # rejects too, even when the outer one closes.
+    _rejects(head + part1
+             + b"--B\r\nContent-Type: multipart/mixed; "
+               b"boundary=C\r\n\r\n"
+             + b"--C\r\nContent-Type: text/plain\r\n\r\ninner\r\n"
+             + b"--B--\r\n")
+    # Transport padding after the closing delimiter still closes.
+    assert canonicalize_mail(
+        head + part1 + b"--B-- \t\r\n")[0] == "hello"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
