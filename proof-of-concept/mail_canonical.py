@@ -47,7 +47,17 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   in ARCHITECTURE.md section 9), and inventing one by rendering
   would make the hash depend on the renderer.
 - Transfer decoding is strict: base64 must validate, 7bit must be
-  ASCII.  The body charset must be on the allowlist and decode
+  ASCII, and every quoted-printable ``=`` must open a two-hex-digit
+  escape or a soft line break (round 136: the lenient decoder
+  passed ``=ZZ`` through as literal text and silently dropped a
+  trailing ``=``, so the same presented bytes decoded differently
+  under different extractors -- and a malformed Q encoded-word
+  likewise passed through instead of rejecting as frozen above).
+  ``multipart/*`` and ``message/*`` entities carry only identity
+  transfer encodings (7bit/8bit/binary), per RFC 2045 section 6.4;
+  a base64 or quoted-printable label there rejects instead of
+  being silently ignored while another extractor decodes it.
+  The body charset must be on the allowlist and decode
   without error; the text is NFC-normalized.  A charset outside the
   allowlist rejects rather than being guessed -- the allowlist is
   part of the freeze and grows only by a new round, never by a
@@ -134,6 +144,13 @@ def _decode_header_value(raw: bytes) -> str:
                 raise ValueError("encoded-word base64 does not "
                                  f"validate: {exc}") from exc
         else:
+            # Strict Q escapes (round 136): quopri passes an
+            # invalid escape such as =ZZ through as literal text,
+            # but the freeze says a malformed encoded-word
+            # rejects -- another decoder rejecting it would hash
+            # the same subject differently.
+            if re.search(r"=(?![0-9A-Fa-f]{2})", payload):
+                raise ValueError("malformed Q encoded-word escape")
             data = quopri.decodestring(
                 payload.replace("_", " ").encode("ascii"))
         pieces.append(_decode_charset(data, charset))
@@ -221,6 +238,13 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
             raise ValueError(f"base64 body does not validate: "
                              f"{exc}") from exc
     if encoding == "quoted-printable":
+        # Strict escapes (round 136): quopri passes =ZZ through
+        # literally and drops a trailing bare =, losing bytes;
+        # decoders disagree on both, which is the ambiguity the
+        # freeze removes.  Every = must open =XX or a soft break.
+        if re.search(rb"=(?![0-9A-Fa-f]{2}|\r\n|\n)", data):
+            raise ValueError("quoted-printable body carries a "
+                             "malformed escape")
         return quopri.decodestring(data)
     if encoding == "7bit":
         if any(b > 127 for b in data):
@@ -247,6 +271,17 @@ def _leaves(fields: list, body: bytes) -> list:
             cte = _decode_header_value(value)
     maintype, params = (_parse_content_type(ctype) if ctype
                         else ("text/plain", {}))
+    if maintype.startswith(("multipart/", "message/")):
+        # Identity encodings only (round 136, RFC 2045 section
+        # 6.4): a base64/quoted-printable label on a multipart or
+        # message entity was silently ignored here while another
+        # extractor would decode the entity first, yielding
+        # different leaves for the same presented bytes.
+        if cte is not None and cte.strip().lower() not in (
+                "7bit", "8bit", "binary"):
+            raise ValueError(
+                f"transfer encoding {cte!r} on {maintype} is not "
+                "an identity encoding")
     if maintype.startswith("multipart/"):
         boundary = params.get("boundary")
         if not boundary:

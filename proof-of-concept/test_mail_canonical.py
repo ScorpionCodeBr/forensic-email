@@ -207,6 +207,42 @@ def test_multipart_attachment_bytes_preserved_exactly():
     assert _hash(raw(b"a\r\nb")) != _hash(raw(b"a\nb"))
 
 
+def test_strict_quoted_printable_and_identity_multipart_cte():
+    # Round 136: lenient quoted-printable passed =ZZ through as
+    # literal text and silently dropped a trailing bare =, and a
+    # base64 label on a multipart entity was ignored instead of
+    # decoded -- the same presented bytes extracted two ways.
+    head = (b"From: a@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    qp = (head + b"Content-Type: text/plain; charset=utf-8\r\n"
+          b"Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+    _rejects(qp + b"a=ZZb\r\n")
+    _rejects(qp + b"abc=")
+    _rejects(qp + b"abc=\r")  # bare CR is not a soft break
+    # Valid escapes and soft breaks still decode.
+    assert canonicalize_mail(qp + b"a=3Db=\r\nc\r\n")[0] == "a=bc\r\n"
+    # Malformed Q encoded-words reject, as the freeze states.
+    _rejects(head + b"Subject: =?utf-8?Q?a=ZZb?=\r\n\r\nbody\r\n")
+    _rejects(head + b"Subject: =?utf-8?Q?a=3?=\r\n\r\nbody\r\n")
+    assert canonicalize_mail(
+        head + b"Subject: =?utf-8?Q?a=3Db?=\r\n\r\nbody\r\n"
+    )[1]["subject"] == "a=b"
+    # Non-identity CTE on multipart/message entities rejects
+    # (RFC 2045 section 6.4); identity labels still work.
+    multi = (head + b"Content-Type: multipart/mixed; boundary=B\r\n"
+             b"Content-Transfer-Encoding: %s\r\n\r\n"
+             b"--B\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+             b"--B--\r\n")
+    _rejects(multi % b"base64")
+    _rejects(multi % b"quoted-printable")
+    assert canonicalize_mail(multi % b"8bit")[0] == "hello"
+    _rejects(head + b"Content-Type: multipart/mixed; boundary=B\r\n"
+             b"\r\n--B\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+             b"--B\r\nContent-Type: message/rfc822\r\n"
+             b"Content-Transfer-Encoding: base64\r\n\r\n"
+             b"aGVsbG8=\r\n--B--\r\n")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
