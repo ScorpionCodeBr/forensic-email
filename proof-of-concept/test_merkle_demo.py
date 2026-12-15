@@ -13042,7 +13042,9 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
         and "strict DER" in why, why
     # Still verify: a form that can be zero verified
     # (base-1 at base 1); OP_ABS of a sign-crossing
-    # form; a minimum the base decides; the form as a
+    # form then OP_1SUB (round 105 reads the OP_ABS
+    # itself, its OP_1SUB stays unread); a minimum
+    # the base decides; the form as a
     # multisig count or OP_PICK index, whose range
     # crosses the legal values; arithmetic against a
     # canonical unknown result; a strict-DER second
@@ -13051,7 +13053,7 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
     # activation or unpinned.
     for script_sig in (
             wrap(base_minus_1 + b"\x69\x69"),
-            wrap(opp + b"\x90\x69\x69"),
+            wrap(opp + b"\x90\x8c\x69\x69"),
             wrap(base_minus_1 + b"\x01\x64\xa3\x69\x69"),
             wrap(opp + b"\xae\x69"),
             wrap(opp + b"\x7a\x75\x69"),
@@ -13231,6 +13233,187 @@ def test_anchor_checkmultisig_digest_length_strict_der_rejects():
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63" + d32
             + b"\x8b\x75\x69\x67\x6a\x68",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_abs_sign_crossing_strict_der_rejects():
+    # Round 105: OP_ABS of a sign-crossing affine form
+    # (32*base-1, base-1) was round 103's unread case --
+    # the absolute value folds at zero, so it is not
+    # affine. What survives is still exact: the operand
+    # ran only at four bytes or fewer (a wider base
+    # fails at OP_ABS itself), so the result is a
+    # non-negative script number encoding in at most
+    # five bytes -- neither key form, never strict DER
+    # -- zero exactly where the form was, hence known
+    # non-zero exactly when the form never hits zero.
+    # Two sentinels carry that, and every consumer reads
+    # them: truthiness, conditional and OP_IFDUP,
+    # OP_NOT / OP_0NOTEQUAL, OP_1ADD and a second
+    # OP_ABS, comparisons and boolean forms off the
+    # bounds, OP_MIN / OP_MAX (against a constant the
+    # sign decides), OP_SIZE forking over 0..5 or 1..5,
+    # equality against a longer constant, a hash of one
+    # sizing by its own opcode, and a signature slot
+    # (empty checks false, non-empty non-DER is refused
+    # by the encoding check). OP_1SUB, OP_NEGATE,
+    # OP_ADD / OP_SUB, OP_WITHIN, a count or an index
+    # on one stay unread. The consumer sits inside a
+    # conditional testing a canonical unknown result,
+    # where exact stack tracking is lost and the
+    # false-result simulation is the only reading.
+    # Reproduced before the fix: every rejecting form
+    # below verified as included at pinned mainnet
+    # height 900,030 (round 103's honest limit).
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = base + possible + key + b"\xac"
+
+    def wrap(inner):
+        return canon + b"\x63" + inner + b"\x67\x6a\x68"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    # |32*base-1| is known non-zero; |base-1| can be
+    # zero at base 1.
+    opp = b"\x74" + b"\x76\x93\x51\x94" * 5 + b"\x52\x94"
+    nz = opp + b"\x90"
+    mz = b"\x74\x52\x94\x90"
+    rejecting = [
+        wrap(nz + b"\x69\x69"),
+        wrap(mz + b"\x69\x69"),
+        # A signature slot: empty checks false,
+        # non-empty non-DER is refused.
+        wrap(nz + key + b"\xac\x69"),
+        wrap(mz + key + b"\xac\x51\x93\x69\x69"),
+        wrap(nz + b"\x8b" + key + b"\xac\x69"),
+        wrap(nz + b"\x90" + key + b"\xac\x69"),
+        # Bounds and truthiness consumers.
+        wrap(nz + b"\x00\x9c\x69\x69"),
+        wrap(nz + b"\x00\x9f\x69\x69"),
+        wrap(nz + b"\x00\xa0\x69\x69"),
+        wrap(nz + b"\x00\x9a\x69\x69"),
+        wrap(nz + b"\x91\x75\x69"),
+        wrap(nz + b"\x00\xa3\x69\x69"),
+        wrap(mz + b"\x01\x64\xa3\x69\x69"),
+        wrap(mz + b"\x00\xa4" + key + b"\xac\x51\x93\x69\x69"),
+        # OP_SIZE forks over at most five bytes,
+        # equality against a longer constant is a
+        # known false, a hash sizes by its opcode.
+        wrap(mz + b"\x82\x56\x88\x69"),
+        wrap(nz + b"\x82\x00\x88\x69"),
+        wrap(mz + b"\x06" + bytes(6) + b"\x88\x69"),
+        wrap(mz + b"\xa8\x75\x69"),
+        # Conditional and OP_IFDUP testing one.
+        wrap(nz + b"\x63\x69\x67\x6a\x68"),
+        wrap(nz + b"\x73\x75\x69\x69"),
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under an OP_ABS sign-crossing "
+            "consumer carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: OP_1SUB, OP_NEGATE, OP_ADD,
+    # OP_WITHIN, a count and an index on one stay
+    # unread; OP_MAX against zero and OP_MIN against
+    # a negative constant keep the sentinel's own
+    # possible zero / the constant itself; a
+    # strict-DER second slot under the consumer; a
+    # necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    for script_sig in (
+            wrap(nz + b"\x8c\x69\x69"),
+            wrap(nz + b"\x8f\x69\x69"),
+            wrap(nz + b"\x51\x93\x69\x69"),
+            wrap(nz + b"\x00\x51\xa5\x69\x69"),
+            wrap(nz + b"\xae\x69"),
+            wrap(nz + b"\x7a\x75\x69"),
+            wrap(mz + b"\x00\xa4\x00\x9c\x69"),
+            wrap(nz + b"\x4f\xa3\x00\x9f\x69"),
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + possible + key + b"\xac\x63" + nz
+            + b"\x69\x69\x67\x6a\x68",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why

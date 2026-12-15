@@ -3740,11 +3740,38 @@ def _digest_length(element):
     return None
 
 
+# Round 105: OP_ABS of a sign-crossing affine form
+# (round 103's unread case: 2*base-1, base-2) is not
+# affine -- the absolute value folds at zero -- but
+# what survives the opcode is still exact where it
+# matters: the operand ran only at four bytes or
+# fewer (a wider base fails at OP_ABS itself, the
+# failure the reading claims either way), so the
+# result is a non-negative script number encoding in
+# at most five bytes -- neither key form, never
+# strict DER -- and it is zero exactly where the
+# form was, so it is known non-zero exactly when
+# _affine_never_zero held. Two sentinels carry that:
+# known non-zero, or possibly zero. OP_1ADD of one
+# is known non-zero again and OP_ABS of one is
+# itself; OP_1SUB, OP_NEGATE, binary arithmetic and
+# OP_WITHIN on one stay unread.
+_ABS_NONZERO = object()
+_ABS_MAYBE_ZERO = object()
+
+
+def _abs_element(element) -> bool:
+    """An OP_ABS result sentinel (round 105)."""
+    return element is _ABS_NONZERO \
+        or element is _ABS_MAYBE_ZERO
+
+
 def _unknown_element(element) -> bool:
     """A placeholder element: unknown bytes or canonical."""
     return element is None \
         or element is _CANONICAL_UNKNOWN \
-        or _digest_length(element) is not None
+        or _digest_length(element) is not None \
+        or _abs_element(element)
 
 
 def _false_result_fails(script: bytes, pos: int,
@@ -4226,7 +4253,9 @@ def _false_result_fails(script: bytes, pos: int,
             undecided = [
                 i for i in range(2)
                 if executing[i] and (
-                    _unknown_element(stacks[i][-1])
+                    (_unknown_element(stacks[i][-1])
+                     and stacks[i][-1]
+                     is not _ABS_NONZERO)
                     or (isinstance(stacks[i][-1], tuple)
                         and not _affine_never_zero(
                             stacks[i][-1])))]
@@ -4250,10 +4279,14 @@ def _false_result_fails(script: bytes, pos: int,
                             taken = bool(
                                 mask >> undecided.index(i)
                                 & 1)
-                        elif isinstance(element, tuple):
+                        elif isinstance(element, tuple) \
+                                or element \
+                                is _ABS_NONZERO:
                             # Round 82: a depth at
                             # offset >= 1 is necessarily
-                            # positive.
+                            # positive. Round 105: so
+                            # is a known-non-zero
+                            # OP_ABS result.
                             taken = True
                         else:
                             taken = _cast_to_bool(element)
@@ -4273,6 +4306,7 @@ def _false_result_fails(script: bytes, pos: int,
                     continue
                 element = stacks[i].pop()
                 taken = (True if isinstance(element, tuple)
+                         or element is _ABS_NONZERO
                          else _cast_to_bool(element))
                 if opcode == _OP_NOTIF:
                     taken = not taken
@@ -4400,10 +4434,10 @@ def _false_result_fails(script: bytes, pos: int,
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
                                      or stacks[i][-1] is None
-                                     or (isinstance(
-                                         stacks[i][-1], tuple)
-                                         and opcode == 0x90
-                                         and stacks[i][-1][1] < 0)
+                                     or (_abs_element(
+                                         stacks[i][-1])
+                                         and opcode in (
+                                             0x8C, 0x8F))
                                      or (stacks[i][-1]
                                          is _CANONICAL_UNKNOWN
                                          and opcode not in (
@@ -4458,11 +4492,20 @@ def _false_result_fails(script: bytes, pos: int,
                 # affine-form note above). Round 103:
                 # a shift crossing zero is the same
                 # form at a negative offset and reads
-                # the same way; only OP_ABS there,
-                # whose sign crosses with the base,
-                # stays unread, and OP_NOT /
-                # OP_0NOTEQUAL are known exactly when
-                # the form never hits zero.
+                # the same way; OP_ABS there, whose
+                # sign crosses with the base, was
+                # unread until round 105 (below), and
+                # OP_NOT / OP_0NOTEQUAL are known
+                # exactly when the form never hits
+                # zero. Round 105: that OP_ABS leaves
+                # a sentinel -- non-negative, at most
+                # five encoding bytes, known non-zero
+                # exactly when the form never hits
+                # zero; OP_1ADD of a sentinel is
+                # known non-zero, OP_ABS of one is
+                # itself, its OP_NOT / OP_0NOTEQUAL
+                # follow the sentinel, and OP_1SUB /
+                # OP_NEGATE of one stay unread.
                 return False
             # Round 104: a digest operand is 20 or 32
             # bytes, past the four-byte limit, and
@@ -4485,6 +4528,19 @@ def _false_result_fails(script: bytes, pos: int,
                     continue
                 if stacks[i][-1] is _CANONICAL_UNKNOWN:
                     continue  # stays canonical unknown
+                if _abs_element(stacks[i][-1]):
+                    element = stacks[i].pop()
+                    stacks[i].append({
+                        0x8B: _ABS_NONZERO,
+                        0x90: element,
+                        0x91: b"" if element
+                        is _ABS_NONZERO
+                        else _CANONICAL_UNKNOWN,
+                        0x92: b"\x01" if element
+                        is _ABS_NONZERO
+                        else _CANONICAL_UNKNOWN,
+                    }[opcode])
+                    continue
                 if isinstance(stacks[i][-1], tuple):
                     # Rounds 94/98: the depth and
                     # negated-depth readings above;
@@ -4502,9 +4558,14 @@ def _false_result_fails(script: bytes, pos: int,
                         if positive else
                         (kind, offset + 1),
                         0x8F: (flipped, offset),
-                        0x90: (kind if positive
-                               else kind[len("neg"):],
-                               offset),
+                        0x90: (_ABS_NONZERO
+                               if _affine_never_zero(
+                                   (kind, offset))
+                               else _ABS_MAYBE_ZERO)
+                        if offset < 0 else
+                        (kind if positive
+                         else kind[len("neg"):],
+                         offset),
                         0x91: b"" if _affine_never_zero(
                             (kind, offset)) else
                         _CANONICAL_UNKNOWN,
@@ -4594,6 +4655,21 @@ def _false_result_fails(script: bytes, pos: int,
                     # of coeff of the opposite sign.
                     return const % coeff == 0 \
                         and -const // coeff >= 0
+                if _abs_element(first) \
+                        or _abs_element(second):
+                    # Round 105: an OP_ABS sentinel
+                    # encodes in at most five bytes,
+                    # so equality against a longer
+                    # constant (a digest was settled
+                    # above) is a known false; against
+                    # a short constant, a canonical
+                    # result, an affine form or
+                    # another sentinel it is
+                    # undecided.
+                    other = second \
+                        if _abs_element(first) else first
+                    return not (isinstance(other, bytes)
+                                and len(other) > 5)
                 if first is _CANONICAL_UNKNOWN \
                         and second is _CANONICAL_UNKNOWN:
                     return True
@@ -4651,6 +4727,209 @@ def _false_result_fails(script: bytes, pos: int,
             if oversized[0]:
                 alive[0] = False
                 executing[0] = False
+            if any(executing[i] and (
+                    _abs_element(stacks[i][-2])
+                    or _abs_element(stacks[i][-1]))
+                   for i in range(2)):
+                # Round 105: a binary consumer of an
+                # OP_ABS sentinel. Its bounds are
+                # exact -- at least 1 known-non-zero,
+                # at least 0 possibly-zero, unbounded
+                # above -- so comparisons and boolean
+                # forms read off the bounds and the
+                # truthiness, and OP_MIN / OP_MAX
+                # keep the operand the bounds decide
+                # or a sentinel of the same kind (the
+                # minimum or maximum of non-negative
+                # small forms is one, zero exactly
+                # where the deciding operand is).
+                # OP_ADD / OP_SUB on a sentinel, and
+                # any form against unknown bytes,
+                # stay unread.
+                def _abs_binary(first, second):
+                    if first is None or second is None:
+                        return ("pass",) if opcode == 0x9D \
+                            else ("unread",)
+                    if opcode in (0x93, 0x94):
+                        return ("unread",)
+
+                    def _bounds(element):
+                        if _abs_element(element):
+                            return (1 if element
+                                    is _ABS_NONZERO
+                                    else 0), None
+                        if isinstance(element, tuple):
+                            coeff, const = \
+                                _affine_form(element)
+                            return (const, None) \
+                                if coeff > 0 else \
+                                (None, const)
+                        if element is _CANONICAL_UNKNOWN:
+                            return 0, 1
+                        value = _script_num_decode(element)
+                        return value, value
+
+                    def _truth(element):
+                        if element is _ABS_NONZERO:
+                            return True
+                        if _abs_element(element) or \
+                                element is \
+                                _CANONICAL_UNKNOWN:
+                            return None
+                        if isinstance(element, tuple):
+                            return True if \
+                                _affine_never_zero(element) \
+                                else None
+                        return _script_num_decode(
+                            element) != 0
+
+                    if opcode in (0x9A, 0x9B):
+                        a, b = _truth(first), _truth(second)
+                        if opcode == 0x9A:
+                            if a is False or b is False:
+                                return ("value", b"")
+                            if a is True and b is True:
+                                return ("value", b"\x01")
+                        else:
+                            if a is True or b is True:
+                                return ("value", b"\x01")
+                            if a is False and b is False:
+                                return ("value", b"")
+                        return ("value", _CANONICAL_UNKNOWN)
+                    a_lo, a_hi = _bounds(first)
+                    b_lo, b_hi = _bounds(second)
+                    if opcode in (0xA3, 0xA4):
+                        if a_hi is not None \
+                                and b_lo is not None \
+                                and a_hi <= b_lo:
+                            return ("value", first) \
+                                if opcode == 0xA3 else \
+                                ("value", second)
+                        if b_hi is not None \
+                                and a_lo is not None \
+                                and b_hi <= a_lo:
+                            return ("value", second) \
+                                if opcode == 0xA3 else \
+                                ("value", first)
+                        if _abs_element(first) \
+                                and _abs_element(second):
+                            return ("value", _ABS_NONZERO
+                                    if first is _ABS_NONZERO
+                                    and second
+                                    is _ABS_NONZERO
+                                    else _ABS_MAYBE_ZERO)
+                        sentinel = first \
+                            if _abs_element(first) \
+                            else second
+                        other = second \
+                            if sentinel is first else first
+                        if other is _CANONICAL_UNKNOWN:
+                            if opcode == 0xA3:
+                                return ("value",
+                                        _CANONICAL_UNKNOWN)
+                            return ("value", sentinel
+                                    if sentinel
+                                    is _ABS_NONZERO
+                                    else _ABS_MAYBE_ZERO)
+                        if isinstance(other, bytes):
+                            # Against a constant the
+                            # sign decides: a minimum
+                            # at or below zero is the
+                            # constant itself, a
+                            # maximum at or below zero
+                            # is the sentinel itself,
+                            # and past a positive
+                            # constant either form is
+                            # known non-zero (a
+                            # minimum of a possibly-
+                            # zero sentinel and a
+                            # positive constant can
+                            # still be zero).
+                            value = _script_num_decode(
+                                other)
+                            if opcode == 0xA3:
+                                if value <= 0:
+                                    return ("value",
+                                            other)
+                                return ("value",
+                                        _ABS_NONZERO
+                                        if sentinel
+                                        is _ABS_NONZERO
+                                        else
+                                        _ABS_MAYBE_ZERO)
+                            if value <= 0:
+                                return ("value",
+                                        sentinel)
+                            return ("value",
+                                    _ABS_NONZERO)
+                        return ("unread",)
+                    always = {
+                        0x9C: a_lo == a_hi == b_lo == b_hi,
+                        0x9E: (a_hi is not None
+                               and b_lo is not None
+                               and a_hi < b_lo)
+                        or (b_hi is not None
+                            and a_lo is not None
+                            and b_hi < a_lo),
+                        0x9F: a_hi is not None
+                        and b_lo is not None
+                        and a_hi < b_lo,
+                        0xA0: b_hi is not None
+                        and a_lo is not None
+                        and b_hi < a_lo,
+                        0xA1: a_hi is not None
+                        and b_lo is not None
+                        and a_hi <= b_lo,
+                        0xA2: b_hi is not None
+                        and a_lo is not None
+                        and b_hi <= a_lo,
+                    }
+                    never = {
+                        0x9C: always[0x9E],
+                        0x9E: always[0x9C],
+                        0x9F: b_hi is not None
+                        and a_lo is not None
+                        and a_lo >= b_hi,
+                        0xA0: a_hi is not None
+                        and b_lo is not None
+                        and b_lo >= a_hi,
+                        0xA1: b_hi is not None
+                        and a_lo is not None
+                        and a_lo > b_hi,
+                        0xA2: a_hi is not None
+                        and b_lo is not None
+                        and b_lo > a_hi,
+                    }
+                    if opcode == 0x9D:
+                        return ("fail",) \
+                            if always[0x9E] else ("pass",)
+                    if always[opcode]:
+                        return ("value", b"\x01")
+                    if never[opcode]:
+                        return ("value", b"")
+                    return ("value", _CANONICAL_UNKNOWN)
+
+                outcomes = [
+                    _abs_binary(stacks[i][-2],
+                                stacks[i][-1])
+                    if executing[i] else None
+                    for i in range(2)]
+                if any(executing[i]
+                       and outcomes[i] == ("unread",)
+                       for i in range(2)):
+                    return False
+                if executing[1] \
+                        and outcomes[1] == ("fail",):
+                    return True
+                for i in range(2):
+                    if not executing[i]:
+                        continue
+                    del stacks[i][-2:]
+                    if outcomes[i] == ("fail",):
+                        alive[i] = False
+                    elif outcomes[i][0] == "value":
+                        stacks[i].append(outcomes[i][1])
+                continue
             if any(executing[i] and (
                     isinstance(stacks[i][-2], tuple)
                     or isinstance(stacks[i][-1], tuple))
@@ -5153,8 +5432,11 @@ def _false_result_fails(script: bytes, pos: int,
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and any(
-                    e is None for e in stacks[i][-3:])
+                    e is None or _abs_element(e)
+                    for e in stacks[i][-3:])
                    for i in range(2)):
+                # Round 105: an OP_ABS sentinel among
+                # the operands stays unread here.
                 return False
 
             def _within_outcomes(elements):
@@ -5320,12 +5602,23 @@ def _false_result_fails(script: bytes, pos: int,
                 undecided = [
                     i for i in range(2)
                     if executing[i]
-                    and isinstance(stacks[i][-1], tuple)]
+                    and (isinstance(stacks[i][-1], tuple)
+                         or _abs_element(
+                             stacks[i][-1]))]
                 if undecided:
                     if len(undecided) > _forks:
                         return False
 
                     def _sizes(element):
+                        # Round 105: an OP_ABS sentinel
+                        # encodes in at most five
+                        # bytes, at least one when
+                        # known non-zero.
+                        if _abs_element(element):
+                            return (1, 2, 3, 4, 5) \
+                                if element \
+                                is _ABS_NONZERO \
+                                else (0, 1, 2, 3, 4, 5)
                         # Rounds 101-102: the exact
                         # sizes coefficient * base
                         # +/- offset encodes in over
@@ -5430,7 +5723,9 @@ def _false_result_fails(script: bytes, pos: int,
                 undecided = [
                     i for i in range(2)
                     if executing[i] and (
-                        _unknown_element(stacks[i][-1])
+                        (_unknown_element(stacks[i][-1])
+                         and stacks[i][-1]
+                         is not _ABS_NONZERO)
                         or (isinstance(stacks[i][-1], tuple)
                             and not _affine_never_zero(
                                 stacks[i][-1])))]
@@ -5449,6 +5744,8 @@ def _false_result_fails(script: bytes, pos: int,
                             element = fork_stacks[i][-1]
                             if i not in undecided:
                                 if isinstance(element, tuple) \
+                                        or element \
+                                        is _ABS_NONZERO \
                                         or _cast_to_bool(
                                             element):
                                     fork_stacks[i].append(
@@ -5557,6 +5854,7 @@ def _false_result_fails(script: bytes, pos: int,
                     stack[-4:] = stack[-2:] + stack[-4:-2]
                 elif opcode == _OP_IFDUP:
                     if isinstance(stack[-1], tuple) \
+                            or stack[-1] is _ABS_NONZERO \
                             or _cast_to_bool(stack[-1]):
                         stack.append(stack[-1])
                 elif opcode == _OP_DROP:
@@ -5592,6 +5890,7 @@ def _false_result_fails(script: bytes, pos: int,
                         if _digest_length(stack[-1])
                         is not None
                         else None if stack[-1] is None
+                        or _abs_element(stack[-1])
                         else _script_num_encode(
                             len(stack[-1])))
                 elif opcode == _OP_TOALTSTACK:
@@ -5647,7 +5946,8 @@ def _false_result_fails(script: bytes, pos: int,
                         and not _strict_der_signature(
                             signature)) or (
                         isinstance(signature, tuple)
-                        and _affine_never_zero(signature)):
+                        and _affine_never_zero(signature)) \
+                        or signature is _ABS_NONZERO:
                     if i == 1:
                         return True
                     alive[0] = False
@@ -5655,6 +5955,8 @@ def _false_result_fails(script: bytes, pos: int,
                         or public_key is _CANONICAL_UNKNOWN \
                         or isinstance(signature, tuple) \
                         or isinstance(public_key, tuple) \
+                        or _abs_element(signature) \
+                        or _abs_element(public_key) \
                         or _digest_length(public_key) \
                         is not None \
                         or _checksig_known_false(
@@ -5859,11 +6161,13 @@ def _false_result_fails(script: bytes, pos: int,
                      and not _strict_der_signature(sig))
                     or (isinstance(sig, tuple)
                         and _affine_never_zero(sig))
+                    or sig is _ABS_NONZERO
                     for sig in signatures]
                 known_false = sigs > 0 and (
                     any(non_der)
                     or any(sig is _CANONICAL_UNKNOWN
                            or isinstance(sig, tuple)
+                           or _abs_element(sig)
                            or (_digest_length(sig)
                                is None
                                and not
