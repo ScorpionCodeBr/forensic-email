@@ -3906,6 +3906,57 @@ def _count_options(element, legal_max: int):
     return None
 
 
+def _index_options(element, below: int):
+    """Surviving OP_PICK / OP_ROLL index readings.
+
+    Round 112: an index the simulation cannot read
+    exactly -- unknown bytes, a canonical unknown
+    result, a bounded element, or an affine depth
+    form -- was unread because it can reach below the
+    simulated stack. But the opcode itself decides
+    the range: a negative index, an encoding past
+    four bytes, or an index past the elements there
+    are (at most 998 below the index itself, under
+    the 1,000-element combined stack limit) fails
+    execution at the opcode, the failure the reading
+    claims either way. So the surviving readings are
+    enumerable: every value landing in the simulated
+    stack (`below` elements under the index), plus
+    one representative reading landing below it,
+    where the element picked or rolled up is unknown
+    bytes. Returns (values, below_possible), or None
+    for an element read another way (known bytes, a
+    digest).
+    """
+    cap = _MAX_STACK_SIZE - 2  # largest surviving index
+    if element is None:
+        return list(range(below)), below <= cap
+    if element is _CANONICAL_UNKNOWN:
+        return ([value for value in (0, 1)
+                 if value < below], 1 >= below)
+    if isinstance(element, _Bounded):
+        lo = 0 if element.lo is None \
+            else max(0, element.lo)
+        hi = below - 1 if element.hi is None \
+            else min(below - 1, element.hi)
+        return (list(range(lo, hi + 1)),
+                max(below, lo) <= cap
+                and (element.hi is None
+                     or element.hi >= below))
+    if isinstance(element, tuple):
+        coefficient, constant = _affine_form(element)
+
+        def names(value):
+            return (value - constant) % coefficient == 0 \
+                and (value - constant) // coefficient >= 0
+
+        return ([value for value in range(below)
+                 if names(value)],
+                any(names(value)
+                    for value in range(below, cap + 1)))
+    return None
+
+
 def _unknown_element(element) -> bool:
     """A placeholder element: unknown bytes or canonical."""
     return element is None \
@@ -4372,10 +4423,24 @@ def _false_result_fails(script: bytes, pos: int,
     false case that fails; the round-88 conditional
     fork likewise forks only the false case, which
     is what leaves budget for a 21-value count under
-    an unknown conditional. An index whose bounds
-    cross the legal values still claims nothing,
-    because it can reach below the simulated stack.
-    Anything
+    an unknown conditional. Round 112 forks an
+    OP_PICK / OP_ROLL index the same way -- bounded,
+    affine, canonical unknown or unknown bytes, the
+    honest limit since rounds 83/98/110: the opcode
+    survives only at an index naming an element
+    there is (anything negative, past four encoding
+    bytes, or past the 998 elements that can lie
+    below it under the stack limit fails at the
+    opcode itself), so the false case forks over
+    every value landing in the simulated stack plus
+    one representative reading landing below it,
+    where the element picked or rolled up is unknown
+    bytes; a roll landing below moves one element
+    out of the unknown base, so affine forms already
+    on either stack are rewritten against the base
+    one smaller. An index unread only in the true
+    case, or a known index reaching below only
+    there, leaves the true case dead. Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
@@ -6180,11 +6245,89 @@ def _false_result_fails(script: bytes, pos: int,
                 if negative[0] or digest_index[0]:
                     alive[0] = False
                     executing[0] = False
-                if any(executing[i] and (
-                        isinstance(stacks[i][-1], tuple)
-                        or _unknown_element(stacks[i][-1]))
-                       for i in range(2)):
-                    return False
+                # Round 112: an unread false-case index
+                # forks over the readings _index_options
+                # enumerates -- each value landing in
+                # the simulated stack, plus one landing
+                # below it with unknown bytes picked or
+                # rolled up -- under the round-88 budget
+                # charged in bits, only the false case
+                # forking (round 111). No surviving
+                # reading at all fails at the opcode
+                # itself. A roll landing below moves one
+                # element out of the unknown base, so
+                # the base the simulation names drops by
+                # one and every affine form already on
+                # either stack is rewritten against the
+                # smaller base (its offset grows by the
+                # coefficient's magnitude, either sign);
+                # a pick below copies, leaving the base
+                # as it was. An index unread only in
+                # the true case leaves it dead instead
+                # of blocking the false case.
+                if executing[1]:
+                    options = _index_options(
+                        stacks[1][-1], len(stacks[1]) - 1)
+                    if options is not None:
+                        values, below_possible = options
+                        readings = values + (
+                            [None] if below_possible
+                            else [])
+                        if not readings:
+                            return True
+                        bits = (len(readings)
+                                - 1).bit_length()
+                        if bits > _forks:
+                            return False
+                        for value in readings:
+                            fork_stacks = [
+                                list(s) for s in stacks]
+                            fork_alts = [
+                                list(a) for a in alts]
+                            stack = fork_stacks[1]
+                            stack.pop()  # the index
+                            if value is None:
+                                if opcode == _OP_ROLL:
+                                    for pile in (
+                                            fork_stacks[1],
+                                            fork_alts[1]):
+                                        for j, element \
+                                                in enumerate(
+                                                    pile):
+                                            if isinstance(
+                                                    element,
+                                                    tuple):
+                                                coeff, _ = \
+                                                    _affine_form(
+                                                        element)
+                                                pile[j] = (
+                                                    element[0],
+                                                    element[1]
+                                                    + abs(
+                                                        coeff))
+                                stack.append(None)
+                            elif opcode == _OP_PICK:
+                                stack.append(
+                                    stack[-1 - value])
+                            else:
+                                stack.append(stack.pop(
+                                    -1 - value))
+                            if not _false_result_fails(
+                                    script, pos,
+                                    _state=(
+                                        fork_stacks,
+                                        fork_alts,
+                                        [list(c)
+                                         for c in conds],
+                                        [False, alive[1]]),
+                                    _forks=_forks - bits):
+                                return False
+                        return True
+                if executing[0] and (
+                        isinstance(stacks[0][-1], tuple)
+                        or _unknown_element(stacks[0][-1])):
+                    alive[0] = False
+                    executing[0] = False
                 bad_index = [executing[i] and (
                     len(stacks[i][-1]) > 4
                     or _script_num_decode(stacks[i][-1]) < 0)
@@ -6194,12 +6337,17 @@ def _false_result_fails(script: bytes, pos: int,
                 if bad_index[0]:
                     alive[0] = False
                     executing[0] = False
-                if any(executing[i]
-                       and _script_num_decode(
-                           stacks[i][-1])
-                       >= len(stacks[i]) - 1
-                       for i in range(2)):
+                if executing[1] and _script_num_decode(
+                        stacks[1][-1]) \
+                        >= len(stacks[1]) - 1:
                     return False
+                if executing[0] and _script_num_decode(
+                        stacks[0][-1]) \
+                        >= len(stacks[0]) - 1:
+                    # Round 112: reaching below only in
+                    # the true case leaves it dead.
+                    alive[0] = False
+                    executing[0] = False
             for i in range(2):
                 if not executing[i]:
                     continue
