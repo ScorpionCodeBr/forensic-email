@@ -3989,6 +3989,325 @@ def _unknown_element(element) -> bool:
         or _sentinel_element(element)
 
 
+def _conditional_segment_parity_fails(script: bytes, pos: int):
+    """Rounds 125-126: does each parity of a conditional fail?
+
+    `pos` is just after an OP_IF / OP_NOTIF. The segments
+    between the conditional's own OP_ELSEs alternate
+    between the taken and the not-taken execution (a
+    repeated OP_ELSE toggles the level, round 81), so the
+    scan records, per segment parity, whether that parity
+    necessarily fails at the conditional's own level:
+    round 125's executed-failure or undefined opcode, or
+    round 126's stack failure on constants the segment
+    itself pushes. Each parity carries a local stack of
+    known constants (bytes) and unknown elements (None)
+    over an unknown base -- the empty local stack is that
+    base alone, so resetting to it widens, never narrows,
+    the executions read -- and a parity's local stack is
+    kept across its repeated-OP_ELSE segments, the stack
+    that execution actually keeps. A nested conditional,
+    an unknown operand and an unmodelled opcode reset the
+    known suffix to the base, so a failure only inside a
+    nested conditional, or on an element this reading
+    cannot know, claims nothing. Returns (scan, fails)
+    with scan just past the matching OP_ENDIF, or None
+    when the conditional has no matching OP_ENDIF or a
+    push inside it is truncated (round 47 judges the
+    unbalanced form).
+    """
+    depth = 1
+    scan = pos
+    segment = 0
+    parity_fails = [False, False]
+    locals_ = [[], []]
+    while scan < len(script) and depth:
+        inner = script[scan]
+        scan += 1
+        constant = None
+        pushed = True
+        if inner == 0x00:
+            constant = b""
+        elif inner == 0x4F:  # OP_1NEGATE
+            constant = b"\x81"
+        elif 0x51 <= inner <= _OP_16:
+            constant = bytes([inner - 0x50])
+        elif 0x01 <= inner <= 0x4B:
+            if scan + inner > len(script):
+                return None
+            constant = script[scan:scan + inner]
+            scan += inner
+        elif inner in (0x4C, 0x4D, 0x4E):
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[inner]
+            if scan + width > len(script):
+                return None
+            size = int.from_bytes(
+                script[scan:scan + width], "little")
+            if scan + width + size > len(script):
+                return None
+            constant = script[scan + width:
+                              scan + width + size]
+            scan += width + size
+        else:
+            pushed = False
+        parity = segment % 2
+        local = locals_[parity]
+        if pushed:
+            if depth == 1:
+                if len(constant) > _MAX_SCRIPT_ELEMENT_SIZE:
+                    parity_fails[parity] = True
+                local.append(constant)
+            continue
+        if inner in (_OP_IF, _OP_NOTIF):
+            if depth == 1 and local:
+                local.pop()  # the nested test element
+            depth += 1
+            continue
+        if inner == _OP_ENDIF:
+            depth -= 1
+            if depth == 1:
+                # The nested conditional's effect on the
+                # stacks is unread: forget to the base.
+                locals_[parity] = []
+            continue
+        if depth > 1:
+            continue
+        if inner == _OP_ELSE:
+            segment += 1
+            continue
+        if inner in _EXECUTED_FAILURE_OPCODES \
+                or inner >= _FIRST_UNDEFINED_OPCODE:
+            parity_fails[parity] = True
+            continue
+        if inner in (0x61, 0xAB, 0xB0, 0xB1, 0xB2, 0xB3,
+                     0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9):
+            # OP_NOP, OP_CODESEPARATOR, OP_NOP1 /
+            # OP_NOP4..OP_NOP10 move nothing; the
+            # timelock peeks (round 90) either fail or
+            # leave the stack exactly as it was.
+            continue
+
+        def pad(count):
+            while len(local) < count:
+                local.insert(0, None)
+
+        if inner == _OP_VERIFY:
+            if local:
+                top = local.pop()
+                if isinstance(top, bytes) \
+                        and not _cast_to_bool(top):
+                    parity_fails[parity] = True
+        elif inner == _OP_DROP:
+            if local:
+                local.pop()
+        elif inner == 0x6D:  # OP_2DROP
+            del local[-2:]
+        elif inner == _OP_DUP:
+            if local:
+                local.append(local[-1])
+            else:
+                local.extend([None, None])
+        elif inner == 0x7C:  # OP_SWAP
+            pad(2)
+            local[-2], local[-1] = local[-1], local[-2]
+        elif inner == 0x78:  # OP_OVER
+            pad(2)
+            local.append(local[-2])
+        elif inner == 0x77:  # OP_NIP
+            pad(2)
+            del local[-2]
+        elif inner == 0x7D:  # OP_TUCK
+            pad(2)
+            local.insert(-2, local[-1])
+        elif inner == 0x7B:  # OP_ROT
+            pad(3)
+            local[-3], local[-2], local[-1] = \
+                local[-2], local[-1], local[-3]
+        elif inner == _OP_TOALTSTACK:
+            if local:
+                local.pop()
+        elif inner == _OP_FROMALTSTACK:
+            local.append(None)
+        elif inner == _OP_DEPTH:
+            local.append(None)
+        elif inner == _OP_IFDUP:
+            if local and isinstance(local[-1], bytes):
+                if _cast_to_bool(local[-1]):
+                    local.append(local[-1])
+            else:
+                locals_[parity] = [None]
+        elif inner == 0x82:  # OP_SIZE
+            if local and isinstance(local[-1], bytes):
+                local.append(
+                    _script_num_encode(len(local[-1])))
+            elif local:
+                local.append(None)
+            else:
+                local.extend([None, None])
+        elif inner in _UNARY_NUMERIC_OPCODES:
+            if local and isinstance(local[-1], bytes):
+                if len(local[-1]) > _MAX_SCRIPT_NUM_SIZE:
+                    parity_fails[parity] = True
+                else:
+                    value = _script_num_decode(local[-1])
+                    result = {
+                        0x8B: value + 1, 0x8C: value - 1,
+                        0x8F: -value, 0x90: abs(value),
+                        0x91: int(value == 0),
+                        0x92: int(value != 0),
+                    }[inner]
+                    local[-1] = _script_num_encode(result)
+            elif local:
+                local[-1] = None
+            else:
+                local.append(None)
+        elif inner in _BINARY_NUMERIC_OPCODES \
+                or inner in (_OP_EQUAL, _OP_EQUALVERIFY):
+            operands = local[-2:]
+            if inner in _BINARY_NUMERIC_OPCODES and any(
+                    isinstance(operand, bytes)
+                    and len(operand) > _MAX_SCRIPT_NUM_SIZE
+                    for operand in operands):
+                # An oversized known operand fails the
+                # opcode, and a missing second operand
+                # underflows it: either way this parity
+                # fails here.
+                parity_fails[parity] = True
+                del local[-2:]
+                continue
+            known = len(operands) == 2 and all(
+                isinstance(operand, bytes)
+                for operand in operands)
+            # A known zero under OP_BOOLAND (a known
+            # nonzero under OP_BOOLOR) decides the
+            # result whatever the other operand is, on
+            # every execution that reaches past it.
+            decided = None
+            if inner == 0x9A and any(
+                    isinstance(operand, bytes)
+                    and _script_num_decode(operand) == 0
+                    for operand in operands):
+                decided = b""
+            elif inner == 0x9B and any(
+                    isinstance(operand, bytes)
+                    and _script_num_decode(operand) != 0
+                    for operand in operands):
+                decided = b"\x01"
+            if decided is not None:
+                del local[-2:]
+                local.append(decided)
+            elif known:
+                first, second = operands
+                if inner in (_OP_EQUAL, _OP_EQUALVERIFY):
+                    equal = first == second
+                    if inner == _OP_EQUALVERIFY:
+                        if not equal:
+                            parity_fails[parity] = True
+                        del local[-2:]
+                    else:
+                        del local[-2:]
+                        local.append(
+                            b"\x01" if equal else b"")
+                else:
+                    left = _script_num_decode(first)
+                    right = _script_num_decode(second)
+                    result = {
+                        0x93: left + right,
+                        0x94: left - right,
+                        0x9A: int(left != 0 and right != 0),
+                        0x9B: int(left != 0 or right != 0),
+                        0x9C: int(left == right),
+                        0x9D: int(left == right),
+                        0x9E: int(left != right),
+                        0x9F: int(left < right),
+                        0xA0: int(left > right),
+                        0xA1: int(left <= right),
+                        0xA2: int(left >= right),
+                        0xA3: min(left, right),
+                        0xA4: max(left, right),
+                    }[inner]
+                    del local[-2:]
+                    if inner == 0x9D:  # OP_NUMEQUALVERIFY
+                        if not result:
+                            parity_fails[parity] = True
+                    else:
+                        local.append(
+                            _script_num_encode(result))
+            else:
+                del local[-2:]
+                if inner not in (_OP_EQUALVERIFY, 0x9D):
+                    local.append(None)
+        elif inner == _OP_WITHIN:
+            operands = local[-3:]
+            if any(isinstance(operand, bytes)
+                   and len(operand) > _MAX_SCRIPT_NUM_SIZE
+                   for operand in operands):
+                parity_fails[parity] = True
+                del local[-3:]
+                continue
+            if len(operands) == 3 and all(
+                    isinstance(operand, bytes)
+                    for operand in operands):
+                value, low, high = (
+                    _script_num_decode(operand)
+                    for operand in operands)
+                del local[-3:]
+                local.append(
+                    b"\x01" if low <= value < high else b"")
+            else:
+                del local[-3:]
+                local.append(None)
+        elif inner in _HASH_OPCODES:
+            if local and isinstance(local[-1], bytes):
+                local[-1] = _hash_opcode_digest(
+                    inner, local[-1])
+            elif local:
+                local[-1] = None
+            else:
+                local.append(None)
+        elif inner in (_OP_CHECKSIG, _OP_CHECKSIGVERIFY):
+            operands = local[-2:]
+            known_false = len(operands) == 2 and all(
+                isinstance(operand, bytes)
+                for operand in operands) \
+                and _checksig_known_false(*operands)
+            del local[-2:]
+            if inner == _OP_CHECKSIGVERIFY:
+                if known_false:
+                    parity_fails[parity] = True
+            else:
+                local.append(b"" if known_false else None)
+        elif inner in (_OP_PICK, _OP_ROLL):
+            if local and isinstance(local[-1], bytes):
+                if len(local[-1]) > _MAX_SCRIPT_NUM_SIZE:
+                    parity_fails[parity] = True
+                    locals_[parity] = []
+                else:
+                    index = _script_num_decode(local[-1])
+                    if index < 0 or index >= _MAX_STACK_SIZE - 1:
+                        # No execution names an element
+                        # there: the stack holds at most
+                        # 1,000 before the index pops.
+                        parity_fails[parity] = True
+                        locals_[parity] = []
+                    elif len(local) - 1 > index:
+                        locals_[parity] = [
+                            local[-2 - index]]
+                    else:
+                        locals_[parity] = [None]
+            else:
+                locals_[parity] = [None]
+        else:
+            # Unmodelled: the surviving stack is some
+            # stack, which the unknown base widens.
+            locals_[parity] = []
+        if len(locals_[parity]) > _MAX_STACK_SIZE:
+            parity_fails[parity] = True
+    if depth:
+        return None
+    return scan, parity_fails
+
+
 def _false_result_fails(script: bytes, pos: int,
                         _state=None, _forks: int = 6) -> bool:
     """Does the code at `pos` necessarily fail on a false top?
@@ -4670,6 +4989,27 @@ def _false_result_fails(script: bytes, pos: int,
     opcode only inside a nested conditional, a
     pushed failure byte, a surviving segment, or
     no OP_ELSE at all still claims nothing there.
+    Round 126 reads a segment that necessarily
+    fails for a stack reason, round 125's stated
+    honest limit: the abstraction scan now also
+    follows, per segment parity, the known
+    constants a segment itself pushes (carried
+    across that parity's repeated-OP_ELSE
+    segments, the stack the execution actually
+    keeps) over an unknown base, so a verifying
+    opcode on a known false (OP_0 OP_VERIFY,
+    OP_1 OP_2 OP_NUMEQUALVERIFY), a known
+    negative or impossible OP_PICK / OP_ROLL
+    index, an oversized known numeric operand,
+    and a known-false OP_CHECKSIGVERIFY fail
+    their parity exactly as an executed-failure
+    opcode does. Anything the local reading does
+    not model -- a nested conditional's effect,
+    an unknown operand, an unmodelled opcode --
+    resets that parity's known suffix to the
+    unknown base, a widening, so a failure only
+    inside a nested conditional or on an unknown
+    element still claims nothing there.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4874,65 +5214,24 @@ def _false_result_fails(script: bytes, pos: int,
                     # (the unbalanced form is judged
                     # by round 47's check). The true
                     # case is left dead, as in the fork.
-                    depth = 1
-                    scan = pos
-                    # Round 125: the scan also reads
-                    # the branches it steps over. The
-                    # segments between this
-                    # conditional's own OP_ELSEs
-                    # alternate between the taken and
-                    # the not-taken execution (a
-                    # repeated OP_ELSE toggles the
-                    # level, round 81), so an
+                    # Rounds 125-126: the scan also
+                    # reads the branches it steps over,
+                    # per segment parity -- an
                     # executed-failure or undefined
-                    # opcode at this level -- never
-                    # inside a nested conditional,
-                    # never a pushed byte, both of
-                    # which the scan steps over --
-                    # fails its parity whichever way
-                    # the tested element falls: every
-                    # opcode before it in the segment
-                    # either fails first or lets
-                    # execution reach it, and no
-                    # opcode skips the next. When
-                    # both parities fail, no execution
-                    # reaches the OP_ENDIF the
-                    # abstraction widens over, and
-                    # the false case fails either way.
-                    segment = 0
-                    parity_fails = [False, False]
-                    while scan < len(script) and depth:
-                        inner = script[scan]
-                        scan += 1
-                        if 0x01 <= inner <= 0x4B:
-                            scan += inner
-                            if scan > len(script):
-                                return False
-                        elif inner in (0x4C, 0x4D, 0x4E):
-                            width = {0x4C: 1, 0x4D: 2,
-                                     0x4E: 4}[inner]
-                            if scan + width > len(script):
-                                return False
-                            size = int.from_bytes(
-                                script[scan:scan + width],
-                                "little")
-                            scan += width + size
-                            if scan > len(script):
-                                return False
-                        elif inner in (_OP_IF, _OP_NOTIF):
-                            depth += 1
-                        elif inner == _OP_ENDIF:
-                            depth -= 1
-                        elif depth == 1 and inner == _OP_ELSE:
-                            segment += 1
-                        elif depth == 1 and (
-                                inner
-                                in _EXECUTED_FAILURE_OPCODES
-                                or inner
-                                >= _FIRST_UNDEFINED_OPCODE):
-                            parity_fails[segment % 2] = True
-                    if depth:
+                    # opcode at this level, or a stack
+                    # failure on constants the segment
+                    # itself pushes (OP_0 OP_VERIFY and
+                    # its kin). When both parities
+                    # fail, no execution reaches the
+                    # OP_ENDIF the abstraction widens
+                    # over, and the false case fails
+                    # either way.
+                    scanned = \
+                        _conditional_segment_parity_fails(
+                            script, pos)
+                    if scanned is None:
                         return False
+                    scan, parity_fails = scanned
                     if all(parity_fails):
                         return True
                     stacks[1] = []

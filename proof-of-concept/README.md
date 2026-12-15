@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 229 tests, standard library only
+python3 run_tests.py          # 230 tests, standard library only
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
