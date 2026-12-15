@@ -4566,7 +4566,24 @@ def _false_result_fails(script: bytes, pos: int,
     popped, so it widens to the bounded element
     that shrink leaves (one side open), losing its
     correlation with a later OP_DEPTH but no value
-    it can hold.
+    it can hold. Round 120 extends that abstraction
+    to a key count simulated as unknown bytes, a
+    bounded element or an affine form with its
+    layout below: forking both counts there spent
+    five budget bits on the keys and up to five
+    more on the signature count, past the budget
+    at large key counts, although the consumer
+    either fails there or pops its keys +
+    signatures + 3 elements and leaves the same
+    canonical unknown result (or nothing, VERIFY
+    form) over the shrunk base, the simulated
+    elements it may or may not have popped
+    forgotten into that base. The abstraction runs
+    only where the two forks together would pass
+    the budget; where they fit they keep their
+    narrower reading, and an alt affine form
+    widens by the at-least shrink the smallest
+    legal key count leaves.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -6776,6 +6793,100 @@ def _false_result_fails(script: bytes, pos: int,
                             and len(stacks[i]) \
                             < keys + 2:
                         _materialize(i, keys + 2)
+            # Round 120: a key count simulated as
+            # unknown bytes, a bounded element or an
+            # affine form, with its layout below the
+            # simulation, forked both counts (round
+            # 111) and exhausted the budget at large
+            # key counts -- five bits for the keys,
+            # then up to five more for the signature
+            # count its layout locates -- although
+            # round 119's abstraction reads the same
+            # consumer without forking either count.
+            # Where the two forks together would pass
+            # the budget, read it that way instead:
+            # the consumer either fails there, the
+            # failure the reading claims either way,
+            # or pops its keys + signatures + 3
+            # elements (at least the smallest legal
+            # key count plus three) and leaves a
+            # canonical unknown result (plain form)
+            # or nothing (VERIFY form, followed on
+            # assumed passing), so the simulated main
+            # stack restarts from that over the
+            # shrunk unknown base, the simulated
+            # elements it may or may not have popped
+            # forgotten into that base -- a widening,
+            # never a narrowing. An affine form on
+            # the alt stack widens to the bounded
+            # element the at-least-that shrink
+            # leaves, as in round 119. Where the
+            # forks fit the budget they still run,
+            # keeping their narrower reading, and
+            # where every layout fails at the
+            # signature count the fork still claims
+            # that failure itself. The true case is
+            # left dead (round 83).
+            if executing[1] and stacks[1]:
+                key_options = _count_options(
+                    stacks[1][-1], _MAX_MULTISIG_KEYS)
+                if key_options:
+                    worst_sig_bits = 0
+                    surviving_layout = False
+                    for keys in key_options:
+                        index = len(stacks[1]) - 2 - keys
+                        if index < 0:
+                            surviving_layout = True
+                            worst_sig_bits = max(
+                                worst_sig_bits,
+                                keys.bit_length())
+                            continue
+                        sig_element = stacks[1][index]
+                        if sig_element \
+                                is _CANONICAL_UNKNOWN:
+                            surviving_layout = True
+                            worst_sig_bits = max(
+                                worst_sig_bits, 1)
+                            continue
+                        sig_options = _count_options(
+                            sig_element, keys)
+                        if sig_options is None \
+                                or sig_options:
+                            surviving_layout = True
+                        if sig_options:
+                            worst_sig_bits = max(
+                                worst_sig_bits,
+                                (len(sig_options) - 1)
+                                .bit_length())
+                    key_bits = (len(key_options) - 1) \
+                        .bit_length()
+                    if surviving_layout and key_bits \
+                            + worst_sig_bits > _forks:
+                        shrink = max(
+                            0, min(key_options) + 3
+                            - len(stacks[1]))
+                        for j, element in enumerate(
+                                alts[1]):
+                            if isinstance(element, tuple):
+                                coefficient, constant = \
+                                    _affine_form(element)
+                                alts[1][j] = _Bounded(
+                                    constant
+                                    + shrink * coefficient,
+                                    None) \
+                                    if coefficient > 0 \
+                                    else _Bounded(
+                                        None,
+                                        constant
+                                        + shrink
+                                        * coefficient)
+                        stacks[1] = (
+                            [_CANONICAL_UNKNOWN]
+                            if opcode
+                            == _OP_CHECKMULTISIG
+                            else [])
+                        alive[0] = False
+                        continue
             # Round 91: a count that is a canonical
             # unknown result is 0 or 1, and that is the
             # only unknown: fork over every assignment
