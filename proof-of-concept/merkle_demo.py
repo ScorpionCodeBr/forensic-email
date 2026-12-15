@@ -4519,20 +4519,38 @@ def _false_result_fails(script: bytes, pos: int,
     constant no base makes byte-equal (a non-minimal
     encoding, or a value the form's equation never
     names) is a known false equality instead.
-    Anything
-    the simulation cannot follow exactly also claims
-    nothing: a stack move, consumer, conditional test
-    or OP_FROMALTSTACK reaching below the simulated
-    stack into elements this reading does not know
-    (OP_SWAP or OP_2DUP on the bare result, OP_DROP
-    discarding it and verifying what lay below,
-    OP_IFDUP OP_DROP OP_VERIFY), or a truncated push.
+    Round 118 reads a consumer
+    reaching below the simulated stack: the elements
+    below the form (and below the simulated alt
+    stack) are unknown bytes, so an opcode needing
+    more elements than the simulation holds either
+    underflows there -- the failure the reading
+    claims either way -- or runs on those unknown
+    bytes, materialized as placeholders at the bottom
+    of the simulated stack. Materializing k of them
+    shrinks the unknown base by k, so every affine
+    form already on either stack is rewritten against
+    the smaller base (its offset grows by the
+    coefficient's magnitude times k, as round 112's
+    roll landing below already rewrote it), and a
+    later OP_DEPTH names the same value it would have
+    named without the materialization. A known
+    OP_PICK / OP_ROLL index reaching below
+    materializes the elements it names, and an index
+    past the 998 elements that can lie below it under
+    the stack limit fails at the opcode itself. A
+    multisig consumer whose counts are simulated
+    materializes the dummy, signature and key slots
+    below the same way; a count itself below the
+    simulated stack stays unread, as does a truncated
+    push.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
-    # empty in the simulation, so an OP_FROMALTSTACK
-    # before any OP_TOALTSTACK reaches unknown elements
-    # below and claims nothing. Round 81: each case also
+    # empty in the simulation. Round 118: a consumer
+    # reaching below either simulated stack materializes
+    # the unknown elements there (see the docstring).
+    # Round 81: each case also
     # carries its own conditional stack, as the
     # interpreter's vfExec; a case executes exactly when
     # every level on it is true. Round 83: each case is
@@ -4548,6 +4566,35 @@ def _false_result_fails(script: bytes, pos: int,
         # Round 88: a forked simulation (below) resumes
         # from the cloned state at the fork point.
         stacks, alts, conds, alive = _state
+
+    def _materialize(i, main_needed=0, alt_needed=0):
+        # Round 118: bring unknown elements from below
+        # the simulated stacks into the simulation.
+        # Either they are not there and the opcode that
+        # needed them underflows -- the failure the
+        # reading claims either way -- or they are
+        # unknown bytes, and following the opcode on
+        # placeholders only widens the executions read.
+        # Materializing main-stack elements shrinks the
+        # unknown base the affine forms name, so each
+        # form's offset grows by its coefficient's
+        # magnitude per element (round 112's rewrite).
+        missing = main_needed - len(stacks[i])
+        if missing > 0:
+            for pile in (stacks[i], alts[i]):
+                for j, element in enumerate(pile):
+                    if isinstance(element, tuple):
+                        coefficient, _ = _affine_form(
+                            element)
+                        pile[j] = (
+                            element[0],
+                            element[1]
+                            + abs(coefficient) * missing)
+            stacks[i][:0] = [None] * missing
+        missing_alt = alt_needed - len(alts[i])
+        if missing_alt > 0:
+            alts[i][:0] = [None] * missing_alt
+
     while pos < len(script):
         if alive[1] and len(stacks[1]) + len(alts[1]) \
                 > _MAX_STACK_SIZE:
@@ -4559,9 +4606,9 @@ def _false_result_fails(script: bytes, pos: int,
         executing = [alive[i] and all(conds[i])
                      for i in range(2)]
         if opcode in (_OP_IF, _OP_NOTIF):
-            if any(executing[i] and not stacks[i]
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 1)
             # Round 88: a conditional testing an element
             # of undecided truthiness -- a canonical
             # unknown result (round 85), unknown bytes
@@ -4747,9 +4794,9 @@ def _false_result_fails(script: bytes, pos: int,
                         ("depth", len(stacks[i])))
             continue
         if opcode == _OP_VERIFY:
-            if any(executing[i] and not stacks[i]
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 1)
             # Round 84: a placeholder top (unknown
             # signature result) may fail here or pass;
             # assumed to pass, so a later necessary
@@ -4777,9 +4824,10 @@ def _false_result_fails(script: bytes, pos: int,
                     alive[i] = False
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
-            if any(executing[i] and not stacks[i]
-                   for i in range(2)):
-                # Round 87: OP_ABS, OP_NOT and
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 1)
+            # Round 87: OP_ABS, OP_NOT and
                 # OP_0NOTEQUAL of a canonical unknown
                 # result (0 or 1) are canonical unknown
                 # again; OP_1ADD, OP_1SUB and OP_NEGATE
@@ -4864,7 +4912,6 @@ def _false_result_fails(script: bytes, pos: int,
                 # and its bounds shift, flip or fold
                 # exactly (see the bounded-element
                 # note above).
-                return False
             # Round 104: a digest operand is 20 or 32
             # bytes, past the four-byte limit, and
             # fails the executing case the same way.
@@ -4993,9 +5040,9 @@ def _false_result_fails(script: bytes, pos: int,
                 }[opcode]))
             continue
         if opcode in (_OP_EQUAL, _OP_EQUALVERIFY):
-            if any(executing[i] and len(stacks[i]) < 2
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 2)
             # Round 84: equality against a placeholder
             # is unknown -- OP_EQUAL leaves a
             # placeholder, OP_EQUALVERIFY may fail or
@@ -5165,9 +5212,9 @@ def _false_result_fails(script: bytes, pos: int,
                         b"\x01" if equal[i] else b"")
             continue
         if opcode in _BINARY_NUMERIC_OPCODES:
-            if any(executing[i] and len(stacks[i]) < 2
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 2)
             # Round 104: a digest operand (20 or 32
             # bytes) is oversized the same way.
             oversized = [executing[i] and (
@@ -5940,9 +5987,9 @@ def _false_result_fails(script: bytes, pos: int,
             # integers; a sentinel encoding past four
             # bytes fails at OP_WITHIN itself, the
             # failure the reading claims either way.
-            if any(executing[i] and len(stacks[i]) < 3
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 3)
             oversized = [executing[i] and any(
                 _digest_length(e) is not None
                 or (isinstance(e, bytes) and len(e) > 4)
@@ -6106,13 +6153,13 @@ def _false_result_fails(script: bytes, pos: int,
             # verified on assumed passing, before a
             # later opcode that necessarily fails the
             # false case, it claims either way.
-            if any(executing[i] and (not stacks[i]
-                                     or (not _unknown_element(
-                                             stacks[i][-1])
-                                         and not isinstance(
-                                             stacks[i][-1], tuple)
-                                         and len(stacks[i][-1])
-                                         > 520))
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 1)
+            if any(executing[i] and (
+                    not _unknown_element(stacks[i][-1])
+                    and not isinstance(stacks[i][-1], tuple)
+                    and len(stacks[i][-1]) > 520)
                    for i in range(2)):
                 return False
             for i in range(2):
@@ -6133,7 +6180,8 @@ def _false_result_fails(script: bytes, pos: int,
             continue
         # Round 79: stack moves, simulated exactly while
         # every element they touch is in the simulated
-        # stack; reaching below it claims nothing.
+        # stack; round 118, reaching below it
+        # materializes the unknown elements there.
         if opcode in (0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72,
                       _OP_IFDUP, _OP_DROP, _OP_DUP, 0x77,
                       0x78, _OP_PICK, _OP_ROLL, 0x7B, 0x7C,
@@ -6147,13 +6195,12 @@ def _false_result_fails(script: bytes, pos: int,
                 0x7C: 2, 0x7D: 2, 0x82: 1,
                 _OP_TOALTSTACK: 1, _OP_FROMALTSTACK: 0,
             }[opcode]
-            if any(executing[i] and len(stacks[i]) < needed
-                   for i in range(2)):
-                return False
-            if opcode == _OP_FROMALTSTACK and any(
-                    executing[i] and not alts[i]
-                    for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(
+                        i, needed,
+                        1 if opcode == _OP_FROMALTSTACK
+                        else 0)
             if opcode == 0x82:
                 # Round 87: OP_SIZE of a canonical
                 # unknown result is 0 or 1, pushed as
@@ -6487,10 +6534,16 @@ def _false_result_fails(script: bytes, pos: int,
                 if bad_index[0]:
                     alive[0] = False
                     executing[0] = False
-                if executing[1] and _script_num_decode(
-                        stacks[1][-1]) \
-                        >= len(stacks[1]) - 1:
-                    return False
+                if executing[1]:
+                    # Round 118: a known index reaching
+                    # below materializes the elements it
+                    # names; an index past the 998 that
+                    # can lie below it under the stack
+                    # limit (round 112) fails here itself.
+                    index = _script_num_decode(stacks[1][-1])
+                    if index > _MAX_STACK_SIZE - 2:
+                        return True
+                    _materialize(1, index + 2)
                 if executing[0] and _script_num_decode(
                         stacks[0][-1]) \
                         >= len(stacks[0]) - 1:
@@ -6594,9 +6647,9 @@ def _false_result_fails(script: bytes, pos: int,
             # and can never verify; as the
             # signature it can be strict DER, so
             # the check stays undecided there.
-            if any(executing[i] and len(stacks[i]) < 2
-                   for i in range(2)):
-                return False
+            for i in range(2):
+                if executing[i]:
+                    _materialize(i, 2)
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -6912,8 +6965,13 @@ def _false_result_fails(script: bytes, pos: int,
                     continue
                 needed = keys + sigs + 3
                 if len(stack) < needed:
-                    outcomes.append("unread")
-                    continue
+                    # Round 118: the dummy, signature
+                    # and key slots below the simulated
+                    # stack are unknown bytes; either
+                    # they are not there and the opcode
+                    # underflows, or the consumer runs
+                    # on placeholders.
+                    _materialize(i, needed)
                 signatures = stack[-needed + 1:
                                    -needed + 1 + sigs]
                 keys_elements = stack[-1 - keys:-1] \
