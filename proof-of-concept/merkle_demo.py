@@ -3849,6 +3849,30 @@ def _sentinel_nonzero(element) -> bool:
         or (element.hi is not None and element.hi < 0))
 
 
+# Round 116: an element of unknown bytes (None -- picked
+# or rolled up from below the simulated stack, or the
+# size of one) as a numeric operand was unread, although
+# the opcode itself bounds it: past four encoding bytes
+# execution fails at that opcode, the failure the
+# reading claims either way, and at four bytes or fewer
+# its signed-magnitude value lies between -(2**31 - 1)
+# and 2**31 - 1. That is a round-110 bounded element,
+# and every numeric consumer already reads one, so the
+# operand is read as that bounded element and the
+# surviving case followed. The bounds only widen the
+# values it can hold (a duplicated unknown read as two
+# independent bounded elements, OP_SIZE's result read
+# at the full script-number range), so claims read off
+# them stay sound either way.
+_SCRIPT_NUM_MAX = 2 ** 31 - 1
+
+
+def _unknown_numeric(element):
+    """Unknown bytes as the bounded numeric operand."""
+    return _Bounded(-_SCRIPT_NUM_MAX, _SCRIPT_NUM_MAX) \
+        if element is None else element
+
+
 def _element_bounds(element):
     """(lo, hi) value bounds, None for an open side.
 
@@ -4472,7 +4496,18 @@ def _false_result_fails(script: bytes, pos: int,
     bounded element: finite bounds where both
     operands are finite, one side open where an
     affine form is, the bounds only ever widening
-    the values the result can hold.
+    the values the result can hold. Round 116 reads an
+    element of unknown bytes as a numeric operand: a
+    unary, binary or OP_WITHIN operand picked or rolled
+    up from below the simulated stack (or the size of
+    one) was unread, although the opcode bounds it --
+    past four encoding bytes execution fails there, the
+    failure the reading claims either way, and at four
+    bytes or fewer its value lies between -(2**31 - 1)
+    and 2**31 - 1, the round-110 bounded element every
+    numeric consumer already reads. Each such operand is
+    now read as that bounded element, the bounds only
+    widening the values it can hold.
     Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
@@ -4730,8 +4765,7 @@ def _false_result_fails(script: bytes, pos: int,
                     alive[i] = False
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
-            if any(executing[i] and (not stacks[i]
-                                     or stacks[i][-1] is None)
+            if any(executing[i] and not stacks[i]
                    for i in range(2)):
                 # Round 87: OP_ABS, OP_NOT and
                 # OP_0NOTEQUAL of a canonical unknown
@@ -4835,6 +4869,12 @@ def _false_result_fails(script: bytes, pos: int,
                         and len(stacks[0][-1]) > 4)):
                 alive[0] = False
                 executing[0] = False
+            # Round 116: unknown bytes read as the
+            # bounded numeric operand they are.
+            for i in range(2):
+                if executing[i]:
+                    stacks[i][-1] = _unknown_numeric(
+                        stacks[i][-1])
             for i in range(2):
                 if not executing[i]:
                     continue
@@ -5107,6 +5147,17 @@ def _false_result_fails(script: bytes, pos: int,
             if oversized[0]:
                 alive[0] = False
                 executing[0] = False
+            # Round 116: unknown bytes read as the
+            # bounded numeric operand they are, so the
+            # bounded branch below reads them against a
+            # constant, a canonical unknown result, an
+            # affine form or another unknown.
+            for i in range(2):
+                if executing[i]:
+                    stacks[i][-2] = _unknown_numeric(
+                        stacks[i][-2])
+                    stacks[i][-1] = _unknown_numeric(
+                        stacks[i][-1])
             if any(executing[i] and (
                     _sentinel_element(stacks[i][-2])
                     or _sentinel_element(stacks[i][-1]))
@@ -5748,21 +5799,6 @@ def _false_result_fails(script: bytes, pos: int,
                     elif outcomes[i][0] == "value":
                         stacks[i].append(outcomes[i][1])
                 continue
-            if any(executing[i] and (
-                    stacks[i][-2] is None
-                    or stacks[i][-1] is None)
-                   for i in range(2)):
-                # Round 84: only OP_NUMEQUALVERIFY on a
-                # placeholder of unknown bytes is
-                # followed -- it may fail or pass,
-                # assumed passing; a numeric result on
-                # one is not read.
-                if opcode != 0x9D:
-                    return False
-                for i in range(2):
-                    if executing[i]:
-                        del stacks[i][-2:]
-                continue
             # Round 87: a canonical unknown operand is
             # 0 or 1, so the result is read over that
             # pair (a known operand is a singleton): a
@@ -5880,12 +5916,15 @@ def _false_result_fails(script: bytes, pos: int,
             if oversized[0]:
                 alive[0] = False
                 executing[0] = False
-            if any(executing[i] and any(
-                    e is None for e in stacks[i][-3:])
-                   for i in range(2)):
-                # An operand of unknown bytes stays
-                # unread here.
-                return False
+            # Round 116: an operand of unknown bytes is
+            # the bounded numeric operand it is, a
+            # variable between the script-number bounds
+            # in the reading below.
+            for i in range(2):
+                if executing[i]:
+                    stacks[i][-3:] = [
+                        _unknown_numeric(e)
+                        for e in stacks[i][-3:]]
 
             def _within_outcomes(elements):
                 canonical = [j for j, e in enumerate(elements)
