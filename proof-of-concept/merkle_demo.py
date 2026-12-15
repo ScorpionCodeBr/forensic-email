@@ -4650,7 +4650,26 @@ def _false_result_fails(script: bytes, pos: int,
     claims nothing; the disabled and
     OP_VERIF / OP_VERNOTIF forms need no reading
     here, round 46 already refuses them by mere
-    presence on both paths.
+    presence on both paths. Round 125 reads the
+    branches round 123's abstraction steps over:
+    forgetting the stacks widens every execution
+    that reaches the matching OP_ENDIF, but when
+    no execution reaches it the widening claims
+    nothing it should -- an undecided conditional
+    past the budget whose taken segments and
+    not-taken segments (a repeated OP_ELSE
+    toggles the level, round 81) each carry an
+    executed-failure or undefined opcode at the
+    conditional's own level fails whichever way
+    the tested element falls, because every
+    opcode before it in its segment either fails
+    first or lets execution reach it, and no
+    opcode skips the next. The abstraction scan
+    now records that per segment parity and
+    claims when both parities fail; a failure
+    opcode only inside a nested conditional, a
+    pushed failure byte, a surviving segment, or
+    no OP_ELSE at all still claims nothing there.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4857,6 +4876,31 @@ def _false_result_fails(script: bytes, pos: int,
                     # case is left dead, as in the fork.
                     depth = 1
                     scan = pos
+                    # Round 125: the scan also reads
+                    # the branches it steps over. The
+                    # segments between this
+                    # conditional's own OP_ELSEs
+                    # alternate between the taken and
+                    # the not-taken execution (a
+                    # repeated OP_ELSE toggles the
+                    # level, round 81), so an
+                    # executed-failure or undefined
+                    # opcode at this level -- never
+                    # inside a nested conditional,
+                    # never a pushed byte, both of
+                    # which the scan steps over --
+                    # fails its parity whichever way
+                    # the tested element falls: every
+                    # opcode before it in the segment
+                    # either fails first or lets
+                    # execution reach it, and no
+                    # opcode skips the next. When
+                    # both parities fail, no execution
+                    # reaches the OP_ENDIF the
+                    # abstraction widens over, and
+                    # the false case fails either way.
+                    segment = 0
+                    parity_fails = [False, False]
                     while scan < len(script) and depth:
                         inner = script[scan]
                         scan += 1
@@ -4879,8 +4923,18 @@ def _false_result_fails(script: bytes, pos: int,
                             depth += 1
                         elif inner == _OP_ENDIF:
                             depth -= 1
+                        elif depth == 1 and inner == _OP_ELSE:
+                            segment += 1
+                        elif depth == 1 and (
+                                inner
+                                in _EXECUTED_FAILURE_OPCODES
+                                or inner
+                                >= _FIRST_UNDEFINED_OPCODE):
+                            parity_fails[segment % 2] = True
                     if depth:
                         return False
+                    if all(parity_fails):
+                        return True
                     stacks[1] = []
                     alts[1] = []
                     alive[0] = False
