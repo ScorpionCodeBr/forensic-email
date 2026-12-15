@@ -9397,7 +9397,7 @@ def test_anchor_checkmultisig_depth_consumer_strict_der_rejects():
     # the hashed form OP_DEPTH OP_SHA256 OP_DROP
     # OP_VERIFY the same way.)
     for script_sig in (
-            base + b"\x74\x01\x01\x88\x69",
+            base + b"\x74\x01\x01\x88\x75\x51\x69",
             base + b"\x74\x52\xa3\x75\x51\x69",
             base + b"\x74\x82\x75\x69",
             base + b"\x74\x75\x75\x51\x69",
@@ -9554,7 +9554,7 @@ def test_anchor_checkmultisig_false_result_failure_strict_der_rejects():
             base + b"\x00\x9c\x69",
             base + b"\x51\x9b\x69",
             b"\x51" + base + b"\x7c\x69",
-            base + b"\x74\x51\x88\x69",
+            base + b"\x74\x51\x88\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae\x00\x9a\x69",
             b"\x00\x63" + consumed + b"\x68\x51"):
@@ -11446,9 +11446,10 @@ def test_anchor_checkmultisig_depth_binary_strict_der_rejects():
     # necessarily unexecuted branch; and the form
     # before activation or unpinned.
     for script_sig in (
-            # Round 102: a constant opposing the
-            # coefficient stays unread.
-            wrap(b"\x74\x52\x94\x69\x69"),
+            # Round 117 reads the affine verify, so
+            # the boundary is survival: the result
+            # dropped, a known true verified.
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(b"\x75\x51\x74\x94\x69"),
             wrap(b"\x74\x52\xa3\x75\x51\x69"),
             wrap(b"\x74\x52\xa4\x75\x51\x69"),
@@ -12024,9 +12025,10 @@ def test_anchor_checkmultisig_negdepth_strict_der_rejects():
             wrap(b"\x75\x74\x8f\x69"),
             wrap(b"\x75\x74\x8f\xae\x69"),
             wrap(b"\x75\x74\x8f\x8b\x69"),
-            # Round 102: a constant opposing the
-            # coefficient stays unread.
-            wrap(b"\x74\x52\x94\x69\x69"),
+            # Round 117 reads the affine verify, so
+            # the boundary is survival: the result
+            # dropped, a known true verified.
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(b"\x74\x8f\xa8" + key + b"\xac\x69"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -12264,15 +12266,16 @@ def test_anchor_checkmultisig_depth2_strict_der_rejects():
             wrap(b"\x75\x74\x76\x93\x69"),
             wrap(b"\x75\x74\x76\x93\x8f\xae\x69"),
             wrap(b"\x75\x74\x76\x93\x8c\x69"),
-            # Round 102: a constant opposing the
-            # coefficient stays unread.
-            wrap(b"\x74\x52\x94\x69\x69"),
+            # Round 117 reads the affine verify, so
+            # the boundary is survival: the result
+            # dropped, a known true verified.
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(b"\x74\x74\x93" + possible + key
                  + b"\xac\x93\x75\x51\x69"),
             wrap(b"\x74\x74\x93\xa8" + key + b"\xac\x69"),
             wrap(b"\x74\x74\x93\x51\x51\x51\x74"
                  b"\xa3\x75\x51\x69"),
-            wrap(b"\x74\x74\x93\x51\x51\x51\x74\x88"),
+            wrap(b"\x74\x74\x93\x51\x51\x55\x74\x88"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63\x74\x74\x93"
@@ -12503,10 +12506,10 @@ def test_anchor_checkmultisig_affine_depth_strict_der_rejects():
     # a necessarily unexecuted branch; and the form
     # before activation or unpinned.
     for script_sig in (
-            # Round 102: a depth element minus more
-            # than its offset (constant opposing the
-            # coefficient) stays unread.
-            wrap(b"\x74\x52\x94\x69\x69"),
+            # Round 117 reads the affine verify, so
+            # the boundary is survival: the result
+            # dropped, a known true verified.
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8f\xae\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8c\x69"),
@@ -12684,7 +12687,7 @@ def test_anchor_checkmultisig_four_byte_affine_depth_strict_der_rejects():
     # a necessarily unexecuted branch; and the form
     # before activation or unpinned.
     for script_sig in (
-            wrap(b"\x74\x52\x94\x69\x69"),
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(d32 + b"\x51\x94\x69"),
             wrap(d64 + b"\x82\x52\x88"),
             b"\x00" + possible + possible + b"\x52"
@@ -12873,7 +12876,7 @@ def test_anchor_checkmultisig_unbounded_affine_depth_strict_der_rejects():
     # before activation or unpinned.
     d32 = doubled(5)
     for script_sig in (
-            wrap(b"\x74\x52\x94\x69\x69"),
+            wrap(b"\x74\x52\x94\x69\x75\x51\x69"),
             wrap(d32 + b"\x51\x94\x8c\x69"),
             wrap(d32 + b"\x51\x94\x69"),
             wrap(d32 + possible + key + b"\xac\x93\x75\x51\x69"),
@@ -13061,7 +13064,7 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
     # unexecuted branch; and the form before
     # activation or unpinned.
     for script_sig in (
-            wrap(base_minus_1 + b"\x69\x69"),
+            wrap(base_minus_1 + b"\x69\x75\x51\x69"),
             wrap(base_minus_1 + b"\x90\x8c\x75\x51\x69"),
             wrap(base_minus_1 + b"\x01\x64\xa3\x75\x51\x69"),
             wrap(base_minus_1 + b"\xae\x69"),
@@ -15425,6 +15428,183 @@ def test_anchor_checkmultisig_unknown_bytes_numeric_strict_der_rejects():
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + pick + b"\x8b\x75\x69",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_affine_verify_equality_strict_der_rejects():
+    # Round 117: an OP_VERIFY, OP_EQUAL or
+    # OP_EQUALVERIFY on an affine depth form was unread
+    # -- OP_VERIFY where the form can be zero, equality
+    # against a constant some base makes equal and
+    # another does not -- although the either-way
+    # argument already reads every other undecided
+    # verifier that way (round 84): the verifier either
+    # fails there, the failure the reading claims, or
+    # passes and the following code is followed, and
+    # OP_EQUAL leaves a canonical unknown result. A
+    # constant no base makes byte-equal is decided the
+    # other way: the affine element's encoding is
+    # minimal, so a non-minimal constant (negative
+    # zero, a padded 1), a value the form's equation
+    # never names (a doubled form against an odd
+    # constant, a negated form against a positive one,
+    # a depth against -1), or a longer constant is a
+    # known false equality, so OP_EQUALVERIFY on it
+    # fails necessarily and OP_EQUAL leaves a known
+    # false. Reproduced before the fix: every rejecting
+    # form below verified as included at pinned mainnet
+    # height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    # The unknown base itself: OP_DEPTH over the result
+    # is base + 1, shifted back to the base, which is
+    # zero exactly when nothing lay below the form.
+    aff = b"\x74\x8c"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        length = bytes([len(script_sig)]) \
+            if len(script_sig) < 0xFD else \
+            b"\xfd" + len(script_sig).to_bytes(2, "little")
+        return tx[:41] + length + script_sig + tx[42:]
+
+    rejecting = [
+        # OP_VERIFY on a form that can be zero, then the
+        # false result verified: the first verify fails
+        # at the base that zeroes the form and the
+        # second fails either way. (The forms are
+        # non-zero on this concrete stack, so the
+        # known-stack reading does not decide them; the
+        # strict-DER reading, whose base is unknown,
+        # does.)
+        base + aff + b"\x8c\x69\x69",
+        base + aff + b"\x8c\x8c\x69\x69",
+        base + aff + b"\x8c\x8f\x69\x69",
+        base + aff + b"\x8c\x76\x69\x69\x69",
+        # Equality against a constant some base makes
+        # equal: OP_EQUALVERIFY assumed passing before
+        # the result is verified, OP_EQUAL leaving a
+        # canonical unknown result dropped or verified
+        # before it.
+        base + b"\x74\x51\x88\x69",
+        base + aff + b"\x00\x88\x69",
+        base + b"\x01\x81" + aff + b"\x8c\x88\x69",
+        base + aff + b"\x00\x87\x75\x69",
+        base + aff + b"\x00\x87\x69\x69",
+        base + aff + b"\x76\x93\x00\x88\x69",
+        base + aff + b"\x8c\x01\x81\x87\x75\x69",
+    ]
+    # A constant no base makes byte-equal is a known
+    # false equality in the unknown-base reading
+    # itself: OP_EQUALVERIFY on it fails necessarily
+    # and OP_EQUAL leaves a known false. (On a concrete
+    # stack the known-stack reading rejects these too,
+    # so pin the reading directly.)
+    from merkle_demo import _false_result_fails
+    for suffix in (aff + b"\x01\x80\x88",
+                   aff + b"\x02\x01\x00\x88",
+                   b"\x74\x01\x81\x88",
+                   aff + b"\x01\x80\x87\x69",
+                   aff + b"\x76\x93\x51\x88",
+                   aff + b"\x8f\x51\x88",
+                   aff + b"\x06\x01\x02\x03\x04\x05\x06\x88"):
+        assert _false_result_fails(suffix, 0), suffix.hex()
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under an affine verify/equality "
+            "consumer carries a non-DER signature in a "
+            "later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: an affine verify or equality the
+    # false case survives (a known true verified after
+    # the result is dropped; a known-false equality
+    # dropped the same way); a strict-DER second slot
+    # under the consumer; a necessarily unexecuted
+    # branch; and the form before activation or
+    # unpinned.
+    for script_sig in (
+            base + aff + b"\x8c\x69\x75\x51\x69",
+            base + aff + b"\x00\x87\x75\x75\x51\x69",
+            base + aff + b"\x01\x80\x87\x75\x75\x51\x69",
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + aff + b"\x8c\x69\x69",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why

@@ -4507,7 +4507,18 @@ def _false_result_fails(script: bytes, pos: int,
     and 2**31 - 1, the round-110 bounded element every
     numeric consumer already reads. Each such operand is
     now read as that bounded element, the bounds only
-    widening the values it can hold.
+    widening the values it can hold. Round 117 reads
+    a verifier or equality on an affine form: an
+    OP_VERIFY where the form can be zero and an
+    OP_EQUAL / OP_EQUALVERIFY against a constant some
+    base makes equal were unread, although each is
+    the round-84 undecided verifier -- it either
+    fails there, the failure the reading claims, or
+    passes and the following code is followed, with
+    OP_EQUAL leaving a canonical unknown result. A
+    constant no base makes byte-equal (a non-minimal
+    encoding, or a value the form's equation never
+    names) is a known false equality instead.
     Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
@@ -4739,16 +4750,17 @@ def _false_result_fails(script: bytes, pos: int,
             if any(executing[i] and not stacks[i]
                    for i in range(2)):
                 return False
-            if any(executing[i]
-                   and isinstance(stacks[i][-1], tuple)
-                   and not _affine_never_zero(
-                       stacks[i][-1])
-                   for i in range(2)):
-                return False
             # Round 84: a placeholder top (unknown
             # signature result) may fail here or pass;
             # assumed to pass, so a later necessary
-            # failure still claims either way.
+            # failure still claims either way. Round
+            # 117: an affine form that can be zero is
+            # the same undecided verifier -- it fails
+            # at the base that zeroes it and passes
+            # otherwise, so it is assumed to pass and
+            # the following code is followed, exactly
+            # as a possibly-zero bounded element
+            # already was.
             passes = [not executing[i]
                       or _unknown_element(stacks[i][-1])
                       or isinstance(stacks[i][-1], tuple)
@@ -4984,15 +4996,6 @@ def _false_result_fails(script: bytes, pos: int,
             if any(executing[i] and len(stacks[i]) < 2
                    for i in range(2)):
                 return False
-            if any(executing[i] and (
-                    isinstance(stacks[i][-2], tuple)
-                    != isinstance(stacks[i][-1], tuple))
-                   and not _unknown_element(stacks[i][-2])
-                   and not _unknown_element(stacks[i][-1])
-                   for i in range(2)):
-                # A depth against a constant: some base
-                # makes them equal, another does not.
-                return False
             # Round 84: equality against a placeholder
             # is unknown -- OP_EQUAL leaves a
             # placeholder, OP_EQUALVERIFY may fail or
@@ -5053,6 +5056,40 @@ def _false_result_fails(script: bytes, pos: int,
                     # of coeff of the opposite sign.
                     return const % coeff == 0 \
                         and -const // coeff >= 0
+                if (isinstance(first, tuple)
+                        and isinstance(second, bytes)) \
+                        or (isinstance(second, tuple)
+                            and isinstance(first, bytes)):
+                    # Round 117: an affine form against
+                    # a constant. The form's encoding
+                    # is minimal (a depth push or an
+                    # arithmetic result), so a
+                    # non-minimal constant -- negative
+                    # zero, a padded encoding, a longer
+                    # one -- is never byte-equal to it,
+                    # and neither is a minimal constant
+                    # whose value the form's equation
+                    # names for no non-negative base
+                    # (a doubled form against an odd
+                    # constant, a negated form against
+                    # a positive one): a known false
+                    # equality. A constant some base
+                    # makes equal is undecided -- the
+                    # either-way reading leaves a
+                    # canonical unknown result, or
+                    # assumes OP_EQUALVERIFY passes
+                    # and follows the code after it.
+                    form, constant = (first, second) \
+                        if isinstance(first, tuple) \
+                        else (second, first)
+                    if len(constant) > 5:
+                        return False
+                    value = _script_num_decode(constant)
+                    if _script_num_encode(value) != constant:
+                        return False
+                    coeff, const = _affine_form(form)
+                    return (value - const) % coeff == 0 \
+                        and (value - const) // coeff >= 0
                 if _sentinel_element(first) \
                         or _sentinel_element(second):
                     # Round 105: a sentinel
