@@ -4232,16 +4232,27 @@ def _false_result_fails(script: bytes, pos: int,
     arithmetic against a canonical unknown result,
     and an affine form that can be zero verified,
     counted or used as an index still claim
-    nothing. Anything the
-    simulation cannot follow exactly also claims
+    nothing. Round 109 reads a conditional opened
+    before the form: the form sits in a branch that
+    necessarily executed, so an OP_ELSE closing that
+    conditional necessarily does not execute its
+    branch -- the flipped outer level is recorded as
+    a dead level until its OP_ENDIF pops it or a
+    repeated OP_ELSE flips it back, nested
+    conditionals and data pushes in the dead branch
+    stepped over as the interpreter steps over them
+    -- and an OP_ENDIF closing it necessarily resumes
+    execution, however many outer levels close or
+    flip in turn, so a consumer after the outer
+    OP_ENDIF (or after the outer OP_ELSE branch) is
+    read exactly as one in the same branch. Anything
+    the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
     or OP_FROMALTSTACK reaching below the simulated
     stack into elements this reading does not know
     (OP_SWAP or OP_2DUP on the bare result, OP_DROP
     discarding it and verifying what lay below,
-    OP_IFDUP OP_DROP OP_VERIFY), an OP_ELSE / OP_ENDIF
-    closing a conditional opened before the form, or
-    a truncated push.
+    OP_IFDUP OP_DROP OP_VERIFY), or a truncated push.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4355,14 +4366,35 @@ def _false_result_fails(script: bytes, pos: int,
                 conds[i].append(taken)
             continue
         if opcode == _OP_ELSE:
+            # Round 109: an OP_ELSE with no level opened
+            # after the form closes a conditional opened
+            # before it. That branch necessarily executed
+            # (the caller reads this simulation only
+            # there), so its OP_ELSE necessarily does
+            # not: record the flipped outer level as a
+            # level of its own, dead until its OP_ENDIF
+            # pops it or a repeated OP_ELSE flips it
+            # back, exactly as the interpreter's vfExec
+            # toggles. Nested conditionals inside the
+            # dead branch are tracked above the same
+            # way, and data pushes there are stepped
+            # over below without executing.
             if not conds[0]:
-                return False
+                for cond in conds:
+                    cond.append(False)
+                continue
             for cond in conds:
                 cond[-1] = not cond[-1]
             continue
         if opcode == _OP_ENDIF:
+            # Round 109: an OP_ENDIF with no level
+            # opened after the form closes an outer
+            # conditional whose branch necessarily
+            # executed, so execution necessarily
+            # continues past it, however many outer
+            # levels close in turn.
             if not conds[0]:
-                return False
+                continue
             for cond in conds:
                 cond.pop()
             continue

@@ -13984,3 +13984,163 @@ def test_anchor_checkmultisig_sentinel_within_strict_der_rejects():
     assert ok, why
     ok, why = verdict(with_scriptsig(consumed), expected=None)
     assert ok, why
+
+
+def test_anchor_checkmultisig_outer_conditional_strict_der_rejects():
+    # Round 109: a conditional opened before the form
+    # was unread -- the false-result simulation claimed
+    # nothing at an OP_ELSE / OP_ENDIF with no level
+    # opened after the plain CHECKMULTISIG, although
+    # the form sits in a branch that necessarily
+    # executed, so that OP_ELSE necessarily does not
+    # execute its branch and that OP_ENDIF necessarily
+    # resumes execution, however many outer levels
+    # close or flip in turn (a repeated OP_ELSE flips
+    # the outer level back, as the interpreter's
+    # vfExec toggles; nested conditionals and data
+    # pushes in the dead branch are stepped over). A
+    # consumer after the outer conditional therefore
+    # reads the false result exactly as one in the
+    # same branch. Reproduced before the fix: every
+    # rejecting form below verified as included at
+    # pinned mainnet height 900,030 (the honest limit
+    # named since round 81).
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon_el = possible + key + b"\xac"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    rejecting = [
+        # OP_ENDIF closing the outer conditional, then
+        # the consumer; OP_ELSE branch returning, then
+        # the consumer after OP_ENDIF.
+        b"\x51\x63" + base + b"\x68\x69",
+        b"\x51\x63" + base + b"\x67\x6a\x68\x69",
+        # OP_NOTIF outer form; the dead branch carries
+        # a data push holding OP_ELSE / OP_ENDIF /
+        # OP_RETURN bytes and a nested conditional
+        # returning in both branches, none executed.
+        b"\x00\x64" + base
+        + b"\x67\x03\x67\x68\x6a\x51\x63\x6a\x67\x6a\x68\x68\x69",
+        # Two outer levels closing in turn, and each
+        # flipping to a returning OP_ELSE branch.
+        b"\x51\x63\x51\x63" + base + b"\x68\x68\x69",
+        b"\x51\x63\x51\x63" + base + b"\x67\x6a\x68\x67\x6a\x68\x69",
+        # A repeated OP_ELSE flips the outer level
+        # back to executing, so the OP_VERIFY inside
+        # the second OP_ELSE branch runs.
+        b"\x51\x63" + base + b"\x67\x6a\x67\x69\x68",
+        # A numeric consumer after the outer OP_ENDIF.
+        b"\x51\x63" + base + b"\x68\x51\x9d",
+        # A conditional opened and closed after the
+        # form, then the outer OP_ELSE.
+        b"\x51\x63" + base + b"\x51\x63\x61\x68\x67\x6a\x68\x69",
+        # A forked unknown conditional (round 88)
+        # closed before the outer OP_ELSE, in every
+        # fork.
+        b"\x51\x63" + base + canon_el
+        + b"\x63\x61\x67\x61\x68\x67\x6a\x68\x69",
+        # The result parked on the alt stack across
+        # the outer OP_ELSE branch.
+        b"\x51\x63" + base + b"\x6b\x67\x6a\x68\x6c\x69",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[1]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under an outer-conditional "
+            "consumer carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a consumer only in the dead
+    # OP_ELSE branch, the false result dropped after
+    # the outer OP_ENDIF, a consumer the false case
+    # survives (OP_NOT OP_VERIFY) after it, a form in
+    # a necessarily unexecuted branch, a strict-DER
+    # second slot under the consumer, and the form
+    # before activation or unpinned.
+    for script_sig in (
+            b"\x51\x63" + base + b"\x67\x69\x68\x75\x51",
+            b"\x51\x63" + base + b"\x68\x75\x51",
+            b"\x51\x63" + base + b"\x68\x91\x69",
+            b"\x00\x63" + base + b"\x67\x51\x68\x69",
+            b"\x51\x63\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae\x68\x69"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
