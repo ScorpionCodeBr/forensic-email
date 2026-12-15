@@ -3990,7 +3990,7 @@ def _unknown_element(element) -> bool:
 
 
 def _conditional_segment_parity_fails(script: bytes, pos: int):
-    """Rounds 125-127: does each parity of a conditional fail?
+    """Rounds 125-128: does each parity of a conditional fail?
 
     `pos` is just after an OP_IF / OP_NOTIF. The segments
     between the conditional's own OP_ELSEs alternate
@@ -4011,7 +4011,10 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
     constant a segment parks with OP_TOALTSTACK is still
     known when OP_FROMALTSTACK returns it, in a later
     segment of the same parity too; an element pulled
-    from either unknown base stays unknown. A nested
+    from either unknown base stays unknown. Round 128
+    reads the multi-element stack moves (OP_2DUP,
+    OP_3DUP, OP_2OVER, OP_2ROT, OP_2SWAP) as the plain
+    permutations/copies they are. A nested
     conditional, an unknown operand and an unmodelled
     opcode reset the known suffixes to their bases, so
     a failure only inside a nested conditional, or on
@@ -4131,6 +4134,27 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
             pad(3)
             local[-3], local[-2], local[-1] = \
                 local[-2], local[-1], local[-3]
+        elif inner in (0x6E, 0x6F, 0x70, 0x71, 0x72):
+            # Round 128: the multi-element stack moves
+            # are plain permutations/copies of the top
+            # elements, so known constants stay known
+            # through them (elements pulled from the
+            # unknown base stay unknown, via pad).
+            if inner == 0x6E:  # OP_2DUP
+                pad(2)
+                local += local[-2:]
+            elif inner == 0x6F:  # OP_3DUP
+                pad(3)
+                local += local[-3:]
+            elif inner == 0x70:  # OP_2OVER
+                pad(4)
+                local += local[-4:-2]
+            elif inner == 0x71:  # OP_2ROT
+                pad(6)
+                local[-6:] = local[-4:] + local[-6:-4]
+            else:  # OP_2SWAP
+                pad(4)
+                local[-4:] = local[-2:] + local[-4:-2]
         elif inner == _OP_TOALTSTACK:
             # Round 127: park the known top (or an
             # unknown element pulled from the base,
