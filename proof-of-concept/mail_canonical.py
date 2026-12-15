@@ -52,6 +52,21 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``from`` admits no group).  This is a presence check, not a
   full address grammar: a malformed addr-spec that contains
   ``@`` still binds as written.
+  The ``date`` claim must be a date (round 145): ``Date: garbage``,
+  ``Date: 2026-12-15`` and ``Tue, 99 Dec 2026 99:99:99 -0300``
+  bound a required time claim no reader can read as an instant.
+  The value outside comments must match the RFC 5322 section 3.3
+  date-time grammar -- optional day-of-week, day, month name,
+  year, time-of-day and zone, all present -- with a real calendar
+  day and in-range time/zone fields (second 60, the leap second,
+  allowed).  Obsolete forms the RFC still defines deterministically
+  bind as written: a two-digit year (section 4.3 pivot) and an
+  alphabetic zone (``UT``/``GMT``, the named US zones, a military
+  letter read as ``-0000``), so legacy mail is not made
+  unhashable; a missing zone rejects, an instant without one
+  being no instant at all.  The day-of-week name is checked for
+  spelling, not against the calendar: it is redundant to the
+  instant and real senders get it wrong across time zones.
   A covered header appearing twice rejects (the same
   rule ``covered_headers`` applies case-insensitively).  Transport
   headers (``Received``, ``Authentication-Results``, ...) are not
@@ -395,6 +410,54 @@ def _check_address_field(raw: bytes, field: str) -> None:
                          "mailbox (phrase-only address)")
 
 
+_DATE_TIME = re.compile(
+    r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) *, *)?"
+    r"(\d{1,2}) +(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r" +(\d{2}|\d{4,}) +(\d{2}):(\d{2})(?::(\d{2}))?"
+    r" +([+-]\d{4}|UT|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT"
+    r"|[A-Za-z])$",
+    re.IGNORECASE)
+_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+_MONTHS = {name: index + 1 for index, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun",
+     "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+
+def _check_date_field(value: str) -> None:
+    """Round 145: the required date claim must be a date.
+
+    ``Date: garbage`` satisfied "required" while binding a time
+    claim no reader can read as an instant -- the empty claim of
+    rounds 141/143 with letters in it.  Checked on the decoded
+    value with comments (CFWS) removed, so ``... +0000 (UTC)``
+    binds as before; the bound string itself is unchanged.
+    """
+    text = re.sub(r"[ \t]+", " ",
+                  _outside_comments(value)).strip(" ")
+    match = _DATE_TIME.match(text)
+    if not match:
+        raise ValueError("covered header 'date' is not an "
+                         "RFC 5322 date-time")
+    day, month, year, hour, minute, second, zone = match.groups()
+    day, month = int(day), _MONTHS[month.lower()]
+    year = int(year)
+    if year < 100:  # obs-year, RFC 5322 section 4.3 pivot
+        year += 2000 if year < 50 else 1900
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    month_days = _MONTH_DAYS[month - 1] + (month == 2 and leap)
+    if not 1 <= day <= month_days or year < 1:
+        raise ValueError("covered header 'date' names no real "
+                         "calendar day")
+    if int(hour) > 23 or int(minute) > 59 or \
+            (second is not None and int(second) > 60):
+        raise ValueError("covered header 'date' time-of-day is "
+                         "out of range")
+    if zone[0] in "+-" and (int(zone[1:3]) > 23
+                            or int(zone[3:5]) > 59):
+        raise ValueError("covered header 'date' zone is out of "
+                         "range")
+
+
 def _parse_header_block(block: bytes) -> list:
     """[(lowercased name, raw unfolded value bytes)] in order."""
     if b"\r" in block.replace(b"\r\n", b""):
@@ -672,6 +735,10 @@ def canonicalize_mail(raw: bytes):
             # is a display name with no addr-spec -- no author
             # or recipient claim for the hash to bind.
             _check_address_field(value, name)
+        if name == "date":
+            # Round 145: Date: garbage bound a required time
+            # claim no reader can read as an instant.
+            _check_date_field(headers[name])
     for required in REQUIRED_HEADERS:
         if required not in headers:
             raise ValueError(f"required covered header {required!r} "

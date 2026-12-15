@@ -478,6 +478,45 @@ def test_phrase_only_address_header_rejects():
     assert headers["to"] == "undisclosed-recipients:;"
 
 
+def test_garbage_date_header_rejects():
+    # Round 145: Date is required, but Date: garbage bound a time
+    # claim no reader can read as an instant -- the empty claim
+    # of rounds 141/143 with letters in it.
+    head = b"From: alice@example.org\r\n"
+    for value in (b"garbage", b"2026-12-15", b"x",
+                  b"Tue, 99 Dec 2026 99:99:99 -0300",
+                  b"Tue, 32 Dec 2026 18:04:35 -0300",
+                  b"Mon, 30 Feb 2026 10:00:00 -0300",
+                  b"Mon, 29 Feb 2026 10:00:00 -0300",
+                  b"Tue, 15 Foo 2026 18:04:35 -0300",
+                  b"Xyz, 15 Dec 2026 18:04:35 -0300",
+                  b"Tue, 15 Dec 2026 25:04:35 -0300",
+                  b"Tue, 15 Dec 2026 18:60:35 -0300",
+                  b"Tue, 15 Dec 2026 18:04:61 -0300",
+                  b"Tue, 15 Dec 2026 8:04:35 -0300",
+                  b"Tue, 15 Dec 2026 18:04:35",
+                  b"Tue, 15 Dec 2026 18:04:35 +2460",
+                  b"Tue, 15 Dec 2026 18:04:35 XYZ",
+                  b"Tue, 15 Dec 202 18:04:35 -0300",
+                  b"15 Dec 2026 -0300"):
+        _rejects(head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+    # Well-formed dates bind as before, including the obsolete
+    # forms RFC 5322 still defines (two-digit year, alphabetic
+    # zone), a leap day/second, no day-of-week, no seconds, and
+    # a comment beside the value.
+    for value in (b"Mon, 15 Dec 2026 10:00:00 -0300",
+                  b"15 Dec 2026 10:00 -0300",
+                  b"Mon, 15 Dec 26 10:00:00 -0300",
+                  b"Mon, 15 Dec 2026 10:00:00 GMT",
+                  b"Mon, 15 Dec 2026 10:00:00 EST",
+                  b"Mon, 15 Dec 2026 10:00:00 Z",
+                  b"Sat, 29 Feb 2020 23:59:60 +0000",
+                  b"Mon, 15 Dec 2026 10:00:00 -0000 (UTC)"):
+        _, headers, _ = canonicalize_mail(
+            head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+        assert headers["date"] == value.decode("ascii")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
