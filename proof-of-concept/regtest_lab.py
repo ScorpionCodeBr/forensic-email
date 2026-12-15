@@ -188,7 +188,8 @@ class RegtestChain:
 
 
 def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
-            body: str = LAB_BODY) -> dict:
+            body: str = LAB_BODY, headers: dict | None = None,
+            attachments: list[bytes] | None = None) -> dict:
     """Issue, anchor, mine confirmations, verify in production mode."""
     privkey = privkey or int.from_bytes(secrets.token_bytes(32), "big") % (
         0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 - 1) + 1
@@ -201,7 +202,9 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
     h_f = chain.tip_height
     freshness = freshness_record(chain.headers(), h_f, chain_name="regtest")
     salt = secrets.token_bytes(32)
-    digest = message_hash(body, LAB_HEADERS, [], salt,
+    headers = LAB_HEADERS if headers is None else headers
+    attachments = [] if attachments is None else attachments
+    digest = message_hash(body, headers, attachments, salt,
                           freshness_block_hash=bytes.fromhex(
                               freshness["block_hash"]))
     signature = author_sign_ed25519(author_seed, digest)
@@ -216,8 +219,8 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
     h_a = anchor_block["height"]
     for _ in range(K_A_REFERENCE):
         chain.mine_block()
-    headers = chain.headers()
-    anchor = anchor_root(root, block_time=headers[h_a]["time"],
+    chain_headers = chain.headers()
+    anchor = anchor_root(root, block_time=chain_headers[h_a]["time"],
                          block_height=h_a, chain="regtest", external=True)
     anchor["inclusion"] = {
         "tx": raw_tx.hex(),
@@ -228,12 +231,12 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
     }
     claimed = GENESIS_TIME + h_a * BLOCK_INTERVAL
     result = verify_issued_bundle(
-        body, LAB_HEADERS, [], salt,
+        body, headers, attachments, salt,
         ed25519_public_key(author_seed), signature,
         merkle_proof([leaf], 0), anchor, freshness, claimed,
-        chain=headers,
+        chain=chain_headers,
         require_real_anchor_tx=True,
-        checkpoint=(chain.tip_height, headers[-1]["hash"]),
+        checkpoint=(chain.tip_height, chain_headers[-1]["hash"]),
         expected_chain="regtest",
         pow_max_target=compact_target(REGTEST_BITS),
         pow_limit_bits=REGTEST_BITS,
@@ -244,6 +247,7 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
             "signature": signature, "leaf": leaf, "body": body,
             "author_public_key": ed25519_public_key(author_seed),
             "claimed_send_time": claimed, "chain": chain,
+            "headers": headers, "attachments": attachments,
             "result": result}
 
 

@@ -53,4 +53,17 @@ the raw bytes), rejects bundles that carry trust roots or unknown
 fields, forces the real-anchor, PoW-ceiling and difficulty-schedule
 checks, and downgrades any pass whose check flags are not all set.
 Exit codes: 0 verified, 1 bundle rejected, 2 verifier
-configuration error (no verdict).
+configuration error (no verdict). `acceptance_lab.py` (round 134)
+is the v1.0 acceptance run joining the three milestones: one raw
+presented message is canonicalized under the FE3 freeze
+(`mail_canonical.py`, round 133), issued on the regtest lab,
+serialized as a strict `cronohash-bundle/1` plus the verifier's own
+SPV headers file, and verified through the production profile with
+every production check flag set. Transport redressing of the same
+message still verifies; changing the body, a covered header or any
+bound leaf breaks the verdict. What remains post-v1.0, honestly: a
+live public-chain anchor (Signet/mainnet, with real cost and
+third-party reorganization resistance) and any form for HTML-only
+mail. Neither gates v1.0, and neither weakens the legacy-mail
+claim: mail issued outside the protocol still carries nothing in
+its artifacts showing the operator did not fabricate it.
