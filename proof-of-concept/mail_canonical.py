@@ -108,7 +108,14 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   rendered claim so the exhibit is not the bound string, and
   U+FEFF/U+2060 hide inside it; directional marks, joiners and
   U+200B bind as written, being load-bearing in real
-  orthographies and unable to reorder.  Values are
+  orthographies and unable to reorder.  The purely invisible
+  format space rejects too (round 148): tag characters
+  (U+E0001, U+E0020-U+E007F) mirror ASCII invisibly, so a bound
+  subject could carry a whole hidden second text, and
+  interlinear annotation (U+FFF9-U+FFFB) and deprecated format
+  controls (U+206A-U+206F) hide the same way; variation
+  selectors bind as written, selecting a visible glyph form.
+  Values are
   NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
@@ -316,6 +323,25 @@ def _checked_header_text(text: str) -> str:
            or ord(c) in (0x2060, 0xFEFF) for c in text):
         raise ValueError("decoded header value carries a bidi or "
                          "invisible format control")
+    # Round 148: the rest of the purely invisible format space.
+    # Tag characters (U+E0001, U+E0020-U+E007F) render as nothing
+    # yet mirror ASCII one-for-one, so a subject can bind a whole
+    # hidden second text no reader sees in the exhibit;
+    # interlinear annotation anchors/separators/terminators
+    # (U+FFF9-U+FFFB) and the deprecated format controls
+    # (U+206A-U+206F) are likewise invisible format with no
+    # legitimate use in a header claim (Unicode deprecated the
+    # tag and annotation mechanisms; U+206A-U+206F are deprecated
+    # since Unicode 6.3).  Variation selectors (U+FE00-U+FE0F,
+    # U+E0100-U+E01EF) still bind as written: they select a
+    # visible glyph form (emoji presentation, CJK variants) and
+    # cannot hide text.
+    if any(ord(c) == 0xE0001 or 0xE0020 <= ord(c) <= 0xE007F
+           or 0xFFF9 <= ord(c) <= 0xFFFB
+           or 0x206A <= ord(c) <= 0x206F for c in text):
+        raise ValueError("decoded header value carries an "
+                         "invisible tag or deprecated format "
+                         "control")
     return unicodedata.normalize("NFC", text)
 
 

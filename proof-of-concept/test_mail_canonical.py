@@ -580,6 +580,33 @@ def test_bidi_and_invisible_format_controls_reject():
         assert headers["subject"] == good
 
 
+def test_invisible_tag_and_deprecated_format_controls_reject():
+    # Round 148: tag characters mirror ASCII invisibly, so a
+    # subject could bind a whole hidden second text; interlinear
+    # annotation and deprecated format controls hide the same
+    # way.  Variation selectors select a visible glyph form and
+    # bind as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("pay\U000e0041now", "a\U000e0020b", "a\U000e007fb",
+                "a\U000e0001b", "a\ufff9b", "a\ufffab", "a\ufffbb",
+                "a\u206ab", "a\u206fb"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\U000e0041".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("heart \u2764\ufe0f", "a\ufe00b", "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
