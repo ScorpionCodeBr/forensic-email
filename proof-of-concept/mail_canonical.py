@@ -48,7 +48,12 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``in-reply-to`` or ``references``, where section 5 allows one
   only inside a comment or phrase those fields do not carry in
   the freeze -- decoding one there hashed a date/message-id no
-  conforming reader displays.  Values are NFC-normalized; folding
+  conforming reader displays.  The decoded value carries no
+  control characters either (round 142): an encoded-word payload
+  decoding to NUL, ESC, DEL, a C1 control or CRLF bypassed the
+  raw-value control check and bound controls no reader displays
+  as written -- a decoded CRLF even re-serializes as a forged
+  extra header line.  Values are NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
   strictly (defaults text/plain, charset us-ascii, 7bit).
@@ -169,7 +174,7 @@ def _decode_header_value(raw: bytes, field: str) -> str:
                          "RFC 2047 encoded-words are the frozen "
                          "form") from None
     if "=?" not in text:
-        return unicodedata.normalize("NFC", text)
+        return _checked_header_text(text)
     if field in _STRUCTURED_COVERED:
         raise ValueError(
             f"encoded-word in structured covered header {field!r}")
@@ -221,7 +226,25 @@ def _decode_header_value(raw: bytes, field: str) -> str:
     if "=?" in tail:
         raise ValueError("malformed RFC 2047 encoded-word")
     pieces.append(tail)
-    return unicodedata.normalize("NFC", "".join(pieces))
+    return _checked_header_text("".join(pieces))
+
+
+def _checked_header_text(text: str) -> str:
+    # Round 142: the raw-value control check above is bypassed by
+    # an encoded-word payload -- ``=?UTF-8?B?...?=`` decoding to
+    # NUL, ESC, DEL or even CRLF bound those controls under the
+    # hash, although no conforming reader displays them as written
+    # (readers strip, replace or reject them, and a decoded CRLF
+    # re-serializes as a forged extra header line in the exhibit).
+    # The decoded covered value must satisfy the same rule as the
+    # raw one, extended to the C1 range a single-byte charset can
+    # produce (iso-8859-1 0x85 is U+0085 NEL): no C0 control except
+    # tab, no DEL, no C1 control.
+    if any(ord(c) < 32 and c != "\t" or 127 <= ord(c) <= 159
+           for c in text):
+        raise ValueError("decoded header value carries a control "
+                         "character")
+    return unicodedata.normalize("NFC", text)
 
 
 def _parse_header_block(block: bytes) -> list:

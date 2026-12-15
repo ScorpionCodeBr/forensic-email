@@ -381,6 +381,35 @@ def test_present_but_empty_covered_header_rejects():
     assert headers["subject"] == ""
 
 
+def test_encoded_word_decoding_to_controls_rejects():
+    # Round 142: the raw-value control check was bypassed by an
+    # encoded-word payload -- Subject/From encoded-words decoding
+    # to NUL, ESC, DEL, VT or CRLF bound those controls under the
+    # hash, although readers strip/replace/reject them and a
+    # decoded CRLF re-serializes as a forged extra header line.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    for payload in (b"hi\x00there", b"hi\x1b[31mred", b"hi\x7f",
+                    b"hi\x0bthere",
+                    b"hi\r\nFrom: mallory@example.org"):
+        ew = b"=?UTF-8?B?" + base64.b64encode(payload) + b"?="
+        _rejects(head + b"Subject: " + ew + b"\r\n\r\nhello\r\n")
+    _rejects(head + b"Subject: =?UTF-8?Q?hi=00there?=\r\n"
+             b"\r\nhello\r\n")
+    # C1 control via a single-byte charset (iso-8859-1 0x85).
+    _rejects(head + b"Subject: =?ISO-8859-1?Q?hi=85there?=\r\n"
+             b"\r\nhello\r\n")
+    # Controls in an address phrase reject the same way.
+    _rejects(b"From: =?UTF-8?Q?Alice=00?= <alice@example.org>\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    # A decoded tab is folding whitespace, still legitimate.
+    _, headers, _ = canonicalize_mail(
+        head + b"Subject: =?UTF-8?Q?a=09b?=\r\n\r\nhello\r\n")
+    assert headers["subject"] == "a\tb"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
