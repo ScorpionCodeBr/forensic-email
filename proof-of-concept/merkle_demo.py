@@ -4617,10 +4617,22 @@ def _false_result_fails(script: bytes, pos: int,
     unknown bytes -- over the simulated stack
     forgotten into the unknown base, an alt affine
     form widening to the bounded element a
-    non-negative base leaves. An undecided
-    conditional past the budget still claims
-    nothing: neither branch can be followed for
-    the other.
+    non-negative base leaves. Round 123 reads the
+    last fork site past the budget, an undecided
+    conditional: neither branch can be followed
+    for the other, but a branch's only effects
+    are on the two stacks, so the conditional
+    either fails inside a branch -- the failure
+    the reading claims either way -- or reaches
+    its matching OP_ENDIF with some main and alt
+    stacks, and forgetting both simulated stacks
+    into their unknown bases (materialized
+    elements unknown bytes, the depth base an
+    unknown non-negative) widens every execution
+    that reaches the code after it; that code is
+    then followed as usual. A conditional with
+    no matching OP_ENDIF, or a truncated push
+    inside it, still claims nothing here.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4764,7 +4776,8 @@ def _false_result_fails(script: bytes, pos: int,
             # explored, so nested unknown conditionals
             # cannot make the verifier explore
             # exponentially many branches; past the
-            # budget the reading claims nothing.
+            # budget round 123 abstracts the branch
+            # instead (below).
             undecided = [
                 i for i in range(2)
                 if executing[i] and (
@@ -4792,7 +4805,69 @@ def _false_result_fails(script: bytes, pos: int,
                 # in each fork, its conditional level
                 # recorded dead so nesting stays in step.
                 if _forks < 1:
-                    return False
+                    # Round 123: no budget to fork the
+                    # conditional, but neither branch
+                    # needs following for the other: a
+                    # branch's only effects are on the
+                    # main and alt stacks, so the
+                    # conditional either fails inside a
+                    # branch -- an underflow the
+                    # materialized element stands for,
+                    # a failure only the taken branch
+                    # reaches -- the failure the
+                    # reading claims either way, or it
+                    # reaches its matching OP_ENDIF
+                    # with some two stacks. Forgetting
+                    # both simulated stacks into their
+                    # unknown bases widens every such
+                    # execution (round 118's
+                    # materialized elements are unknown
+                    # bytes, round 82's depth base an
+                    # unknown non-negative, a saved
+                    # result on the alt stack forgotten
+                    # with the rest), and the code
+                    # after the OP_ENDIF is followed
+                    # on that widening. The scan steps
+                    # over push payloads, so a pushed
+                    # OP_ENDIF byte closes nothing, and
+                    # counts nested conditionals; a
+                    # conditional with no matching
+                    # OP_ENDIF, or a truncated push
+                    # inside it, claims nothing here
+                    # (the unbalanced form is judged
+                    # by round 47's check). The true
+                    # case is left dead, as in the fork.
+                    depth = 1
+                    scan = pos
+                    while scan < len(script) and depth:
+                        inner = script[scan]
+                        scan += 1
+                        if 0x01 <= inner <= 0x4B:
+                            scan += inner
+                            if scan > len(script):
+                                return False
+                        elif inner in (0x4C, 0x4D, 0x4E):
+                            width = {0x4C: 1, 0x4D: 2,
+                                     0x4E: 4}[inner]
+                            if scan + width > len(script):
+                                return False
+                            size = int.from_bytes(
+                                script[scan:scan + width],
+                                "little")
+                            scan += width + size
+                            if scan > len(script):
+                                return False
+                        elif inner in (_OP_IF, _OP_NOTIF):
+                            depth += 1
+                        elif inner == _OP_ENDIF:
+                            depth -= 1
+                    if depth:
+                        return False
+                    stacks[1] = []
+                    alts[1] = []
+                    alive[0] = False
+                    pos = scan
+                    continue
                 for truthy in (False, True):
                     fork_stacks = [list(s) for s in stacks]
                     fork_alts = [list(a) for a in alts]

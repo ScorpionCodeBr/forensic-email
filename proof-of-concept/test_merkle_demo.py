@@ -16564,3 +16564,176 @@ def test_anchor_checkmultisig_fork_budget_restart_strict_der_rejects():
     assert ok, why
     ok, why = verdict(with_scriptsig(consumed), expected=None)
     assert ok, why
+
+
+def test_anchor_checkmultisig_conditional_budget_strict_der_rejects():
+    # Round 123: an undecided conditional past the
+    # fork budget still claimed nothing, round 122's
+    # stated honest limit, although a branch's only
+    # effects are on the main and alt stacks: the
+    # conditional either fails inside a branch, the
+    # failure the reading claims either way, or
+    # reaches its matching OP_ENDIF with some two
+    # stacks, and forgetting both simulated stacks
+    # into their unknown bases widens every execution
+    # that reaches the code after it. That code is
+    # now followed on the widening; a conditional
+    # with no matching OP_ENDIF, or a truncated push
+    # inside it, still claims nothing here.
+    # Reproduced before the fix: every rejecting form
+    # below verified as included at pinned mainnet
+    # height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = possible + key + b"\xac"
+    save = b"\x76\x6b"       # DUP TOALTSTACK
+    restore = b"\x6c\x69"    # FROMALTSTACK VERIFY
+    # A budget spender the false case survives in
+    # every fork: a canonical unknown result tested
+    # by a conditional whose branches both leave a
+    # dropped true. Six spenders leave no budget
+    # for the conditional under test.
+    spender = possible + key + b"\xac\x63\x51\x67\x51\x68\x75"
+    prefix = base + save + b"\x75" + spender * 6
+    targets = [
+        canon + b"\x63\x51\x67\x51\x68\x00\x69",
+        canon + b"\x64\x51\x68\x51\x52\x9d",  # NOTIF
+        b"\x74\x63\x51\x67\x51\x68\x00\x69",  # affine
+        b"\x74\x90\x63\x51\x67\x51\x68\x00\x69",  # bounded
+        canon + b"\xa8\x63\x51\x67\x51\x68\x00\x69",  # digest
+        canon + b"\x7c\x82\x63\x51\x67\x51\x68\x00\x69",
+        # A pushed OP_ENDIF byte closes nothing, and a
+        # nested conditional is counted, not followed.
+        canon + b"\x63\x01\x68\x63\x51\x68\x67\x51\x68\x00\x69",
+        # A branch touching the alt stack is forgotten
+        # with both stacks.
+        canon + b"\x63\x51\x6b\x67\x51\x6c\x75\x68\x00\x69",
+    ]
+    rejecting = [prefix + target for target in targets]
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        length = bytes([len(script_sig)]) \
+            if len(script_sig) < 0xFD else \
+            b"\xfd" + len(script_sig).to_bytes(2, "little")
+        return tx[:41] + length + script_sig + tx[42:]
+
+    # The widening is pinned directly on the
+    # simulation: each abstraction claims with no
+    # fork budget at all; a depth element saved to
+    # the alt stack before the conditional is
+    # forgotten with it, so numeric equality against
+    # 0 after the OP_ENDIF stays undecided and the
+    # false case survives it; and a conditional with
+    # no matching OP_ENDIF, or a truncated push
+    # inside it, claims nothing here.
+    from merkle_demo import _false_result_fails
+    for target in targets:
+        assert _false_result_fails(
+            save + b"\x75" + target, 0, _forks=0)
+    assert not _false_result_fails(
+        b"\x74\x6b\x75" + canon
+        + b"\x63\x51\x67\x51\x68\x6c\x00\x9d\x51\x69",
+        0, _forks=0)
+    assert not _false_result_fails(
+        canon + b"\x63\x51", 0, _forks=0)
+    assert not _false_result_fails(
+        canon + b"\x63\x05\x01\x02", 0, _forks=0)
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a conditional-budget "
+            "abstraction carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a conditional abstraction the
+    # false case survives (a known true verified
+    # after it, or the saved result restored -- the
+    # alt stack is forgotten, so the restore reads
+    # unknown bytes and is assumed to pass); a
+    # strict-DER second slot under the abstraction;
+    # a necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    for script_sig in (
+            prefix + canon + b"\x63\x51\x67\x51\x68\x51\x69",
+            prefix + canon + b"\x63\x51\x67\x51\x68\x75"
+            + restore,
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae" + save + b"\x75"
+            + spender * 6 + targets[0],
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
