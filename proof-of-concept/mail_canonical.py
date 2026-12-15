@@ -67,6 +67,18 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   being no instant at all.  The day-of-week name is checked for
   spelling, not against the calendar: it is redundant to the
   instant and real senders get it wrong across time zones.
+  The msg-id fields must carry msg-ids (round 146):
+  ``Message-ID: abc``, ``Message-ID: <>`` and
+  ``References: abc <a@b>`` bound an identifier claim no reader
+  can use for threading or deduplication -- the same empty
+  structured claim as rounds 141-145.  Outside comments,
+  ``message-id`` must be exactly one RFC 5322 section 3.6.4
+  msg-id (``<id-left@id-right>``) and ``in-reply-to`` /
+  ``references`` one or more, with nothing else in the field.
+  Obsolete forms the RFC still defines bind as written: a
+  quoted-string word in id-left (obs-id-left via local-part)
+  and a domain-literal id-right; a bare word, empty brackets,
+  a missing ``@``, empty dot segments or trailing text reject.
   A covered header appearing twice rejects (the same
   rule ``covered_headers`` applies case-insensitively).  Transport
   headers (``Received``, ``Authentication-Results``, ...) are not
@@ -458,6 +470,37 @@ def _check_date_field(value: str) -> None:
                          "range")
 
 
+_ATEXT = r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
+# id-left: dot-atom-text, or obs-id-left (local-part: dot-joined
+# atom / quoted-string words).  id-right: dot-atom-text or a
+# domain-literal (no-fold-literal / obs-id-right domain).
+_WORD = r"(?:" + _ATEXT + r'|"(?:\\.|[^"\\])*")'
+_MSG_ID = (
+    r"<" + _WORD + r"(?:\." + _WORD + r")*@(?:"
+    + _ATEXT + r"(?:\." + _ATEXT + r")*"
+    + r"|\[(?:\\.|[^\[\]\\])+\]"
+    + r")>")
+
+
+def _check_msg_id_field(value: str, field: str) -> None:
+    """Round 146: the msg-id fields must carry msg-ids.
+
+    ``Message-ID: abc`` / ``<>`` / ``<a@b> extra`` and
+    ``References: abc <a@b>`` bound an identifier claim no
+    reader can thread or deduplicate on (RFC 5322 section
+    3.6.4: message-id is one msg-id, in-reply-to/references
+    are 1*msg-id).  Checked outside comments (CFWS); the bound
+    string itself is unchanged.
+    """
+    text = _outside_comments(value).strip(" \t")
+    if not re.fullmatch(
+            _MSG_ID + r"(?:[ \t]*" + _MSG_ID + r")"
+            + ("{0}" if field == "message-id" else "*"),
+            text):
+        raise ValueError(f"covered header {field!r} is not "
+                         "RFC 5322 msg-id syntax")
+
+
 def _parse_header_block(block: bytes) -> list:
     """[(lowercased name, raw unfolded value bytes)] in order."""
     if b"\r" in block.replace(b"\r\n", b""):
@@ -739,6 +782,10 @@ def canonicalize_mail(raw: bytes):
             # Round 145: Date: garbage bound a required time
             # claim no reader can read as an instant.
             _check_date_field(headers[name])
+        if name in ("message-id", "in-reply-to", "references"):
+            # Round 146: Message-ID: abc bound an identifier
+            # claim no reader can thread on.
+            _check_msg_id_field(headers[name], name)
     for required in REQUIRED_HEADERS:
         if required not in headers:
             raise ValueError(f"required covered header {required!r} "

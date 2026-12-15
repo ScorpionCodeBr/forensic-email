@@ -517,6 +517,42 @@ def test_garbage_date_header_rejects():
         assert headers["date"] == value.decode("ascii")
 
 
+def test_garbage_msg_id_header_rejects():
+    # Round 146: Message-ID/In-Reply-To/References are msg-id
+    # fields (RFC 5322 section 3.6.4) -- a bare word bound an
+    # identifier claim no reader can thread or deduplicate on.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    for field in (b"Message-ID: abc", b"Message-ID: <abc>",
+                  b"Message-ID: <>", b"Message-ID: <a@>",
+                  b"Message-ID: <@b>",
+                  b"Message-ID: <a..b@example.org>",
+                  b"Message-ID: <.a@example.org>",
+                  b"Message-ID: <a@example..org>",
+                  b"Message-ID: <a b@c>",
+                  b"Message-ID: <a@b> extra",
+                  b"Message-ID: <a@b> <c@d>",
+                  b"In-Reply-To: abc",
+                  b"References: abc <a@b>",
+                  b"References: <a@b>, <c@d>"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Well-formed msg-ids bind as before, including the obsolete
+    # forms RFC 5322 still defines (quoted-string word in
+    # id-left, domain-literal id-right), several ids in
+    # References/In-Reply-To, and a comment beside the value.
+    for field, name in (
+            (b"Message-ID: <m1@example.org>", "message-id"),
+            (b'Message-ID: <"a b"@example.org>', "message-id"),
+            (b'Message-ID: <a."b c"@example.org>', "message-id"),
+            (b"Message-ID: <a@[127.0.0.1]>", "message-id"),
+            (b"Message-ID: <a@b> (comment)", "message-id"),
+            (b"In-Reply-To: <a@b> <c@d>", "in-reply-to"),
+            (b"References: <a@b> (x) <c@d>", "references")):
+        _, headers, _ = canonicalize_mail(
+            head + field + b"\r\n\r\nhello\r\n")
+        assert headers[name] == field.split(b": ", 1)[1].decode()
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
