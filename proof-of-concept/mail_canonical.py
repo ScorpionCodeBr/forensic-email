@@ -24,7 +24,13 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   character rejects.
 - Covered headers are ``from, to, cc, date, subject, message-id,
   in-reply-to, references`` when present; ``from`` and ``date`` are
-  required.  A covered header appearing twice rejects (the same
+  required, and present means non-empty (round 141): every covered
+  field except ``subject`` (RFC 5322 ``*text``, legitimately empty)
+  rejects an empty or whitespace-only value, because ``from:`` /
+  ``date:`` satisfied the letter of "required" while binding an
+  empty author/date claim under the hash, and no covered syntax
+  (mailbox-list, date-time, address-list, msg-id) admits empty.
+  A covered header appearing twice rejects (the same
   rule ``covered_headers`` applies case-insensitively).  Transport
   headers (``Received``, ``Authentication-Results``, ...) are not
   covered and do not affect the hash.
@@ -478,6 +484,14 @@ def canonicalize_mail(raw: bytes):
             raise ValueError(f"covered header {name!r} appears "
                              "more than once")
         headers[name] = _decode_header_value(value, name)
+        if name != "subject" and not headers[name].strip(" \t"):
+            # Round 141: present-but-empty satisfied "required"
+            # while binding '' as the author/date claim; RFC 5322
+            # admits empty only for Subject (*text).  Checked
+            # after decoding, so an encoded-word decoding to
+            # whitespace alone rejects the same way.
+            raise ValueError(f"covered header {name!r} is present "
+                             "but empty")
     for required in REQUIRED_HEADERS:
         if required not in headers:
             raise ValueError(f"required covered header {required!r} "

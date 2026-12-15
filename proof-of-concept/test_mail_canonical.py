@@ -354,6 +354,33 @@ def test_encoded_word_placement_grammar():
     assert headers["subject"] == "Re: approved"
 
 
+def test_present_but_empty_covered_header_rejects():
+    # Round 141: From:/Date: empty (or whitespace/folding only, or
+    # an encoded-word decoding to whitespace) satisfied "required"
+    # while binding an empty author/date claim; empty To/Cc/
+    # Message-ID/In-Reply-To/References likewise bound ''.  RFC
+    # 5322 admits empty only for Subject (*text).
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    _rejects(b"From:\r\nDate: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From:   \r\nDate: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From:\r\n \r\nDate: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From: =?UTF-8?Q?_?=\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nhello\r\n")
+    _rejects(b"From: alice@example.org\r\nDate:\r\n\r\nhello\r\n")
+    for field in (b"To:", b"Cc:", b"Message-ID:", b"In-Reply-To:",
+                  b"References:"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Empty Subject is legitimate *text and still binds ''.
+    _, headers, _ = canonicalize_mail(
+        head + b"Subject:\r\n\r\nhello\r\n")
+    assert headers["subject"] == ""
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
