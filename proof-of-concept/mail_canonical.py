@@ -168,11 +168,23 @@ def _parse_header_block(block: bytes) -> list:
 
 
 def _split_head_body(raw: bytes):
+    # The header block ends at the FIRST blank line (round 135).
+    # Searching separator spellings in a fixed order instead split
+    # LF-headed mail at a later CRLF blank line inside the body, so
+    # legitimate mixed-ending mail rejected and the split disagreed
+    # with every RFC 5322 parser.  Earliest separator wins; the
+    # longest spelling breaks a tie at the same offset.
+    best = None
     for sep in (b"\r\n\r\n", b"\n\n", b"\r\n\n", b"\n\r\n"):
         idx = raw.find(sep)
-        if idx != -1:
-            return raw[:idx], raw[idx + len(sep):]
-    raise ValueError("no blank line separating headers from body")
+        if idx != -1 and (best is None or idx < best[0]
+                          or (idx == best[0]
+                              and len(sep) > len(best[1]))):
+            best = (idx, sep)
+    if best is None:
+        raise ValueError("no blank line separating headers from body")
+    idx, sep = best
+    return raw[:idx], raw[idx + len(sep):]
 
 
 def _parse_content_type(value: str):
@@ -243,23 +255,40 @@ def _leaves(fields: list, body: bytes) -> list:
             if all(ord(c) < 128 for c in boundary) else None
         if marker is None:
             raise ValueError("non-ASCII multipart boundary")
+        # Byte-preserving split (round 135): normalizing CRLF to LF
+        # before splitting rewrote binary attachment bytes, so an
+        # attachment differing only in CRLF vs LF hashed the same
+        # although the freeze binds attachments over raw bytes.
+        # Scan line spans in the original bytes; the one line
+        # ending before a delimiter belongs to the delimiter
+        # (RFC 2046), everything else is preserved exactly.
         leaves, current = [], None
-        for line in body.replace(b"\r\n", b"\n").split(b"\n"):
-            stripped = line.rstrip(b" \t")
-            if stripped in (marker, marker + b"--"):
+        for match in re.finditer(rb"[^\r\n]*(?:\r\n|\n|\r|$)", body):
+            line = match.group()
+            if not line:
+                continue
+            content = line.rstrip(b"\r\n")
+            if content.rstrip(b" \t") in (marker, marker + b"--"):
                 if current is not None:
-                    leaves.append(current)
-                current = [] if stripped == marker else None
-                if stripped == marker + b"--":
+                    part = b"".join(current)
+                    for ending in (b"\r\n", b"\n", b"\r"):
+                        if part.endswith(ending):
+                            part = part[:-len(ending)]
+                            break
+                    leaves.append(part)
+                current = [] if content.rstrip(b" \t") == marker \
+                    else None
+                if content.rstrip(b" \t") == marker + b"--":
                     break
             elif current is not None:
                 current.append(line)
         if not leaves:
             raise ValueError("multipart with no parts")
         out = []
-        for part_lines in leaves:
-            part = b"\n".join(part_lines)
-            if part.startswith(b"\n"):
+        for part in leaves:
+            if part.startswith(b"\r\n"):
+                head, part_body = b"", part[2:]
+            elif part[:1] in (b"\n", b"\r"):
                 head, part_body = b"", part[1:]
             else:
                 head, part_body = _split_head_body(part)

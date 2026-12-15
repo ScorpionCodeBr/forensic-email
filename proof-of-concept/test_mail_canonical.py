@@ -164,6 +164,49 @@ def test_fe3_body_and_header_whitespace_freeze():
         covered_headers({"Subject": "a b"})
 
 
+def test_first_blank_line_ends_headers_mixed_endings():
+    # Round 135: the split searched separator spellings in fixed
+    # order, so LF-headed mail split at a later CRLF blank line in
+    # the body and rejected.  The first blank line ends the headers
+    # whatever spelling later paragraphs use, and header-shaped body
+    # lines stay body -- they cannot inject a covered header.
+    lf = (b"From: a@example.org\n"
+          b"Date: Mon, 15 Dec 2026 10:00:00 -0300\n"
+          b"\n"
+          b"Subject: forged in body\r\n"
+          b"\r\n"
+          b"second paragraph\n")
+    crlf = lf.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    body, headers, _ = canonicalize_mail(lf)
+    assert "subject" not in headers
+    assert body.startswith("Subject: forged in body")
+    assert _hash(lf) == _hash(crlf)
+    # Mixed spellings of the separating blank line itself agree.
+    for sep in (b"\r\n\r\n", b"\n\n", b"\r\n\n", b"\n\r\n"):
+        raw = (b"From: a@example.org\r\n"
+               b"Date: Mon, 15 Dec 2026 10:00:00 -0300" + sep
+               + b"Yes.\r\n")
+        assert canonicalize_mail(raw)[0].strip() == "Yes."
+
+
+def test_multipart_attachment_bytes_preserved_exactly():
+    # Round 135: multipart splitting normalized CRLF to LF, so a
+    # binary attachment differing only in line-ending bytes hashed
+    # the same although attachments bind over raw bytes.
+    def raw(attachment):
+        return (b"From: a@example.org\r\n"
+                b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+                b"Content-Type: multipart/mixed; boundary=B\r\n"
+                b"\r\n"
+                b"--B\r\nContent-Type: text/plain\r\n\r\nbody\r\n"
+                b"--B\r\nContent-Type: application/octet-stream\r\n"
+                b"Content-Transfer-Encoding: binary\r\n\r\n"
+                + attachment + b"\r\n--B--\r\n")
+    assert canonicalize_mail(raw(b"a\r\nb"))[2] == [b"a\r\nb"]
+    assert canonicalize_mail(raw(b"a\nb"))[2] == [b"a\nb"]
+    assert _hash(raw(b"a\r\nb")) != _hash(raw(b"a\nb"))
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
