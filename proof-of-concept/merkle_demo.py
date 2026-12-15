@@ -4633,6 +4633,24 @@ def _false_result_fails(script: bytes, pos: int,
     then followed as usual. A conditional with
     no matching OP_ENDIF, or a truncated push
     inside it, still claims nothing here.
+    Round 124 reads an undefined opcode (0xBA and
+    up, round 52) the same way round 81 reads the
+    executed-failure forms: rounds 52/55 judge one
+    only where execution is known from the bytes
+    alone, so one inside a branch only the false
+    result opens -- OP_NOTIF 0xBA OP_ENDIF,
+    OP_IF OP_1 OP_ELSE 0xBB OP_ENDIF -- fell
+    through this simulation unread, although
+    executed it is a bad opcode in a scriptSig or
+    a nested witnessScript (neither is a
+    tapscript, so the OP_CHECKSIGADD / OP_SUCCESS
+    readings never apply) and fails the false
+    case either way. One in a branch only the
+    true case opens, or dead in both, still
+    claims nothing; the disabled and
+    OP_VERIF / OP_VERNOTIF forms need no reading
+    here, round 46 already refuses them by mere
+    presence on both paths.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4931,12 +4949,21 @@ def _false_result_fails(script: bytes, pos: int,
             for cond in conds:
                 cond.pop()
             continue
-        if opcode in _EXECUTED_FAILURE_OPCODES:
+        if opcode in _EXECUTED_FAILURE_OPCODES \
+                or opcode >= _FIRST_UNDEFINED_OPCODE:
             # Round 81: OP_RETURN / the reserved forms
             # fail only the case that executes them.
             # Round 83: the false case executing one
             # claims, whatever the true case does; the
             # true case executing one alone is dead.
+            # Round 124: an undefined opcode (0xBA and
+            # up) reads the same way -- executed, it
+            # is a bad opcode here (neither position
+            # is a tapscript, round 52), so one in a
+            # branch only the false result opens
+            # fails that case either way, while one
+            # only the true case opens, or dead in
+            # both, claims nothing.
             if executing[1]:
                 return True
             if executing[0]:
