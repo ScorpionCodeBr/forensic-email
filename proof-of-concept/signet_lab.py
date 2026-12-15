@@ -49,6 +49,7 @@ Usage:
     python3 signet_lab.py issue            # issue + broadcast anchor
     python3 signet_lab.py status           # anchor confirmation state
     python3 signet_lab.py verify           # production verification
+    python3 signet_lab.py crosscheck       # second-source hash check
 """
 
 import hashlib
@@ -82,6 +83,14 @@ from merkle_demo import (
 )
 
 ESPLORA_BASE = "https://blockstream.info/signet/api"
+# Production-verifier milestone: a second, independently operated
+# Esplora-compatible read source. No default is baked in -- the
+# operator names it (CRONOHASH_SECONDARY_ESPLORA_BASE) so the choice
+# of whose chain view to cross-check against stays explicit, and
+# `verify` reports second_source_checked=False rather than silently
+# claiming a cross-check that never ran.
+SECONDARY_ESPLORA_BASE = os.environ.get(
+    "CRONOHASH_SECONDARY_ESPLORA_BASE", "").rstrip("/")
 USER_AGENT = "forensic-email-signet-lab/1.0"
 STATE_PATH = Path(os.environ.get(
     "FORENSIC_SIGNET_LAB_STATE",
@@ -519,12 +528,12 @@ def build_anchor_tx_taproot(privkey: int, utxos, root: bytes,
 # Esplora client (Signet; headers re-hashed before use)
 # ---------------------------------------------------------------------------
 
-def _get(path: str) -> bytes:
+def _get(path: str, base: str = ESPLORA_BASE) -> bytes:
     last_error = None
     for attempt in range(4):
         try:
             req = urllib.request.Request(
-                ESPLORA_BASE + path, headers={"User-Agent": USER_AGENT})
+                base + path, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
@@ -548,6 +557,49 @@ def _get_json(path: str):
 
 def tip_height() -> int:
     return int(_get("/blocks/tip/height").decode().strip())
+
+
+def block_hash_at(height: int, base: str = ESPLORA_BASE) -> str:
+    """Display-order block hash at `height` from one read source."""
+    text = _get(f"/block-height/{height}", base=base).decode().strip()
+    if len(text) != 64:
+        raise ValueError(f"malformed block hash at {height}: {text!r}")
+    bytes.fromhex(text)  # raises on non-hex
+    return text.lower()
+
+
+def cross_check_heights(heights, secondary_base=None,
+                        primary_hash=None, secondary_hash=None) -> dict:
+    """Fail closed unless two read sources agree on every height.
+
+    Headers are self-authenticating and the checkpoint pins
+    continuity, but a single API still chooses which fork's headers
+    to serve. A second, independently operated source agreeing on
+    the freshness, anchor and tip hashes means a fork would have to
+    fool both operators at once. Disagreement -- or no second
+    source configured -- raises; it never degrades to one source.
+    Hash readers are injectable so the rule is testable offline.
+    """
+    base = SECONDARY_ESPLORA_BASE if secondary_base is None \
+        else secondary_base.rstrip("/")
+    if not base and secondary_hash is None:
+        raise ValueError(
+            "no second read source configured "
+            "(CRONOHASH_SECONDARY_ESPLORA_BASE)")
+    if base == ESPLORA_BASE and secondary_hash is None:
+        raise ValueError("second read source is the primary source")
+    read_primary = primary_hash or (lambda h: block_hash_at(h))
+    read_secondary = secondary_hash or (
+        lambda h: block_hash_at(h, base=base))
+    checked = {}
+    for height in sorted(set(heights)):
+        first, second = read_primary(height), read_secondary(height)
+        if first.lower() != second.lower():
+            raise ValueError(
+                f"read sources disagree at height {height}: "
+                f"{first} vs {second}")
+        checked[height] = first.lower()
+    return {"second_source_checked": True, "heights": checked}
 
 
 def fetch_headers(start: int, end: int) -> list[dict]:
@@ -787,6 +839,16 @@ def verify(state: dict) -> dict:
     # the chain that tip belongs to.
     checkpoint_chain = fetch_headers(tip, tip)
     checkpoint = (tip, checkpoint_chain[0]["hash"])
+    # Second-source cross-check of the three heights the verdict
+    # rests on, when the operator configured one; reported either
+    # way so an unchecked run never reads as a checked one.
+    if SECONDARY_ESPLORA_BASE:
+        cross = cross_check_heights([h_f, h_a, tip])
+        if cross["heights"][tip] != checkpoint[1].hex():
+            raise ValueError("checkpoint hash disagrees with "
+                             "second-source tip hash")
+    else:
+        cross = {"second_source_checked": False, "heights": {}}
     leaf = bytes.fromhex(issued["leaf_hex"])
     result = verify_issued_bundle(
         issued["body"], issued["headers"], [],
@@ -800,7 +862,7 @@ def verify(state: dict) -> dict:
         expected_chain="signet",
     )
     return {"h_f": h_f, "h_a": h_a, "gap_blocks": h_a - h_f,
-            "tip": tip, "result": result}
+            "tip": tip, "cross_check": cross, "result": result}
 
 
 def main(argv) -> int:
@@ -827,6 +889,15 @@ def main(argv) -> int:
             "tip": tip_height(),
             "status": tx_status(issued["anchor_txid"]),
         }, indent=2))
+    elif command == "crosscheck":
+        heights = [tip_height()]
+        issued = state.get("issued")
+        if issued:
+            heights.append(issued["freshness"]["height"])
+            status = tx_status(issued["anchor_txid"])
+            if status.get("confirmed"):
+                heights.append(status["block_height"])
+        print(json.dumps(cross_check_heights(heights), indent=2))
     elif command == "verify":
         print(json.dumps(verify(state), indent=2, default=str))
     else:

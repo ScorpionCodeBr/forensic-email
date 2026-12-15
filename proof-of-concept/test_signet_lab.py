@@ -166,3 +166,36 @@ def test_taproot_wallet_and_schnorr_signature():
     assert change == 100_000 - 500
     assert anchor_transaction_root(raw) == root
     assert parse_bitcoin_transaction(raw)["txid"][::-1].hex() == txid
+
+
+def test_cross_check_agreeing_sources_pass():
+    from signet_lab import cross_check_heights
+    hashes = {10: "aa" * 32, 12: "bb" * 32}
+    out = cross_check_heights(
+        [12, 10, 10], secondary_base="https://example.invalid/api",
+        primary_hash=hashes.__getitem__,
+        secondary_hash=lambda h: hashes[h].upper())
+    assert out == {"second_source_checked": True, "heights": hashes}
+
+
+def test_cross_check_disagreement_fails_closed():
+    from signet_lab import cross_check_heights
+    with _raises_value_error():
+        cross_check_heights(
+            [10], secondary_base="https://example.invalid/api",
+            primary_hash=lambda h: "aa" * 32,
+            secondary_hash=lambda h: "bb" * 32)
+
+
+def test_cross_check_without_second_source_refuses():
+    from signet_lab import cross_check_heights
+    with _raises_value_error():
+        cross_check_heights([10], secondary_base="",
+                            primary_hash=lambda h: "aa" * 32)
+
+
+def test_cross_check_same_source_refuses():
+    from signet_lab import ESPLORA_BASE, cross_check_heights
+    with _raises_value_error():
+        cross_check_heights([10], secondary_base=ESPLORA_BASE,
+                            primary_hash=lambda h: "aa" * 32)
