@@ -271,6 +271,56 @@ def test_multipart_without_closing_delimiter_rejects():
         head + part1 + b"--B-- \t\r\n")[0] == "hello"
 
 
+def test_mime_structural_parameter_grammar():
+    # Round 138: structural MIME values were decoded and tokenized
+    # leniently, so this extractor acted on values other extractors
+    # read differently: an encoded-word transfer encoding/charset
+    # decoded here (RFC 2047 section 5 forbids encoded-words in
+    # Content-Type parameters and structured fields), RFC 2231
+    # charset*/boundary* parameters were silently ignored while an
+    # RFC 2231-aware extractor lets them override, and any ASCII
+    # string served as a multipart boundary (unquoted "B C",
+    # "B@C", "B (x)", 71 characters) although RFC 2046 section
+    # 5.1.1 allows only 1-70 bchars not ending in a space and
+    # RFC 2045 parameter values are token / quoted-string.
+    head = (b"From: a@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    _rejects(head + b"Content-Type: text/plain\r\n"
+             b"Content-Transfer-Encoding: =?utf-8?Q?base64?=\r\n"
+             b"\r\naGVsbG8=\r\n")
+    _rejects(head + b"Content-Type: text/plain; "
+             b"charset==?utf-8?Q?utf-8?=\r\n\r\nhello\r\n")
+    _rejects(head + b"Content-Type: text/plain; charset=us-ascii; "
+             b"charset*=utf-8''utf-8\r\n\r\nhello\r\n")
+    _rejects(head + b"Content-Type: multipart/mixed; boundary=B; "
+             b"boundary*=utf-8''C\r\n\r\n--B\r\n"
+             b"Content-Type: text/plain\r\n\r\nhello\r\n--B--\r\n")
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary*0=B\r\n\r\n--B\r\n"
+             b"Content-Type: text/plain\r\n\r\nhello\r\n--B--\r\n")
+
+    def multi(boundary_param, delimiter):
+        return (head + b"Content-Type: multipart/mixed; boundary="
+                + boundary_param + b"\r\n\r\n--" + delimiter
+                + b"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--"
+                + delimiter + b"--\r\n")
+    for param, delimiter in (
+            (b"B C", b"B C"),          # unquoted space: not a token
+            (b"B@C", b"B@C"),          # @ is not a bchar
+            (b'"B@C"', b"B@C"),        # quoted, still not a bchar
+            (b"B (x)", b"B (x)"),      # comment glued to the value
+            (b"B" * 71, b"B" * 71),    # past the 70-character cap
+            (b'"B "', b"B "),          # trailing space
+            (b'"B\\"C"', b'B"C'),      # quoted-pair escape
+    ):
+        _rejects(multi(param, delimiter))
+    # The valid spellings still work: quoted space and "=" are
+    # bchars, and a plain token boundary is unchanged.
+    assert canonicalize_mail(multi(b'"B C"', b"B C"))[0] == "hello"
+    assert canonicalize_mail(multi(b'"B=C"', b"B=C"))[0] == "hello"
+    assert canonicalize_mail(multi(b"B", b"B"))[0] == "hello"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

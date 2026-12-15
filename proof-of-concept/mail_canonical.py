@@ -37,10 +37,22 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
   strictly (defaults text/plain, charset us-ascii, 7bit).
+  Structural MIME values carry no RFC 2047 encoded-words (RFC 2047
+  section 5 forbids them in Content-Type parameters and structured
+  fields), parameter values are a token or a plain quoted-string,
+  and RFC 2231 extended/continuation parameters (``charset*``,
+  ``boundary*0``, ...) reject: the freeze does not define them, and
+  silently ignoring one lets an RFC 2231-aware extractor override
+  the charset or boundary this extractor used (round 138).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
-  a truncated presentation hashed like the shorter message);
-  parts recurse in document order.
+  a truncated presentation hashed like the shorter message); the
+  boundary itself must satisfy the RFC 2046 section 5.1.1 grammar
+  (1-70 ``bchars``, not ending in a space), so a value another
+  extractor tokenizes differently -- unquoted ``boundary=B C``,
+  ``boundary=B@C``, a comment glued to the value, 71 characters --
+  rejects instead of splitting parts its own way.  Parts recurse
+  in document order.
   The first ``text/plain`` leaf is the body; every other leaf --
   including a ``text/html`` alternative -- is an attachment, hashed
   over its transfer-decoded raw bytes, in order.  Binding the HTML
@@ -207,6 +219,39 @@ def _split_head_body(raw: bytes):
     return raw[:idx], raw[idx + len(sep):]
 
 
+def _decode_structural_header_value(raw: bytes) -> str:
+    """Content-Type / Content-Transfer-Encoding value, as written.
+
+    These are structured fields: RFC 2047 section 5 forbids
+    encoded-words in Content-Type parameters and in structured
+    field bodies outside a comment or phrase, and RFC 2231 exists
+    precisely because encoded-words are not available to parameter
+    values.  Decoding one here (round 138: an encoded-word
+    ``base64`` transfer encoding, an encoded-word charset) made
+    this extractor act on a value every conforming extractor reads
+    literally or rejects -- the same presented bytes, two
+    extractions.  Structural values are plain ASCII or reject.
+    """
+    if any(b < 32 and b != 9 or b == 127 for b in raw):
+        raise ValueError("header value carries a control character")
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("structural MIME header value carries raw "
+                         "non-ASCII bytes") from None
+    if "=?" in text:
+        raise ValueError("encoded-word in a structural MIME header "
+                         "value")
+    return text
+
+
+# RFC 2046 section 5.1.1: boundary := 0*69<bchars> bcharsnospace,
+# bcharsnospace := DIGIT / ALPHA / "'" / "(" / ")" / "+" / "_" /
+# "," / "-" / "." / "/" / ":" / "=" / "?", bchars adds the space.
+_BOUNDARY = re.compile(r"^[A-Za-z0-9'()+_,\-./:=? ]{0,69}"
+                       r"[A-Za-z0-9'()+_,\-./:=?]$")
+
+
 def _parse_content_type(value: str):
     parts = value.split(";")
     maintype = parts[0].strip().lower()
@@ -222,8 +267,29 @@ def _parse_content_type(value: str):
         if not sep or not _TOKEN.match(key):
             raise ValueError(f"malformed Content-Type parameter "
                              f"{part!r}")
+        if "*" in key:
+            # RFC 2231 extended (charset*=...) and continuation
+            # (boundary*0=...) parameters (round 138): undefined by
+            # the freeze, and ignoring one lets an RFC 2231-aware
+            # extractor override the charset/boundary used here.
+            raise ValueError(f"RFC 2231 Content-Type parameter "
+                             f"{key!r} is not in the frozen set")
         if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
             val = val[1:-1]
+            if '"' in val or "\\" in val:
+                # A quoted-pair another extractor unescapes to a
+                # different value; the freeze defines no escapes.
+                raise ValueError(f"malformed quoted Content-Type "
+                                 f"parameter {part!r}")
+        elif not _TOKEN.match(val):
+            # RFC 2045 parameter values are token / quoted-string.
+            # Anything else -- a space, a comment, ``@`` -- is read
+            # as a shorter token, a comment, or an error by other
+            # extractors (round 138: unquoted ``boundary=B C`` and
+            # ``boundary=B (x)`` split parts on a marker no other
+            # extractor would use).
+            raise ValueError(f"malformed Content-Type parameter "
+                             f"value {part!r}")
         if key in params:
             raise ValueError(f"duplicate Content-Type parameter "
                              f"{key!r}")
@@ -266,12 +332,12 @@ def _leaves(fields: list, body: bytes) -> list:
         if name == "content-type":
             if ctype is not None:
                 raise ValueError("duplicate Content-Type")
-            ctype = _decode_header_value(value)
+            ctype = _decode_structural_header_value(value)
         elif name == "content-transfer-encoding":
             if cte is not None:
                 raise ValueError("duplicate "
                                  "Content-Transfer-Encoding")
-            cte = _decode_header_value(value)
+            cte = _decode_structural_header_value(value)
     maintype, params = (_parse_content_type(ctype) if ctype
                         else ("text/plain", {}))
     if maintype.startswith(("multipart/", "message/")):
@@ -289,10 +355,16 @@ def _leaves(fields: list, body: bytes) -> list:
         boundary = params.get("boundary")
         if not boundary:
             raise ValueError("multipart without a boundary")
-        marker = b"--" + boundary.encode("ascii", "strict") \
-            if all(ord(c) < 128 for c in boundary) else None
-        if marker is None:
-            raise ValueError("non-ASCII multipart boundary")
+        if not _BOUNDARY.match(boundary):
+            # Round 138: any ASCII string used to serve as the
+            # marker, so a boundary outside the RFC 2046 grammar
+            # (71 characters, ``@``, a trailing space) split parts
+            # here while other extractors truncate, strip, or
+            # reject it -- two part structures for one message.
+            raise ValueError("multipart boundary outside the "
+                             "RFC 2046 grammar (1-70 bchars, not "
+                             "ending in a space)")
+        marker = b"--" + boundary.encode("ascii", "strict")
         # Byte-preserving split (round 135): normalizing CRLF to LF
         # before splitting rewrote binary attachment bytes, so an
         # attachment differing only in CRLF vs LF hashed the same
