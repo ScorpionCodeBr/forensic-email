@@ -634,6 +634,36 @@ def test_invisible_math_operators_reject():
         assert headers["subject"] == good
 
 
+def test_unassigned_and_private_use_reject():
+    # Round 150: unassigned (Cn, noncharacters included) and
+    # private-use (Co) code points bound a claim no reader
+    # can read as written -- the exhibit shows a box or blank
+    # while the hash binds the exact code point, a hidden
+    # alphabet inside an apparently plain subject.  Every
+    # assigned character binds as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("pay\u2065now", "a\u0378b", "a\ufdd0b",
+                "a\ufffeb", "a\uffffb", "a\U0001fffeb",
+                "pay\ue000now", "a\uf8ffb",
+                "a\U000f0000b", "a\U0010fffdb"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\ue000".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("caf\u00e9", "heart \u2764\ufe0f",
+                 "\u65e5\u672c\u8a9e", "a\u00adb"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

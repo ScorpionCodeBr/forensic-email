@@ -368,6 +368,30 @@ def _checked_header_text(text: str) -> str:
     if any(0x2061 <= ord(c) <= 0x2064 for c in text):
         raise ValueError("decoded header value carries an "
                          "invisible math operator")
+    # Round 150: code points with no shared meaning at all.
+    # Unassigned code points (category Cn, including the
+    # noncharacters U+FDD0-U+FDEF and U+FFFE/U+FFFF of every
+    # plane -- U+2065, the last gap in the U+2060 block, among
+    # them) and private-use code points (Co: U+E000-U+F8FF,
+    # U+F0000-U+FFFFD, U+100000-U+10FFFD) bound a claim no
+    # reader can read as written: Unicode assigns the first
+    # no character and the second only whatever a private
+    # agreement says, so the exhibit shows a box, a blank or
+    # a vendor glyph while the hash binds the exact code
+    # point -- a hidden alphabet of over a hundred thousand
+    # symbols inside an apparently plain subject, the rounds
+    # 147-149 defect at full width.  A header claim must be
+    # readable by any reader of the exhibit, so both reject;
+    # surrogates (Cs) reject with them.  Judged against this
+    # runtime's Unicode database: a character assigned only
+    # in a newer Unicode rejects here rather than guessing,
+    # the freeze's standing rule, and adopting it is a
+    # deliberate freeze decision.  Every assigned character
+    # -- rare scripts, symbols, emoji -- binds as written.
+    if any(unicodedata.category(c) in ("Cn", "Co", "Cs")
+           for c in text):
+        raise ValueError("decoded header value carries an "
+                         "unassigned or private-use code point")
     return unicodedata.normalize("NFC", text)
 
 
