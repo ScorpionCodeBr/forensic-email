@@ -102,7 +102,14 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   decoding to NUL, ESC, DEL, a C1 control or CRLF bypassed the
   raw-value control check and bound controls no reader displays
   as written -- a decoded CRLF even re-serializes as a forged
-  extra header line.  Values are NFC-normalized; folding
+  extra header line.  Explicit bidi formatting and invisible
+  no-break format reject too (round 147): embeddings/overrides
+  (U+202A-U+202E) and isolates (U+2066-U+2069) reorder the
+  rendered claim so the exhibit is not the bound string, and
+  U+FEFF/U+2060 hide inside it; directional marks, joiners and
+  U+200B bind as written, being load-bearing in real
+  orthographies and unable to reorder.  Values are
+  NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
 - MIME: ``Content-Type`` / ``Content-Transfer-Encoding`` are parsed
   strictly (defaults text/plain, charset us-ascii, 7bit).
@@ -293,6 +300,22 @@ def _checked_header_text(text: str) -> str:
            for c in text):
         raise ValueError("decoded header value carries a control "
                          "character")
+    # Round 147: explicit bidi formatting (embeddings/overrides
+    # U+202A-U+202E, isolates U+2066-U+2069) reorders the rendered
+    # claim arbitrarily -- a subject bound as "pay <RLO>txt.exe"
+    # displays with its tail reversed, so the exhibit a reader
+    # sees is not the string the hash binds (the Trojan Source
+    # class, CVE-2021-42574).  Invisible no-break format
+    # (U+FEFF, U+2060) likewise hides inside the bound string.
+    # The implicit bidi algorithm renders RTL text without these,
+    # so rejecting them costs no legitimate script its claim;
+    # directional marks (U+200E/U+200F/U+061C), joiners
+    # (U+200C/U+200D) and U+200B bind as written -- they are
+    # load-bearing in real orthographies and cannot reorder.
+    if any(0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069
+           or ord(c) in (0x2060, 0xFEFF) for c in text):
+        raise ValueError("decoded header value carries a bidi or "
+                         "invisible format control")
     return unicodedata.normalize("NFC", text)
 
 

@@ -553,6 +553,33 @@ def test_garbage_msg_id_header_rejects():
         assert headers[name] == field.split(b": ", 1)[1].decode()
 
 
+def test_bidi_and_invisible_format_controls_reject():
+    # Round 147: explicit bidi formatting reorders the rendered
+    # claim (Trojan Source class) and U+FEFF/U+2060 hide inside
+    # it, so the exhibit would not be the bound string.  Marks,
+    # joiners and U+200B bind as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("pay \u202etxt.exe", "a\u202ab", "a\u202bb",
+                "a\u202cb", "a\u202db", "a\u2066b\u2069c",
+                "a\u2067b", "a\u2068b", "a\ufeffb", "a\u2060b"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\u202e".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("a\u200eb", "a\u200fb", "a\u061cb", "a\u200cb",
+                 "a\u200db", "a\u200bb", "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
