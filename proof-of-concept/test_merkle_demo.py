@@ -13045,8 +13045,10 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
     # sign-crossing form then OP_1SUB dropped (round
     # 110 reads the crossing result, so the boundary
     # is the drop); a minimum
-    # the base decides; the form as a
-    # multisig count crossing the legal values, and
+    # the base decides; a crossing multisig count
+    # whose operands reach below the simulated stack
+    # (round 113 reads the no-legal-value count, so
+    # the boundary is the crossing one), and the form
     # as an index rolled and dropped before a known
     # true (round 112 reads the index, so the
     # boundary is survival); arithmetic against a
@@ -13058,7 +13060,7 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
             wrap(base_minus_1 + b"\x69\x69"),
             wrap(base_minus_1 + b"\x90\x8c\x75\x51\x69"),
             wrap(base_minus_1 + b"\x01\x64\xa3\x69\x69"),
-            wrap(opp + b"\xae\x69"),
+            wrap(base_minus_1 + b"\xae\x69"),
             wrap(opp + b"\x7a\x75\x51\x69"),
             wrap(opp + possible + key + b"\xac\x93\x69\x69"),
             b"\x00" + possible + possible + b"\x52"
@@ -14730,6 +14732,192 @@ def test_anchor_checkmultisig_crossing_index_strict_der_rejects():
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63" + mz
             + b"\x8c\x6b\x00\x00\x6c\x79\x69\x69"
+            b"\x67\x6a\x68",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_no_legal_count_strict_der_rejects():
+    # Round 113: a multisig count with no legal value
+    # at all was the honest limit round 112 named. An
+    # affine depth form can step over the whole legal
+    # range -- 32*base-1 is -1, 31, 63, ... and never
+    # a key count 0..20 -- so _count_options returned
+    # an empty list, and the consumer fork treated it
+    # as no fork rather than as failure at the consumer
+    # itself, although every surviving reading of the
+    # count (a legal value, at most four encoding
+    # bytes) is one the element cannot hold: any other
+    # value, or a wider encoding, fails execution at
+    # the consumer, which is the failure the reading
+    # claims either way. The empty list now claims
+    # that failure directly, for the key count and for
+    # the signature count its layout locates, at no
+    # fork-budget cost, exactly as round 112's index
+    # with no surviving reading already did. The
+    # consumer sits inside a conditional testing a
+    # canonical unknown result, where exact stack
+    # tracking is lost and the false-result simulation
+    # is the only reading. Reproduced before the fix:
+    # every rejecting form below verified as included
+    # at pinned mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = base + possible + key + b"\xac"
+
+    def wrap(inner):
+        return canon + b"\x63" + inner + b"\x67\x6a\x68"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        return tx[:41] + bytes([len(script_sig)]) \
+            + script_sig + tx[42:]
+
+    # opp is 32*base-1, built while the simulated
+    # stack holds only the result and parked on the
+    # alt stack while its operands are pushed. Its
+    # readings step over 0..20 entirely; opp-1 steps
+    # over it shifted, and -opp+20 is 21-32*base,
+    # stepping over it from above. step4 is
+    # 4*base-1: a legal key count
+    # (3, 7, 11, 15, 19) but no legal signature count
+    # under two keys, and step2 is 2*base-1, no legal
+    # signature count under zero keys.
+    opp = b"\x74" + b"\x76\x93\x51\x94" * 5 + b"\x52\x94"
+    step4 = b"\x74" + b"\x76\x93\x51\x94" * 2 + b"\x52\x94"
+    step2 = b"\x74\x76\x93\x51\x94\x52\x94"
+    mz = b"\x74\x52\x94\x90"
+    zeros23 = b"\x00" * 23
+    rejecting = [
+        # No legal key count, plain and VERIFY forms,
+        # and the shifted and negated steppings.
+        wrap(opp + b"\x6b" + zeros23 + b"\x6c\xae\x75\x69"),
+        wrap(opp + b"\x6b" + zeros23 + b"\x6c\xaf\x69"),
+        wrap(opp + b"\x8c\x6b" + zeros23 + b"\x6c\xae\x75\x69"),
+        wrap(opp + b"\x8f\x01\x14\x93\x6b" + zeros23
+             + b"\x6c\xae\x75\x69"),
+        # No legal signature count under two keys,
+        # plain and VERIFY forms: the wider stepping
+        # and the 4*base-1 that is a legal key count.
+        wrap(opp + b"\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xae\x69\x69"),
+        wrap(opp + b"\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xaf\x69"),
+        wrap(step4 + b"\x6b\x00\x00\x00\x6c"
+             + key + key + b"\x52\xae\x69\x69"),
+        # No legal signature count under zero keys.
+        wrap(step2 + b"\x6b\x00\x6c\x00\xae\x75\x69"),
+        # A crossing key count forked first (0 or 1):
+        # at 1 the layout locates the stepping
+        # signature count, at 0 it locates the key
+        # element, past the four-byte limit either way.
+        wrap(mz + b"\x51\xa3\x6b" + opp
+             + b"\x6b\x00\x6c" + key + b"\x6c\xae\x75\x69"),
+        # The no-legal key count under a second unknown
+        # conditional, whose other branch verifies a
+        # zero: the empty reading spends no fork budget.
+        wrap(possible + key + b"\xac\x63" + opp
+             + b"\x6b" + zeros23 + b"\x6c\xae\x75\x69"
+             b"\x67\x00\x69\x68"),
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a no-legal-count "
+            "consumer carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: the stepping count dropped, the
+    # 4*base-1 form as a key count whose consumer
+    # result the false case survives in a branch, a
+    # stack too short to locate the signature count
+    # (its element would lie below the simulated
+    # stack), a strict-DER second slot under the
+    # consumer, a necessarily unexecuted branch, and
+    # the form before activation or unpinned.
+    for script_sig in (
+            wrap(opp + b"\x75\x51\x69"),
+            wrap(step4 + b"\x6b" + zeros23
+                 + b"\x6c\xae\x75\x63\x6a\x67\x51\x68"),
+            wrap(opp + b"\x6b\x00\x6c\x52\xae\x75\x69"),
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + possible + key + b"\xac\x63" + opp
+            + b"\x6b" + zeros23 + b"\x6c\xae\x75\x69"
             b"\x67\x6a\x68",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))

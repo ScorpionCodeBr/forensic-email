@@ -6554,10 +6554,20 @@ def _false_result_fails(script: bytes, pos: int,
             # multiplied through the assignments. The
             # round-88 budget is charged in bits, so a
             # 21-value key count spends five of the six.
+            # Round 113: an empty option list is not no
+            # fork but no surviving reading at all -- an
+            # affine form stepping over the whole legal
+            # range (32*base-1 as a key count) holds no
+            # value this opcode survives, so it fails
+            # here itself, at no budget cost, exactly as
+            # round 112's index with no surviving
+            # reading does.
             if executing[1] and stacks[1]:
                 fork = None
                 options = _count_options(
                     stacks[1][-1], _MAX_MULTISIG_KEYS)
+                if options == []:
+                    return True
                 if options:
                     fork = (len(stacks[1]) - 1, options)
                 elif options is None and isinstance(
@@ -6570,6 +6580,8 @@ def _false_result_fails(script: bytes, pos: int,
                         index = len(stacks[1]) - 2 - keys
                         options = _count_options(
                             stacks[1][index], keys)
+                        if options == []:
+                            return True
                         if options:
                             fork = (index, options)
                 if fork is not None:
