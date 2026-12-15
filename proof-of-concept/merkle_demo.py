@@ -3774,8 +3774,10 @@ def _digest_length(element):
 # directions and, where the sign alone decides, a
 # known-non-zero mirror as a necessarily negative
 # multisig count or OP_ROLL / OP_PICK index;
-# arithmetic crossing back above zero and OP_WITHIN
-# stay unread.
+# arithmetic crossing back above zero stays unread.
+# Round 108: OP_WITHIN reads a sentinel in any operand
+# position as a variable on one side of zero, independent
+# of the base and of any other sentinel.
 _ABS_NONZERO = object()
 _ABS_MAYBE_ZERO = object()
 _NEG_NONZERO = object()
@@ -5639,6 +5641,20 @@ def _false_result_fails(script: bytes, pos: int,
             # while an operand of unknown bytes still
             # claims nothing; an oversized known operand
             # fails its case whatever the others are.
+            # Round 108: a sentinel among the operands
+            # (rounds 105-107) is a variable on one side
+            # of zero -- at least 1 or 0, at most -1 or
+            # 0 -- independent of the base and of any
+            # other sentinel (a duplicated sentinel read
+            # as two variables only widens the outcomes,
+            # never narrows them), so each operand is a
+            # linear form over the base and the sentinel
+            # variables and min <= x < max, or its
+            # negation, is possible exactly when those
+            # inequalities and the sentinel bounds admit
+            # integers; a sentinel encoding past four
+            # bytes fails at OP_WITHIN itself, the
+            # failure the reading claims either way.
             if any(executing[i] and len(stacks[i]) < 3
                    for i in range(2)):
                 return False
@@ -5653,11 +5669,10 @@ def _false_result_fails(script: bytes, pos: int,
                 alive[0] = False
                 executing[0] = False
             if any(executing[i] and any(
-                    e is None or _sentinel_element(e)
-                    for e in stacks[i][-3:])
+                    e is None for e in stacks[i][-3:])
                    for i in range(2)):
-                # Round 105: a sentinel among the
-                # operands stays unread here.
+                # An operand of unknown bytes stays
+                # unread here.
                 return False
 
             def _within_outcomes(elements):
@@ -5665,32 +5680,92 @@ def _false_result_fails(script: bytes, pos: int,
                              if e is _CANONICAL_UNKNOWN]
                 outcomes = set()
                 for mask in range(1 << len(canonical)):
+                    # Each operand is a linear form
+                    # (coefficients, constant) over the
+                    # base and one variable per sentinel
+                    # operand, whose one-sided bound is
+                    # collected alongside (round 108).
                     operands = []
+                    bounds = []
                     for j, element in enumerate(elements):
                         if isinstance(element, tuple):
-                            # Rounds 98-100: an affine
-                            # form carries its
-                            # coefficient (magnitude
-                            # up to 31).
+                            coefficient, constant = \
+                                _affine_form(element)
                             operands.append(
-                                _affine_form(element))
+                                ({"base": coefficient},
+                                 constant))
                         elif element is _CANONICAL_UNKNOWN:
                             operands.append(
-                                (0, mask >> canonical.index(j)
-                                 & 1))
+                                ({}, mask
+                                 >> canonical.index(j) & 1))
+                        elif _sentinel_element(element):
+                            var = ("sentinel", j)
+                            operands.append(({var: 1}, 0))
+                            if element is _ABS_NONZERO:
+                                bounds.append(({var: -1}, -1))
+                            elif element is _ABS_MAYBE_ZERO:
+                                bounds.append(({var: -1}, 0))
+                            elif element is _NEG_NONZERO:
+                                bounds.append(({var: 1}, -1))
+                            else:
+                                bounds.append(({var: 1}, 0))
                         else:
                             operands.append(
-                                (0, _script_num_decode(element)))
+                                ({}, _script_num_decode(
+                                    element)))
                     x, low, high = operands
 
+                    def _difference(a, b, extra=0):
+                        # The constraint a - b + extra
+                        # <= 0 as (coefficients, rhs).
+                        coeffs = dict(a[0])
+                        for var, coeff in b[0].items():
+                            coeffs[var] = coeffs.get(var, 0) \
+                                - coeff
+                        coeffs = {var: coeff for var, coeff
+                                  in coeffs.items() if coeff}
+                        return coeffs, b[1] - a[1] - extra
+
                     def _possible(constraints):
-                        # Each constraint is a <= b over
-                        # affine operands in the base.
+                        # Eliminate each sentinel variable
+                        # (its coefficients are -1, 0 or 1,
+                        # so combining the constraints on
+                        # either side of it is exact over
+                        # the integers), then read the
+                        # bounds left on the base.
+                        constraints = bounds + constraints
+                        for j in range(3):
+                            var = ("sentinel", j)
+                            pos = [c for c in constraints
+                                   if c[0].get(var, 0) > 0]
+                            neg = [c for c in constraints
+                                   if c[0].get(var, 0) < 0]
+                            rest = [c for c in constraints
+                                    if c[0].get(var, 0) == 0]
+                            combined = []
+                            for p_coeffs, p_rhs in pos:
+                                for n_coeffs, n_rhs in neg:
+                                    coeffs = {}
+                                    for coeffs_in in (p_coeffs,
+                                                      n_coeffs):
+                                        for v, coeff in \
+                                                coeffs_in.items():
+                                            if v != var:
+                                                coeffs[v] = \
+                                                    coeffs.get(
+                                                        v, 0) \
+                                                    + coeff
+                                    coeffs = {
+                                        v: coeff for v, coeff
+                                        in coeffs.items()
+                                        if coeff}
+                                    combined.append(
+                                        (coeffs,
+                                         p_rhs + n_rhs))
+                            constraints = rest + combined
                         lower, upper = 0, None
-                        for (a_coeff, a_const), \
-                                (b_coeff, b_const) in constraints:
-                            diff = a_coeff - b_coeff
-                            rhs = b_const - a_const
+                        for coeffs, rhs in constraints:
+                            diff = coeffs.get("base", 0)
                             if diff == 0:
                                 if rhs < 0:
                                     return False
@@ -5708,11 +5783,12 @@ def _false_result_fails(script: bytes, pos: int,
                                 lower = max(lower, bound)
                         return upper is None or lower <= upper
 
-                    if _possible([(low, x),
-                                  ((x[0], x[1] + 1), high)]):
+                    if _possible([_difference(low, x),
+                                  _difference(x, high, 1)]):
                         outcomes.add(1)
-                    if _possible([((x[0], x[1] + 1), low)]) \
-                            or _possible([(high, x)]):
+                    if _possible([_difference(x, low, 1)]) \
+                            or _possible(
+                                [_difference(high, x)]):
                         outcomes.add(0)
                 return outcomes
 
