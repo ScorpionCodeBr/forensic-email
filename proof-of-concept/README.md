@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 232 tests, standard library only
+python3 run_tests.py          # 240 tests, standard library only
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -34,4 +34,12 @@ function-style tests, so the runner discovers every `test_*.py` here
 and calls each `test_*` function directly (non-zero exit on failure).
 `fetch_real_headers.py` re-fetches the real mainnet header test vectors
 and `fetch_signet_headers.py` the real Signet ones (read-only, a public
-Esplora API, no node or wallet).
+Esplora API, no node or wallet). `signet_lab.py` is the live Signet
+issuance lab (round 129): a Taproot key-path lab wallet (the working
+no-account Signet faucet accepts `tb1p` addresses only), issuance
+against the real Signet tip, a real OP_RETURN anchor transaction
+broadcast through the public Esplora API, and production-settings
+verification (`require_real_anchor_tx=True`, checkpoint pinned from an
+independent tip read) once the anchor has `K_A` confirmations. The lab
+key lives in a state file outside the repository; Signet coins are test
+coins and the lab never touches mainnet.
