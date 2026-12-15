@@ -19,6 +19,7 @@ from production_verifier import (
     VerifierConfigError,
     main,
     parse_headers_file,
+    parse_strict_json,
     verify_production_bundle,
 )
 from production_verifier import REGTEST_POW_LIMIT_BITS
@@ -202,6 +203,58 @@ def test_cli_exit_codes():
         bad[bad.index("--chain") + 1] = "signet"  # no --pow-limit-bits
         with contextlib.redirect_stderr(io.StringIO()):
             assert main(bad) == 2  # configuration error: no verdict
+
+
+def test_duplicate_json_keys_reject_in_bundle_and_headers():
+    # Round 139: plain json.load keeps the last duplicate key, so
+    # a bundle file whose first "body" was tampered text verified
+    # ok against the second, signed body -- a first-occurrence
+    # reader of the same exhibit saw unverified content under the
+    # ok verdict (RFC 8259 section 4: duplicate names are
+    # unpredictable). Duplicate keys at any level, including a
+    # unicode-escaped spelling, now reject; so do the non-JSON
+    # constants NaN/Infinity.
+    out = _lab()
+    parsed = parse_headers_file(_headers_file(out))
+    for text in ('{"body": "tampered", "body": "signed"}',
+                 '{"headers": {"from": "a", "from": "b"}}',
+                 '{"body": "signed", "bod\\u0079": "tampered"}',
+                 '{"claimed_send_time": NaN}'):
+        try:
+            parse_strict_json(text)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {text!r}")
+    assert parse_strict_json('{"body": "signed"}') == {"body": "signed"}
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle_path = os.path.join(tmp, "bundle.json")
+        headers_path = os.path.join(tmp, "headers.json")
+        bundle_text = json.dumps(_bundle(out))
+        with open(bundle_path, "w", encoding="utf-8") as handle:
+            handle.write('{"body": "tampered body first", '
+                         + bundle_text[1:])
+        with open(headers_path, "w", encoding="utf-8") as handle:
+            json.dump(_headers_file(out), handle)
+        argv = ["verify", "--bundle", bundle_path,
+                "--headers", headers_path,
+                "--author-key", out["author_public_key"].hex(),
+                "--checkpoint",
+                f"{out['tip']}:{parsed[-1]['hash'].hex()}",
+                "--chain", "regtest"]
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            assert main(argv) == 1  # malformed bundle verdict
+        verdict = json.loads(stdout.getvalue())
+        assert not verdict["ok"]
+        assert "duplicate" in verdict["reason"], verdict
+        # The verifier's own headers file: duplicate key there is
+        # a configuration error (exit 2), never a verdict.
+        with open(bundle_path, "w", encoding="utf-8") as handle:
+            handle.write(bundle_text)
+        headers_text = json.dumps(_headers_file(out))
+        with open(headers_path, "w", encoding="utf-8") as handle:
+            handle.write('[{"height": 999999, ' + headers_text[2:])
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert main(argv) == 2
 
 
 def test_regtest_pow_limit_matches_lab_constant():

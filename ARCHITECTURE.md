@@ -278,6 +278,8 @@ A verifier (open-source, offline-capable) takes a verification bundle and:
 5. Checks that the root is anchored in the stated block (by consulting a local copy of the chain, a trusted block explorer, or an OTS proof).
 6. Outputs a human-readable verdict: **VERIFIED** (all checks pass), **PARTIAL** (e.g., anchor verifies but receipt is missing), or **FAILED** (with the specific check that failed).
 
+The bundle is parsed as strict JSON before any of this (round 139): a duplicate object key at any nesting level rejects the bundle, and the non-JSON constants `NaN`/`Infinity` reject. RFC 8259 section 4 makes duplicate names unpredictable — a lenient parser keeps the last `body` while a first-occurrence reader of the same exhibit sees a different, unverified body under an `ok` verdict, which is presenter shopping inside a single artifact. Keys compare after JSON string decoding, so an escaped spelling (`"bod\u0079"`) duplicates `"body"`. The verifier's own SPV headers file is parsed the same way, as a verifier-configuration error rather than a bundle verdict. Unknown or trust-root bundle fields likewise reject instead of being ignored (round 132): nothing presenter-supplied may sit in the artifact unread, waiting for a downstream reader to pick it up.
+
 The verifier MUST NOT require an account with any provider, and MUST NOT contact the sender's or recipient's provider. Verification that requires the cooperation of the accused party is not verification.
 
 ---

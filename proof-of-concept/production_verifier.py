@@ -37,7 +37,14 @@ The bundle is strict ``cronohash-bundle/1`` JSON. Unknown top-level
 keys reject, and trust-root keys (author key, checkpoint, chain
 configuration, verifier flags) reject by name: silently ignoring
 them would leave a second, presenter-supplied trust root in the
-artifact for a downstream reader to pick up.
+artifact for a downstream reader to pick up. The JSON text itself
+is parsed strictly (round 139): a duplicate object key at any
+nesting level rejects, because RFC 8259 section 4 makes duplicate
+names unpredictable -- this parser kept the last ``body`` while a
+first-occurrence reader of the same exhibit saw a different,
+unverified body under an ``ok`` verdict -- and the non-JSON
+constants ``NaN``/``Infinity`` reject. The verifier's own headers
+file is parsed the same way, as a configuration error.
 
 After ``verify_issued_bundle`` returns, every production check flag
 must actually be set; an ``ok`` with any flag unset is downgraded to
@@ -131,6 +138,38 @@ class VerifierConfigError(ValueError):
     Distinct from a bundle rejection: no verdict exists, because
     running without a pinned trust root would manufacture one.
     """
+
+
+def parse_strict_json(text):
+    """JSON text -> value, rejecting duplicate keys and non-JSON
+    constants (round 139).
+
+    ``json.loads`` keeps the last of duplicate object keys, so a
+    bundle file carrying two ``body`` fields verified against the
+    second while a first-occurrence reader -- a human reading the
+    exhibit, a tool that keeps the first -- saw tampered content
+    under the ``ok`` verdict. RFC 8259 section 4: names within an
+    object SHOULD be unique and duplicate handling is
+    unpredictable, which is exactly the two-readings ambiguity the
+    strict bundle exists to remove. Keys are compared after JSON
+    string decoding, so ``"bod\\u0079"`` duplicates ``"body"``.
+    ``NaN``/``Infinity`` are not JSON (RFC 8259 grammar) and
+    reject instead of entering numeric fields as floats no other
+    parser produces. Raises ValueError.
+    """
+    def no_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"duplicate JSON object key {key!r}")
+            obj[key] = value
+        return obj
+
+    def no_constants(name):
+        raise ValueError(f"non-JSON constant {name!r}")
+
+    return json.loads(text, object_pairs_hook=no_duplicates,
+                      parse_constant=no_constants)
 
 
 def _canonical_hex_bytes(value, nbytes=None):
@@ -360,10 +399,29 @@ def main(argv=None) -> int:
             except ValueError:
                 raise VerifierConfigError(
                     "--pow-limit-bits is not an integer")
-        with open(args.bundle, encoding="utf-8") as handle:
-            bundle = json.load(handle)
-        with open(args.headers, encoding="utf-8") as handle:
-            headers = parse_headers_file(json.load(handle))
+        try:
+            with open(args.headers, encoding="utf-8") as handle:
+                headers = parse_headers_file(
+                    parse_strict_json(handle.read()))
+        except ValueError as error:
+            # The headers file is the verifier's own input: a
+            # duplicate key or malformed JSON there is its
+            # operator's error, never a bundle verdict.
+            raise VerifierConfigError(
+                f"cannot parse headers file: {error}") from error
+        try:
+            with open(args.bundle, encoding="utf-8") as handle:
+                bundle = parse_strict_json(handle.read())
+        except ValueError as error:
+            # The bundle is the presenter's artifact: unparseable
+            # or duplicate-key JSON is a malformed-bundle verdict
+            # (exit 1), not a verifier-configuration error.
+            print(json.dumps(
+                {"ok": False,
+                 "reason": f"malformed bundle: {error}",
+                 "production_profile": args.chain},
+                indent=2, sort_keys=True))
+            return 1
         result = verify_production_bundle(
             bundle, headers, author_public_key=author_key,
             checkpoint=checkpoint, chain_name=args.chain,
@@ -371,7 +429,7 @@ def main(argv=None) -> int:
     except VerifierConfigError as error:
         print(f"verifier configuration error: {error}", file=sys.stderr)
         return 2
-    except (OSError, json.JSONDecodeError) as error:
+    except OSError as error:
         print(f"verifier configuration error: cannot read input: "
               f"{error}", file=sys.stderr)
         return 2
