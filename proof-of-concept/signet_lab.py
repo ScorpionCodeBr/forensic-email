@@ -638,9 +638,10 @@ def fetch_headers(start: int, end: int) -> list[dict]:
             "hash": block_hash,
             "time": block["timestamp"],
             "prev_hash": bytes.fromhex(block["previousblockhash"]),
-            # Internal byte order: the verifier walks the tx Merkle
-            # branch from the internal-order txid to this root.
-            "merkle_root": bytes.fromhex(block["merkle_root"])[::-1],
+            # Display order, matching parse_block_header's field
+            # binding (round 131); the verifier reverses it for the
+            # internal-order tx Merkle branch walk.
+            "merkle_root": bytes.fromhex(block["merkle_root"]),
             "header_bytes": raw,
         })
     for prev, cur in zip(chain, chain[1:]):
@@ -705,10 +706,12 @@ def fetch_anchor_record(txid: str, root: bytes, chain: list[dict]) -> dict:
                 current = _dsha256(current + step["sibling"])
         return current
 
+    # Header dict states the root in display order (round 131); the
+    # branch walk computes the internal-order root.
     steps = branch(reverse=True)
-    if root_of(steps) != header["merkle_root"]:
+    if root_of(steps) != header["merkle_root"][::-1]:
         steps = branch(reverse=False)
-        if root_of(steps) != header["merkle_root"]:
+        if root_of(steps) != header["merkle_root"][::-1]:
             raise ValueError("Merkle branch does not reach the header root")
     # The inclusion record carries internal-order hashes, exactly as
     # embed_anchor writes them (txid = dSHA256 of the stripped tx,

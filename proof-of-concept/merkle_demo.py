@@ -10406,7 +10406,20 @@ def _verify_anchor_inclusion_detail(anchor: dict, chain: list[dict],
     if header_root is None:
         return False, ("supplied header at h_A carries no transaction "
                        "Merkle root to check the branch against"), False
-    if not verify_tx_branch(claimed_txid, branch, header_root):
+    # Round 131 (regtest lab): byte-order convention. A header carrying
+    # raw 80-byte header_bytes states merkle_root in display order
+    # (parse_block_header, round 34 field binding), while the tx
+    # Merkle branch walks internal-order txids to the internal-order
+    # root. Simulated headers (no header_bytes, embed_anchor) state
+    # the internal root directly. Comparing display against internal
+    # rejected every real-chain anchor inclusion -- reproduced by the
+    # regtest lab's first end-to-end run; the Signet lab's fetch had
+    # compensated by stating the internal root, which then failed the
+    # round-34 field binding instead. One convention now: dict fields
+    # are display order whenever header_bytes is present.
+    branch_root = (header_root[::-1] if "header_bytes" in header
+                   else header_root)
+    if not verify_tx_branch(claimed_txid, branch, branch_root):
         return False, ("anchor transaction is not in the claimed block: "
                        "Merkle branch does not lead to the header's "
                        "Merkle root at h_A"), False
