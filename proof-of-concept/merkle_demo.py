@@ -4583,7 +4583,25 @@ def _false_result_fails(script: bytes, pos: int,
     the budget; where they fit they keep their
     narrower reading, and an alt affine form
     widens by the at-least shrink the smallest
-    legal key count leaves.
+    legal key count leaves. Round 121 extends the
+    abstraction to the remaining count forks that
+    pass the remaining budget on their own: a
+    signature count below the simulated stack (or
+    simulated as unknown bytes, a bounded element
+    or an affine form) under a known large key
+    count spends up to five bits, so earlier forks
+    leaving fewer claimed nothing, and a canonical
+    count with no budget left claimed nothing,
+    although the same abstraction reads either
+    consumer without forking -- a surviving
+    consumer pops at least the smallest legal
+    count's layout (keys + 3, or keys + signatures
+    + 3 at the smallest legal signature count),
+    and the restart over the shrunk base, alt
+    affine forms widened by that at-least shrink,
+    is unchanged. Where a fork fits the remaining
+    budget it still runs, keeping its narrower
+    reading.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -4634,6 +4652,43 @@ def _false_result_fails(script: bytes, pos: int,
         missing_alt = alt_needed - len(alts[i])
         if missing_alt > 0:
             alts[i][:0] = [None] * missing_alt
+
+    def _abstract_consumer(min_needed, verify_form):
+        # Rounds 119-121: a multisig consumer in the
+        # false case either fails there -- underflow,
+        # an illegal count, a refused slot, a false
+        # VERIFY result -- the failure the reading
+        # claims either way, or pops at least
+        # `min_needed` elements and leaves a canonical
+        # unknown result (plain form; a known true at
+        # zero signatures is one canonical value) or
+        # nothing (VERIFY form, followed on assumed
+        # passing). So the simulated main stack
+        # restarts from that over the shrunk unknown
+        # base, the simulated elements it may or may
+        # not have popped forgotten into that base --
+        # a widening, never a narrowing. An affine
+        # form on the alt stack names the old base,
+        # shrunk by at least the elements a surviving
+        # consumer popped from below the simulation,
+        # so it widens to the bounded element that
+        # shrink leaves, losing its correlation with
+        # a later OP_DEPTH but no value it can hold.
+        # The true case, whose behaviour the claim
+        # never needed (round 83), is left dead.
+        shrink = max(0, min_needed - len(stacks[1]))
+        for j, element in enumerate(alts[1]):
+            if isinstance(element, tuple):
+                coefficient, constant = _affine_form(
+                    element)
+                alts[1][j] = _Bounded(
+                    constant + shrink * coefficient,
+                    None) if coefficient > 0 else _Bounded(
+                        None,
+                        constant + shrink * coefficient)
+        stacks[1] = ([] if verify_form
+                     else [_CANONICAL_UNKNOWN])
+        alive[0] = False
 
     while pos < len(script):
         if alive[1] and len(stacks[1]) + len(alts[1]) \
@@ -6755,22 +6810,8 @@ def _false_result_fails(script: bytes, pos: int,
             # whose behaviour the claim never needed
             # (round 83), is left dead.
             if executing[1] and not stacks[1]:
-                for j, element in enumerate(alts[1]):
-                    if isinstance(element, tuple):
-                        coefficient, constant = \
-                            _affine_form(element)
-                        alts[1][j] = _Bounded(
-                            constant + 3 * coefficient,
-                            None) if coefficient > 0 \
-                            else _Bounded(
-                                None,
-                                constant
-                                + 3 * coefficient)
-                stacks[1] = (
-                    [_CANONICAL_UNKNOWN]
-                    if opcode == _OP_CHECKMULTISIG
-                    else [])
-                alive[0] = False
+                _abstract_consumer(
+                    3, opcode == _OP_CHECKMULTISIGVERIFY)
                 continue
             if executing[0] and not stacks[0] \
                     and not executing[1]:
@@ -6862,30 +6903,10 @@ def _false_result_fails(script: bytes, pos: int,
                         .bit_length()
                     if surviving_layout and key_bits \
                             + worst_sig_bits > _forks:
-                        shrink = max(
-                            0, min(key_options) + 3
-                            - len(stacks[1]))
-                        for j, element in enumerate(
-                                alts[1]):
-                            if isinstance(element, tuple):
-                                coefficient, constant = \
-                                    _affine_form(element)
-                                alts[1][j] = _Bounded(
-                                    constant
-                                    + shrink * coefficient,
-                                    None) \
-                                    if coefficient > 0 \
-                                    else _Bounded(
-                                        None,
-                                        constant
-                                        + shrink
-                                        * coefficient)
-                        stacks[1] = (
-                            [_CANONICAL_UNKNOWN]
-                            if opcode
-                            == _OP_CHECKMULTISIG
-                            else [])
-                        alive[0] = False
+                        _abstract_consumer(
+                            min(key_options) + 3,
+                            opcode
+                            == _OP_CHECKMULTISIGVERIFY)
                         continue
             # Round 91: a count that is a canonical
             # unknown result is 0 or 1, and that is the
@@ -6931,9 +6952,23 @@ def _false_result_fails(script: bytes, pos: int,
             false_undecided = [
                 index for i, index in undecided if i == 1]
             if false_undecided:
-                if _forks < 1:
-                    return False
                 index = false_undecided[0]
+                if _forks < 1:
+                    # Round 121: no budget for the
+                    # canonical fork, but the consumer
+                    # is still read by abstraction
+                    # (rounds 119-120) instead of
+                    # claiming nothing: a canonical key
+                    # count pops at least three elements
+                    # surviving, a canonical signature
+                    # count under a known key count at
+                    # least keys + 3.
+                    _abstract_consumer(
+                        3 if index == len(stacks[1]) - 1
+                        else _script_num_decode(
+                            stacks[1][-1]) + 3,
+                        opcode == _OP_CHECKMULTISIGVERIFY)
+                    continue
                 for value in (b"", b"\x01"):
                     fork_stacks = [list(s_)
                                    for s_ in stacks]
@@ -6996,7 +7031,35 @@ def _false_result_fails(script: bytes, pos: int,
                     index, options = fork
                     bits = (len(options) - 1).bit_length()
                     if bits > _forks:
-                        return False
+                        # Round 121: the count fork alone
+                        # passes the remaining budget --
+                        # a signature count below (or
+                        # simulated as unknown bytes, a
+                        # bounded element or an affine
+                        # form) under a known large key
+                        # count, after earlier forks spent
+                        # part of it, round 120's stated
+                        # limit -- but the consumer is
+                        # still read by abstraction
+                        # (rounds 119-120) instead of
+                        # claiming nothing. A surviving
+                        # consumer pops at least the
+                        # smallest legal count's layout:
+                        # min(options) + 3 for a key
+                        # count, keys + min(options) + 3
+                        # for a signature count under a
+                        # known key count. Where the fork
+                        # fits it still runs above,
+                        # keeping its narrower reading.
+                        _abstract_consumer(
+                            min(options) + 3
+                            if index == len(stacks[1]) - 1
+                            else _script_num_decode(
+                                stacks[1][-1])
+                            + min(options) + 3,
+                            opcode
+                            == _OP_CHECKMULTISIGVERIFY)
+                        continue
                     for value in options:
                         fork_stacks = [list(s_)
                                        for s_ in stacks]

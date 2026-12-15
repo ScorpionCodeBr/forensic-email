@@ -15911,7 +15911,8 @@ def test_anchor_checkmultisig_count_below_stack_strict_der_rejects():
     # while equality against 4 stays undecided and
     # the false case survives it; a signature count
     # below a key count of 20 forks 21 values (five
-    # budget bits) and claims nothing at four.
+    # budget bits), and at four the consumer is read
+    # by abstraction instead (round 121).
     from merkle_demo import _false_result_fails
     assert _false_result_fails(
         b"\x74\x6b\x75\xae\x75\x6c\x53\x9d", 0)
@@ -15919,7 +15920,7 @@ def test_anchor_checkmultisig_count_below_stack_strict_der_rejects():
         b"\x74\x6b\x75\xae\x75\x6c\x54\x9d\x51\x69", 0)
     assert _false_result_fails(
         save + b"\x75\x01\x14\xae\x75" + restore, 0)
-    assert not _false_result_fails(
+    assert _false_result_fails(
         save + b"\x75\x01\x14\xae\x75" + restore, 0,
         _forks=4)
     for script_sig in rejecting:
@@ -16169,6 +16170,210 @@ def test_anchor_checkmultisig_unknown_key_count_strict_der_rejects():
             swap_layout + b"\x00" + possible + possible
             + b"\x52" + key + key + b"\x52\xae" + save
             + b"\x75\x7c\xae\x75" + restore,
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_count_fork_budget_strict_der_rejects():
+    # Round 121: a signature count below the
+    # simulated stack (or simulated as unknown
+    # bytes, a bounded element or an affine form)
+    # under a known large key count forks up to 21
+    # legal values at five budget bits, so earlier
+    # forks leaving fewer claimed nothing -- round
+    # 120's stated honest limit -- and a canonical
+    # count with no budget left claimed nothing,
+    # although rounds 119-120's abstraction reads
+    # either consumer without forking: it either
+    # fails there, the failure the reading claims
+    # either way, or pops at least the smallest
+    # legal count's layout (keys + 3, or keys +
+    # signatures + 3 at the smallest legal
+    # signature count) and leaves a canonical
+    # unknown result (plain form) or nothing
+    # (VERIFY form, followed on assumed passing),
+    # so the simulated main stack restarts from
+    # that over the shrunk unknown base, an alt
+    # affine form widening by that at-least shrink.
+    # Where a fork fits the remaining budget it
+    # still runs, keeping its narrower reading.
+    # Reproduced before the fix: every rejecting
+    # form below verified as included at pinned
+    # mainnet height 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    save = b"\x76\x6b"       # DUP TOALTSTACK
+    restore = b"\x6c\x69"    # FROMALTSTACK VERIFY
+    # A budget spender the false case survives in
+    # every fork: a canonical unknown result tested
+    # by a conditional whose branches both leave a
+    # dropped true. Two spenders leave four of the
+    # six budget bits, fewer than a 21-value
+    # signature-count fork; six leave none for a
+    # canonical count.
+    spender = possible + key + b"\xac\x63\x51\x67\x51\x68\x75"
+    # Consumer layouts below the form, so concrete
+    # execution survives the suffix and only the
+    # unknown-base reading decides it: a full
+    # 0-of-20 layout missing only the key count
+    # the suffix pushes (signature count below),
+    # and layouts whose signature count the suffix
+    # builds as unknown bytes (OP_SWAP), a bounded
+    # element (OP_1ADD), an affine form (OP_DEPTH
+    # OP_1SUB) or a canonical unknown result
+    # (OP_CHECKSIG).
+    sig_below = b"\x00\x00" + key * 20
+    unknown_sig = b"\x00\x00"
+    bounded_sig = b"\x00\x4f"
+    dummy_only = b"\x00"
+    keys20 = key * 20 + b"\x01\x14"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        length = bytes([len(script_sig)]) \
+            if len(script_sig) < 0xFD else \
+            b"\xfd" + len(script_sig).to_bytes(2, "little")
+        return tx[:41] + length + script_sig + tx[42:]
+
+    rejecting = [
+        sig_below + base + save + b"\x75" + spender * 2
+        + b"\x01\x14\xae\x75" + restore,
+        sig_below + base + save + b"\x75" + spender * 2
+        + b"\x01\x14\xaf" + restore,
+        sig_below + base + save + b"\x75" + spender * 2
+        + b"\x01\x14\xae\x69" + restore,
+        unknown_sig + base + save + b"\x75" + spender * 2
+        + b"\x7c" + keys20 + b"\xae\x75" + restore,
+        bounded_sig + base + save + b"\x75" + spender * 2
+        + b"\x8b" + keys20 + b"\xae\x75" + restore,
+        dummy_only + base + save + b"\x75" + spender * 2
+        + b"\x74\x8c" + keys20 + b"\xae\x75" + restore,
+        dummy_only + base + save + b"\x75" + spender * 6
+        + possible + key + b"\xac" + key + b"\x51\xae\x75"
+        + restore,
+        dummy_only + base + save + b"\x75" + spender * 6
+        + possible + key + b"\xac" + key + b"\x51\xaf"
+        + restore,
+    ]
+    # The alt-stack affine widening and the saved
+    # budget are pinned directly on the simulation:
+    # a depth element (base + 1) saved to the alt
+    # stack before a signature-count-below consumer
+    # under 20 keys is at least 23 in the surviving
+    # reading (the consumer popped at least 22
+    # elements of the base), so numeric equality
+    # against 22 fails either way while equality
+    # against 23 stays undecided and the false case
+    # survives it; and the abstraction spends no
+    # fork budget at all, for the signature-count
+    # fork and the canonical fork alike.
+    from merkle_demo import _false_result_fails
+    assert _false_result_fails(
+        b"\x74\x6b\x75\x01\x14\xae\x75\x6c\x01\x16\x9d", 0,
+        _forks=4)
+    assert not _false_result_fails(
+        b"\x74\x6b\x75\x01\x14\xae\x75\x6c\x01\x17\x9d"
+        b"\x51\x69", 0, _forks=4)
+    assert _false_result_fails(
+        save + b"\x75\x01\x14\xae\x75" + restore, 0,
+        _forks=0)
+    assert _false_result_fails(
+        save + b"\x75" + possible + key + b"\xac" + key
+        + b"\x51\xae\x75" + restore, 0, _forks=0)
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under a count-fork-budget "
+            "consumer carries a non-DER signature in "
+            "a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a count-fork-budget consumer
+    # the false case survives (its result and the
+    # saved result both dropped); a strict-DER
+    # second slot under the consumer; a necessarily
+    # unexecuted branch; and the form before
+    # activation or unpinned.
+    for script_sig in (
+            sig_below + base + save + b"\x75" + spender * 2
+            + b"\x01\x14\xae\x75\x6c\x75\x51\x69",
+            sig_below + b"\x00" + possible + possible
+            + b"\x52" + key + key + b"\x52\xae" + save
+            + b"\x75" + spender * 2 + b"\x01\x14\xae\x75"
+            + restore,
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why
