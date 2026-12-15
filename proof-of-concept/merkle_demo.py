@@ -3990,7 +3990,7 @@ def _unknown_element(element) -> bool:
 
 
 def _conditional_segment_parity_fails(script: bytes, pos: int):
-    """Rounds 125-126: does each parity of a conditional fail?
+    """Rounds 125-127: does each parity of a conditional fail?
 
     `pos` is just after an OP_IF / OP_NOTIF. The segments
     between the conditional's own OP_ELSEs alternate
@@ -4006,11 +4006,17 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
     base alone, so resetting to it widens, never narrows,
     the executions read -- and a parity's local stack is
     kept across its repeated-OP_ELSE segments, the stack
-    that execution actually keeps. A nested conditional,
-    an unknown operand and an unmodelled opcode reset the
-    known suffix to the base, so a failure only inside a
-    nested conditional, or on an element this reading
-    cannot know, claims nothing. Returns (scan, fails)
+    that execution actually keeps. Round 127 carries a
+    matching local altstack the same way, so a known
+    constant a segment parks with OP_TOALTSTACK is still
+    known when OP_FROMALTSTACK returns it, in a later
+    segment of the same parity too; an element pulled
+    from either unknown base stays unknown. A nested
+    conditional, an unknown operand and an unmodelled
+    opcode reset the known suffixes to their bases, so
+    a failure only inside a nested conditional, or on
+    an element this reading cannot know, claims
+    nothing. Returns (scan, fails)
     with scan just past the matching OP_ENDIF, or None
     when the conditional has no matching OP_ENDIF or a
     push inside it is truncated (round 47 judges the
@@ -4021,6 +4027,7 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
     segment = 0
     parity_fails = [False, False]
     locals_ = [[], []]
+    alts_ = [[], []]
     while scan < len(script) and depth:
         inner = script[scan]
         scan += 1
@@ -4067,8 +4074,9 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
             depth -= 1
             if depth == 1:
                 # The nested conditional's effect on the
-                # stacks is unread: forget to the base.
+                # stacks is unread: forget to the bases.
                 locals_[parity] = []
+                alts_[parity] = []
             continue
         if depth > 1:
             continue
@@ -4124,10 +4132,15 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
             local[-3], local[-2], local[-1] = \
                 local[-2], local[-1], local[-3]
         elif inner == _OP_TOALTSTACK:
-            if local:
-                local.pop()
+            # Round 127: park the known top (or an
+            # unknown element pulled from the base,
+            # underflowing there if the base is empty)
+            # on this parity's local altstack.
+            alts_[parity].append(
+                local.pop() if local else None)
         elif inner == _OP_FROMALTSTACK:
-            local.append(None)
+            alt = alts_[parity]
+            local.append(alt.pop() if alt else None)
         elif inner == _OP_DEPTH:
             local.append(None)
         elif inner == _OP_IFDUP:
@@ -4298,10 +4311,12 @@ def _conditional_segment_parity_fails(script: bytes, pos: int):
             else:
                 locals_[parity] = [None]
         else:
-            # Unmodelled: the surviving stack is some
-            # stack, which the unknown base widens.
+            # Unmodelled: the surviving stacks are some
+            # stacks, which the unknown bases widen.
             locals_[parity] = []
-        if len(locals_[parity]) > _MAX_STACK_SIZE:
+            alts_[parity] = []
+        if len(locals_[parity]) > _MAX_STACK_SIZE \
+                or len(alts_[parity]) > _MAX_STACK_SIZE:
             parity_fails[parity] = True
     if depth:
         return None
