@@ -9398,7 +9398,7 @@ def test_anchor_checkmultisig_depth_consumer_strict_der_rejects():
     # OP_VERIFY the same way.)
     for script_sig in (
             base + b"\x74\x01\x01\x88\x69",
-            base + b"\x74\x52\xa3\x69\x69",
+            base + b"\x74\x52\xa3\x75\x51\x69",
             base + b"\x74\x82\x75\x69",
             base + b"\x74\x75\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
@@ -9708,7 +9708,7 @@ def test_anchor_checkmultisig_checksig_consumer_strict_der_rejects():
             base + key + b"\xac\x91\x69",
             base + possible + key + b"\xad\x51",
             base + possible + key + b"\xac\x63\x6a\x68\x51",
-            base + possible + key + b"\xac\x8b\x75\x69",
+            base + possible + key + b"\xac\x8b\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae" + key + b"\xad",
             b"\x00\x63" + consumed + b"\x68\x51"):
@@ -9855,7 +9855,7 @@ def test_anchor_checkmultisig_chained_checksig_strict_der_rejects():
             base + possible + key + b"\xac" + key
             + b"\xac\x75\x91\x69",
             base + possible + key + b"\xac\x63\x6a\x68\x51",
-            base + possible + key + b"\xac\x8b\x75\x69",
+            base + possible + key + b"\xac\x8b\x75\x51\x69",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac" + key + b"\xad",
@@ -10152,7 +10152,11 @@ def test_anchor_checkmultisig_canonical_numeric_strict_der_rejects():
         and "strict DER" in why, why
     # Still verify: a comparison the canonical result may
     # pass (OP_1 / OP_0 OP_NUMEQUALVERIFY); a result set
-    # leaving {0, 1} (OP_1ADD, OP_1 OP_ADD); a digest of
+    # leaving {0, 1} compared where it may pass
+    # (OP_1ADD / OP_1 OP_ADD, then OP_2
+    # OP_NUMEQUALVERIFY -- round 115 reads the bounded
+    # result, so the OP_3 form that stood here now
+    # rejects); a digest of
     # the canonical result compared against its own
     # length (round 104 reads its length, so the
     # OP_2 OP_NUMEQUALVERIFY form that stood here now
@@ -10163,10 +10167,10 @@ def test_anchor_checkmultisig_canonical_numeric_strict_der_rejects():
     for script_sig in (
             canon + b"\x51\x9d",
             canon + b"\x00\x9d",
-            canon + b"\x8b\x53\x9d",
-            canon + b"\x51\x93\x53\x9d",
+            canon + b"\x8b\x52\x9d",
+            canon + b"\x51\x93\x52\x9d",
             canon + b"\xa8\x20" + bytes(32)
-            + b"\x87\x51\x93\x69\x6c\x69",
+            + b"\x87\x51\x93\x75\x51\x69\x6c\x51\x69",
             canon + b"\x63\x6a\x68\x51",
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -11446,8 +11450,8 @@ def test_anchor_checkmultisig_depth_binary_strict_der_rejects():
             # coefficient stays unread.
             wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x75\x51\x74\x94\x69"),
-            wrap(b"\x74\x52\xa3\x69\x69"),
-            wrap(b"\x74\x52\xa4\x91\x69"),
+            wrap(b"\x74\x52\xa3\x75\x51\x69"),
+            wrap(b"\x74\x52\xa4\x75\x51\x69"),
             wrap(b"\x74\x51\x9d"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -12264,10 +12268,10 @@ def test_anchor_checkmultisig_depth2_strict_der_rejects():
             # coefficient stays unread.
             wrap(b"\x74\x52\x94\x69\x69"),
             wrap(b"\x74\x74\x93" + possible + key
-                 + b"\xac\x93\x69\x69"),
+                 + b"\xac\x93\x75\x51\x69"),
             wrap(b"\x74\x74\x93\xa8" + key + b"\xac\x69"),
             wrap(b"\x74\x74\x93\x51\x51\x51\x74"
-                 b"\xa3\x69\x69"),
+                 b"\xa3\x75\x51\x69"),
             wrap(b"\x74\x74\x93\x51\x51\x51\x74\x88"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -12506,9 +12510,9 @@ def test_anchor_checkmultisig_affine_depth_strict_der_rejects():
             wrap(b"\x75\x74\x76\x76\x93\x93\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8f\xae\x69"),
             wrap(b"\x75\x74\x76\x76\x93\x93\x8c\x69"),
-            wrap(d3 + possible + key + b"\xac\x93\x69\x69"),
+            wrap(d3 + possible + key + b"\xac\x93\x75\x51\x69"),
             wrap(d3 + b"\xa8" + key + b"\xac\x69"),
-            wrap(d3 + b"\x01\x64\xa3\x69\x69"),
+            wrap(d3 + b"\x01\x64\xa3\x75\x51\x69"),
             wrap(d3 + b"\x74\x5f\x93\x88"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -12872,9 +12876,9 @@ def test_anchor_checkmultisig_unbounded_affine_depth_strict_der_rejects():
             wrap(b"\x74\x52\x94\x69\x69"),
             wrap(d32 + b"\x51\x94\x8c\x69"),
             wrap(d32 + b"\x51\x94\x69"),
-            wrap(d32 + possible + key + b"\xac\x93\x69\x69"),
+            wrap(d32 + possible + key + b"\xac\x93\x75\x51\x69"),
             wrap(d32 + b"\xa8" + key + b"\xac\x69"),
-            wrap(d32 + b"\x01\x64\xa3\x69\x69"),
+            wrap(d32 + b"\x01\x64\xa3\x75\x51\x69"),
             wrap(doubled(6) + b"\x82\x52\x88"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
@@ -13059,10 +13063,10 @@ def test_anchor_checkmultisig_opposing_constant_affine_depth_strict_der_rejects(
     for script_sig in (
             wrap(base_minus_1 + b"\x69\x69"),
             wrap(base_minus_1 + b"\x90\x8c\x75\x51\x69"),
-            wrap(base_minus_1 + b"\x01\x64\xa3\x69\x69"),
+            wrap(base_minus_1 + b"\x01\x64\xa3\x75\x51\x69"),
             wrap(base_minus_1 + b"\xae\x69"),
             wrap(opp + b"\x7a\x75\x51\x69"),
-            wrap(opp + possible + key + b"\xac\x93\x69\x69"),
+            wrap(opp + possible + key + b"\xac\x93\x75\x51\x69"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63" + opp
@@ -13229,11 +13233,11 @@ def test_anchor_checkmultisig_digest_length_strict_der_rejects():
     # the form before activation or unpinned.
     for script_sig in (
             wrap(d32 + b"\x20" + bytes(32)
-                 + b"\x87\x51\x93\x69\x69"),
-            wrap(d32 + d32 + b"\x87\x51\x93\x69\x69"),
-            wrap(d32 + key + b"\xac\x51\x93\x69\x69"),
+                 + b"\x87\x51\x93\x75\x51\x69"),
+            wrap(d32 + d32 + b"\x87\x51\x93\x75\x51\x69"),
+            wrap(d32 + key + b"\xac\x51\x93\x75\x51\x69"),
             wrap(b"\x00" + d32 + b"\x51" + key
-                 + b"\x51\xae\x51\x93\x69\x69"),
+                 + b"\x51\xae\x51\x93\x75\x51\x69"),
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + possible + key + b"\xac\x63" + d32
@@ -15105,6 +15109,163 @@ def test_anchor_checkmultisig_false_case_only_fork_strict_der_rejects():
             b"\x00" + possible + possible + b"\x52"
             + key + key + b"\x52\xae"
             + ifdup * 3 + canon + b"\x73\x69\x69\x00\x69",
+            b"\x00\x63" + consumed + b"\x68\x51"):
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), at=363_724)
+    assert ok, why
+    ok, why = verdict(with_scriptsig(consumed), expected=None)
+    assert ok, why
+
+
+def test_anchor_checkmultisig_bounded_arithmetic_strict_der_rejects():
+    # Round 115: arithmetic whose result leaves {0, 1}
+    # was unread -- a canonical unknown result shifted
+    # or negated (OP_1ADD, OP_1SUB, OP_NEGATE), two
+    # canonical results or a canonical result and a
+    # constant added or subtracted past {0, 1}, an
+    # affine form added to or subtracted from a
+    # canonical unknown result, and an OP_MIN / OP_MAX
+    # the offset does not decide -- although every such
+    # result is a value between exact bounds, the
+    # round-110 bounded element whose consumers already
+    # read it. Each now leaves that bounded element:
+    # finite bounds where both operands are finite, one
+    # side open where an affine form is. Reproduced
+    # before the fix: every rejecting form below
+    # verified as included at pinned mainnet height
+    # 900,030.
+    from merkle_demo import (anchor_root, embed_anchor,
+                             build_op_return_anchor_transaction,
+                             header_at,
+                             parse_bitcoin_transaction,
+                             restamp_block, simulated_chain,
+                             tx_merkle_branch, tx_merkle_root,
+                             verify_anchor_inclusion)
+    root = secrets.token_bytes(32)
+    prev = secrets.token_bytes(32)
+    coinbase = secrets.token_bytes(32)
+    height = 900_030
+    key = b"\x21\x02" + _GENERATOR_X  # compressed, on-curve
+    possible = b"\x09\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    padded_r = b"\x0a\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    base = (b"\x00" + possible + padded_r + b"\x52"
+            + key + key + b"\x52\xae")
+    canon = possible + key + b"\xac"
+
+    def verdict(tx, at=height, chain_name="bitcoin",
+                expected="bitcoin"):
+        chain = simulated_chain(at - 26, 1_700_000_000, 40)
+        txid = parse_bitcoin_transaction(tx)["txid"]
+        header = header_at(chain, at)
+        header["merkle_root"] = tx_merkle_root([coinbase, txid])
+        restamp_block(chain, at, header["time"])  # re-chain
+        anchor = anchor_root(root, block_time=header["time"],
+                             block_height=at, chain=chain_name)
+        anchor["inclusion"] = {
+            "tx": tx.hex(), "txid": txid.hex(), "index": 1,
+            "branch": [{"sibling": step["sibling"].hex(),
+                        "is_left": step["is_left"]}
+                       for step in tx_merkle_branch(
+                           [coinbase, txid], 1)]}
+        return verify_anchor_inclusion(
+            anchor, chain, require_real_tx=True,
+            expected_chain=expected)
+
+    def with_scriptsig(script_sig):
+        tx = build_op_return_anchor_transaction(
+            root, prev, change_value=1000, change_script=b"\x51")
+        length = bytes([len(script_sig)]) \
+            if len(script_sig) < 0xFD else \
+            b"\xfd" + len(script_sig).to_bytes(2, "little")
+        return tx[:41] + length + script_sig + tx[42:]
+
+    rejecting = [
+        # A canonical unknown result shifted or negated
+        # past {0, 1}, then the false result verified
+        # (the 1..2 form verified first, or compared
+        # past 0, or read as a signature slot or by
+        # disjoint-range equality).
+        base + canon + b"\x8b\x69\x69",
+        base + canon + b"\x8c\x75\x69",
+        base + canon + b"\x8f\x75\x69",
+        base + canon + b"\x8b\x50\xa0\x69\x69",
+        base + canon + b"\x8b" + key + b"\xad",
+        base + canon + b"\x8b\x55\x88",
+        # Two canonical results, or a canonical result
+        # and a constant, added or subtracted past
+        # {0, 1}.
+        base + canon + canon + b"\x93\x75\x69",
+        base + canon + b"\x52\x93\x69\x69",
+        base + canon + b"\x51\x94\x75\x69",
+        # An affine form and a canonical unknown result
+        # added or subtracted, either order.
+        base + b"\x74" + canon + b"\x93\x69\x69",
+        base + b"\x74" + canon + b"\x94\x75\x69",
+        base + canon + b"\x74\x94\x75\x69",
+        # An OP_MIN / OP_MAX the offset does not decide:
+        # a depth element against a constant, a
+        # canonical result against a depth element at
+        # offset 0 or crossing zero, and two affine
+        # forms crossing each other.
+        base + b"\x74\x55\xa4\x69\x69",
+        base + b"\x74\x55\xa3\x69\x69",
+        base + b"\x6b\x74" + canon + b"\xa3\x75\x6c\x69",
+        base + b"\x74\x55\x94" + canon + b"\xa4\x75\x69",
+        base + b"\x74\x76\x93\x74\x55\x93\xa4\x69\x69",
+    ]
+    for script_sig in rejecting:
+        ok, why = verdict(with_scriptsig(script_sig))
+        assert not ok and "scriptSig" in why \
+            and "strict DER" in why, why
+    consumed = rejecting[0]
+    ok, why = verdict(with_scriptsig(consumed), at=100_026,
+                      chain_name="signet", expected="signet")
+    assert not ok and "strict DER" in why, why
+    try:
+        embed_anchor(
+            simulated_chain(height - 26, 1_700_000_000, 40),
+            height, root, tx_bytes=with_scriptsig(consumed))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "embed_anchor built an anchor whose plain "
+            "CHECKMULTISIG under bounded arithmetic "
+            "carries a non-DER signature in a later slot")
+    # The same form inside a nested P2WSH
+    # witnessScript rejects on the witness path too
+    # (round 72).
+    def varint(n):
+        return bytes([n]) if n < 0xFD else \
+            b"\xfd" + n.to_bytes(2, "little")
+
+    script = consumed + b"\x51"
+    program = b"\x00\x20" + hashlib.sha256(script).digest()
+    script_sig = bytes([len(program)]) + program
+    raw = (2).to_bytes(4, "little") + b"\x00\x01\x01" \
+        + bytes([7]) * 32 + (0).to_bytes(4, "little") \
+        + varint(len(script_sig)) + script_sig \
+        + (0xFFFFFFFD).to_bytes(4, "little") \
+        + b"\x02" + (0).to_bytes(8, "little") \
+        + b"\x22\x6a\x20" + root \
+        + (1000).to_bytes(8, "little") + b"\x01\x51" \
+        + b"\x01" + varint(len(script)) + script \
+        + (0).to_bytes(4, "little")
+    ok, why = verdict(raw)
+    assert not ok and "witnessScript" in why \
+        and "strict DER" in why, why
+    # Still verify: a bounded sequence the false case
+    # survives (a known true verified after it); a
+    # strict-DER second slot under the consumer; a
+    # necessarily unexecuted branch; and the form
+    # before activation or unpinned.
+    for script_sig in (
+            base + canon + b"\x8b\x75\x51\x69",
+            base + b"\x74\x55\xa4\x75\x51\x69",
+            b"\x00" + possible + possible + b"\x52"
+            + key + key + b"\x52\xae"
+            + canon + b"\x8b\x69\x69",
             b"\x00\x63" + consumed + b"\x68\x51"):
         ok, why = verdict(with_scriptsig(script_sig))
         assert ok, why

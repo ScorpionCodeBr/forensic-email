@@ -4454,7 +4454,25 @@ def _false_result_fails(script: bytes, pos: int,
     alone decide it. Each now forks only the false
     case at a charge of one, and an element undecided
     only in the true case leaves it dead while the
-    false case is followed deterministically.
+    false case is followed deterministically. Round 115
+    reads arithmetic whose result leaves {0, 1}: a
+    canonical unknown result shifted or negated
+    (OP_1ADD, OP_1SUB, OP_NEGATE), two canonical
+    results or a canonical result and a constant
+    added or subtracted past {0, 1}, an affine form
+    added to or subtracted from a canonical unknown
+    result, and an OP_MIN / OP_MAX the offset does
+    not decide were all unread, although every such
+    result is a value between exact bounds -- the
+    round-110 bounded element, whose consumers
+    (comparisons, OP_WITHIN, equality by disjoint
+    ranges, a count or index fork over its bounds,
+    a signature or key slot at most five encoding
+    bytes) already read it. Each now leaves that
+    bounded element: finite bounds where both
+    operands are finite, one side open where an
+    affine form is, the bounds only ever widening
+    the values the result can hold.
     Anything
     the simulation cannot follow exactly also claims
     nothing: a stack move, consumer, conditional test
@@ -4713,17 +4731,16 @@ def _false_result_fails(script: bytes, pos: int,
             continue
         if opcode in _UNARY_NUMERIC_OPCODES:
             if any(executing[i] and (not stacks[i]
-                                     or stacks[i][-1] is None
-                                     or (stacks[i][-1]
-                                         is _CANONICAL_UNKNOWN
-                                         and opcode not in (
-                                             0x90, 0x91, 0x92)))
+                                     or stacks[i][-1] is None)
                    for i in range(2)):
                 # Round 87: OP_ABS, OP_NOT and
                 # OP_0NOTEQUAL of a canonical unknown
                 # result (0 or 1) are canonical unknown
                 # again; OP_1ADD, OP_1SUB and OP_NEGATE
-                # leave {0, 1} and stay unread. Round
+                # leave {0, 1} and stayed unread until
+                # round 115, which leaves the bounded
+                # element their exact bounds name
+                # (1..2, -1..0, -1..0). Round
                 # 94: a depth element's value is the
                 # unknown base (never negative) plus
                 # its offset, so OP_1ADD / OP_1SUB
@@ -4822,7 +4839,17 @@ def _false_result_fails(script: bytes, pos: int,
                 if not executing[i]:
                     continue
                 if stacks[i][-1] is _CANONICAL_UNKNOWN:
-                    continue  # stays canonical unknown
+                    if opcode in (0x90, 0x91, 0x92):
+                        continue  # stays canonical unknown
+                    # Round 115: the shift or negation
+                    # leaves {0, 1} for exact finite
+                    # bounds, a bounded element.
+                    stacks[i][-1] = {
+                        0x8B: _Bounded(1, 2),
+                        0x8C: _Bounded(-1, 0),
+                        0x8F: _Bounded(-1, 0),
+                    }[opcode]
+                    continue
                 if _sentinel_element(stacks[i][-1]):
                     # Round 110: the bounds shift, flip
                     # or fold exactly, crossing zero or
@@ -5358,6 +5385,55 @@ def _false_result_fails(script: bytes, pos: int,
                 # four-byte limit admits joins them
                 # (magnitude up to 2,147,482).
                 def _depth_binary(first, second):
+                    def _bounded_result():
+                        # Round 115: arithmetic or a
+                        # minimum/maximum the exact form
+                        # does not decide still leaves a
+                        # value between exact bounds --
+                        # both operands are
+                        # bounded-readable (an affine
+                        # form one side open, a canonical
+                        # unknown result 0..1, a
+                        # constant exact) -- so the
+                        # result is the round-110 bounded
+                        # element, whose consumers read
+                        # it. The bounds only widen the
+                        # values it can hold.
+                        (a_lo, a_hi), (b_lo, b_hi) = (
+                            _element_bounds(first),
+                            _element_bounds(second))
+                        if opcode == 0x93:  # OP_ADD
+                            return ("value", _Bounded(
+                                None if a_lo is None
+                                or b_lo is None
+                                else a_lo + b_lo,
+                                None if a_hi is None
+                                or b_hi is None
+                                else a_hi + b_hi))
+                        if opcode == 0x94:  # OP_SUB
+                            return ("value", _Bounded(
+                                None if a_lo is None
+                                or b_hi is None
+                                else a_lo - b_hi,
+                                None if a_hi is None
+                                or b_lo is None
+                                else a_hi - b_lo))
+                        if opcode == 0xA3:  # OP_MIN
+                            return ("value", _Bounded(
+                                None if a_lo is None
+                                or b_lo is None
+                                else min(a_lo, b_lo),
+                                b_hi if a_hi is None
+                                else a_hi if b_hi is None
+                                else min(a_hi, b_hi)))
+                        return ("value", _Bounded(  # OP_MAX
+                            b_lo if a_lo is None
+                            else a_lo if b_lo is None
+                            else max(a_lo, b_lo),
+                            None if a_hi is None
+                            or b_hi is None
+                            else max(a_hi, b_hi)))
+
                     if first is None or second is None:
                         # Round 84: only the verifying
                         # form on unknown bytes is
@@ -5529,11 +5605,14 @@ def _false_result_fails(script: bytes, pos: int,
                         # negative offset, and only
                         # arithmetic against a
                         # canonical unknown result
-                        # stays unread.
+                        # stayed unread until round 115,
+                        # which leaves its bounded
+                        # element (the affine bounds
+                        # shifted by 0..1).
                         if first is _CANONICAL_UNKNOWN \
                                 or second is \
                                 _CANONICAL_UNKNOWN:
-                            return ("unread",)
+                            return _bounded_result()
 
                         def _form(element):
                             if isinstance(element, tuple):
@@ -5556,7 +5635,11 @@ def _false_result_fails(script: bytes, pos: int,
                                 (_affine_kind(coeff),
                                  const if coeff >= 1
                                  else -const))
-                    # OP_MIN / OP_MAX.
+                    # OP_MIN / OP_MAX. Round 115: a
+                    # minimum or maximum the offset
+                    # does not decide leaves the bounded
+                    # element its exact bounds name,
+                    # instead of staying unread.
                     if isinstance(first, tuple) \
                             and isinstance(second, tuple):
                         # Rounds 98-100: one affine
@@ -5592,7 +5675,7 @@ def _false_result_fails(script: bytes, pos: int,
                             return ("value", second) \
                                 if opcode == 0xA3 else \
                                 ("value", first)
-                        return ("unread",)
+                        return _bounded_result()
                     depth = first if isinstance(first, tuple) \
                         else second
                     other = second if depth is first else first
@@ -5606,7 +5689,7 @@ def _false_result_fails(script: bytes, pos: int,
                             # and the reading claims
                             # nothing.
                             if depth[1] < 0:
-                                return ("unread",)
+                                return _bounded_result()
                             return ("value", depth) \
                                 if opcode == 0xA3 else \
                                 ("value",
@@ -5618,12 +5701,12 @@ def _false_result_fails(script: bytes, pos: int,
                             # negative (round 103: a
                             # negative offset can).
                             if depth[1] < 0:
-                                return ("unread",)
+                                return _bounded_result()
                             return ("value",
                                     _CANONICAL_UNKNOWN)
                         if depth[1] >= 1:
                             return ("value", depth)
-                        return ("unread",)
+                        return _bounded_result()
                     constant = _script_num_decode(other)
                     if depth[0].startswith("neg"):
                         # Round 98: a negated element
@@ -5636,13 +5719,13 @@ def _false_result_fails(script: bytes, pos: int,
                                 ("value",
                                  _script_num_encode(
                                      constant))
-                        return ("unread",)
+                        return _bounded_result()
                     if depth[1] >= constant:
                         return ("value", depth) \
                             if opcode == 0xA4 else \
                             ("value",
                              _script_num_encode(constant))
-                    return ("unread",)
+                    return _bounded_result()
 
                 outcomes = [
                     _depth_binary(stacks[i][-2],
@@ -5685,7 +5768,9 @@ def _false_result_fails(script: bytes, pos: int,
             # pair (a known operand is a singleton): a
             # singleton result is known, {0, 1} is
             # canonical unknown again, and a set leaving
-            # {0, 1} stays unread. OP_NUMEQUALVERIFY
+            # {0, 1} stayed unread until round 115,
+            # which leaves the bounded element between
+            # the set's exact extremes. OP_NUMEQUALVERIFY
             # fails the case when no pair is equal and
             # is followed on assumed passing otherwise.
             def _values(element):
@@ -5727,13 +5812,9 @@ def _false_result_fails(script: bytes, pos: int,
                     else:
                         alive[i] = False
                 continue
-            if any(executing[i]
-                   and not result_sets[i] <= {0, 1}
-                   and len(result_sets[i]) > 1
-                   for i in range(2)):
-                return False
             results = [next(iter(result_sets[i]))
-                       if executing[i] else 0
+                       if executing[i]
+                       and len(result_sets[i]) == 1 else 0
                        for i in range(2)]
             # Round 83: a result past the 4-byte
             # script-number limit stays on the simulated
@@ -5746,6 +5827,9 @@ def _false_result_fails(script: bytes, pos: int,
                 stacks[i].append(
                     _CANONICAL_UNKNOWN
                     if result_sets[i] == {0, 1} else
+                    _Bounded(min(result_sets[i]),
+                             max(result_sets[i]))
+                    if len(result_sets[i]) > 1 else
                     _script_num_encode(results[i]))
             continue
         if opcode == _OP_WITHIN:
