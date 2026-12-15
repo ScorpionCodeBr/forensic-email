@@ -4543,7 +4543,30 @@ def _false_result_fails(script: bytes, pos: int,
     materializes the dummy, signature and key slots
     below the same way; a count itself below the
     simulated stack stays unread, as does a truncated
-    push.
+    push. Round 119 reads that count: a signature
+    count below the simulated stack, under a known
+    key count, materializes like the slots (the
+    layout locates it exactly) and forks over its
+    legal values as round 111 already forks a
+    simulated unknown count, while a key count below
+    -- the simulated main stack empty at the
+    consumer -- is read by abstraction instead of
+    forking both counts (231 layouts, past the fork
+    budget): the consumer either fails there, the
+    failure the reading claims either way, or pops
+    its 3..43 elements from below the simulation and
+    leaves a canonical unknown result (the plain
+    form; a known true at zero signatures is one
+    canonical value) or nothing (the VERIFY form,
+    followed on assumed passing), so the simulated
+    main stack restarts from that result over the
+    shrunk unknown base. An affine form on the alt
+    stack names the old base, shrunk by the at
+    least three elements a surviving consumer
+    popped, so it widens to the bounded element
+    that shrink leaves (one side open), losing its
+    correlation with a later OP_DEPTH but no value
+    it can hold.
     """
     # The two canonical results, true case first, each
     # seeding a simulated main stack; alt stacks start
@@ -6690,6 +6713,69 @@ def _false_result_fails(script: bytes, pos: int,
             continue
         if opcode in (_OP_CHECKMULTISIG,
                       _OP_CHECKMULTISIGVERIFY):
+            # Round 119: a key count below the
+            # simulated stack (the simulated main
+            # stack empty at the consumer) is read by
+            # abstraction: either the consumer fails
+            # there -- underflow, an illegal count, a
+            # refused slot, a false VERIFY result --
+            # the failure the reading claims either
+            # way, or it pops its 3..43 elements from
+            # below the simulation and leaves a
+            # canonical unknown result (plain form;
+            # the known true at zero signatures is
+            # one canonical value) or nothing (VERIFY
+            # form, followed on assumed passing), so
+            # the simulated main stack restarts from
+            # that over the shrunk unknown base.
+            # Forking both counts instead would spend
+            # the budget on 231 layouts. An affine
+            # form on the alt stack names the old
+            # base, shrunk by the at least three
+            # elements a surviving consumer popped,
+            # so it widens to the bounded element
+            # that shrink leaves. The true case,
+            # whose behaviour the claim never needed
+            # (round 83), is left dead.
+            if executing[1] and not stacks[1]:
+                for j, element in enumerate(alts[1]):
+                    if isinstance(element, tuple):
+                        coefficient, constant = \
+                            _affine_form(element)
+                        alts[1][j] = _Bounded(
+                            constant + 3 * coefficient,
+                            None) if coefficient > 0 \
+                            else _Bounded(
+                                None,
+                                constant
+                                + 3 * coefficient)
+                stacks[1] = (
+                    [_CANONICAL_UNKNOWN]
+                    if opcode == _OP_CHECKMULTISIG
+                    else [])
+                alive[0] = False
+                continue
+            if executing[0] and not stacks[0] \
+                    and not executing[1]:
+                alive[0] = False
+                continue
+            # Round 119: a signature count below the
+            # simulated stack, under a known key
+            # count, is located exactly by the
+            # layout, so it materializes like round
+            # 118's slots and the round-111 fork
+            # below reads it over its legal values.
+            for i in range(2):
+                if executing[i] and stacks[i] \
+                        and isinstance(stacks[i][-1],
+                                       bytes) \
+                        and len(stacks[i][-1]) <= 4:
+                    keys = _script_num_decode(
+                        stacks[i][-1])
+                    if 0 <= keys <= _MAX_MULTISIG_KEYS \
+                            and len(stacks[i]) \
+                            < keys + 2:
+                        _materialize(i, keys + 2)
             # Round 91: a count that is a canonical
             # unknown result is 0 or 1, and that is the
             # only unknown: fork over every assignment
