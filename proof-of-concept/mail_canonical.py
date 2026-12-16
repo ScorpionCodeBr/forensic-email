@@ -97,7 +97,15 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``in-reply-to`` or ``references``, where section 5 allows one
   only inside a comment or phrase those fields do not carry in
   the freeze -- decoding one there hashed a date/message-id no
-  conforming reader displays.  The decoded value carries no
+  conforming reader displays.  In the address fields the same
+  section 5 locations are the only ones (round 157): an
+  encoded-word inside a quoted-string (quoted display name or
+  local part), inside angle brackets or a domain literal, or
+  on either side of the ``@`` rejects instead of decoding --
+  section 5 forbids it in any portion of an addr-spec and
+  within a quoted-string, so decoding bound a mailbox claim
+  conforming readers exhibit as literal encoded-word text;
+  phrase and comment encoded-words still decode.  The decoded value carries no
   control characters either (round 142): an encoded-word payload
   decoding to NUL, ESC, DEL, a C1 control or CRLF bypassed the
   raw-value control check and bound controls no reader displays
@@ -287,6 +295,8 @@ def _decode_header_value(raw: bytes, field: str) -> str:
                          "form") from None
     if "=?" not in text:
         return _checked_header_text(text)
+    if field in ("from", "to", "cc"):
+        _check_address_encoded_words(text, field)
     if field in _STRUCTURED_COVERED:
         raise ValueError(
             f"encoded-word in structured covered header {field!r}")
@@ -339,6 +349,58 @@ def _decode_header_value(raw: bytes, field: str) -> str:
         raise ValueError("malformed RFC 2047 encoded-word")
     pieces.append(tail)
     return _checked_header_text("".join(pieces))
+
+
+def _check_address_encoded_words(text: str, field: str) -> None:
+    """Round 157: RFC 2047 section 5 placement in address fields.
+
+    Section 5 allows an encoded-word in a phrase or a comment
+    and nowhere else in an address field: "MUST NOT appear in
+    any portion of an 'addr-spec'" and "MUST NOT appear within
+    a 'quoted-string'".  Round 140 enforced separation and the
+    structured fields, but an encoded-word inside a quoted
+    display name (``" =?...?= " <a@b>``), a quoted local part,
+    angle brackets, a domain literal, or either side of the
+    ``@`` still decoded here -- binding a mailbox/display claim
+    every conforming reader exhibits as the literal
+    encoded-word text.  Comments are removed first (an
+    encoded-word there is the section 5 rule (2) location and
+    still decodes); what remains must carry each encoded-word
+    outside quotes, angle brackets and domain literals, and
+    not adjacent to ``@`` modulo folding whitespace.
+    """
+    skeleton = _outside_comments(text)
+    for match in _ENCODED_WORD.finditer(skeleton):
+        before = skeleton[:match.start()].rstrip(" \t")
+        after = skeleton[match.end():].lstrip(" \t")
+        # Quote/angle/bracket state at the match, quoted-pair
+        # aware; comments are already gone from the skeleton.
+        in_quote = escaped = False
+        angle = bracket = 0
+        for char in skeleton[:match.start()]:
+            if escaped:
+                escaped = False
+            elif char == "\\" and in_quote:
+                escaped = True
+            elif in_quote:
+                if char == '"':
+                    in_quote = False
+            elif char == '"':
+                in_quote = True
+            elif char == "<":
+                angle += 1
+            elif char == ">":
+                angle = max(0, angle - 1)
+            elif char == "[":
+                bracket += 1
+            elif char == "]":
+                bracket = max(0, bracket - 1)
+        if (in_quote or angle or bracket
+                or before.endswith("@") or after.startswith("@")):
+            raise ValueError(
+                "encoded-word in a quoted-string or addr-spec "
+                f"of covered header {field!r} (RFC 2047 "
+                "section 5 allows phrase/comment only)")
 
 
 def _checked_header_text(text: str) -> str:

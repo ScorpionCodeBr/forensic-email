@@ -837,6 +837,37 @@ def test_body_unassigned_fillers_invisible_marks_reject():
         body, _, _ = canonicalize_mail(mail(good))
         assert body == good
 
+def test_encoded_word_in_quoted_string_or_addr_spec_rejects():
+    # Round 157: RFC 2047 section 5 allows an encoded-word in an
+    # address field only in a phrase or a comment -- never in a
+    # quoted-string or any portion of an addr-spec.  Each bad
+    # form below decoded here, binding a mailbox/display claim
+    # conforming readers exhibit as literal encoded-word text.
+    def mail(frm):
+        return (f"From: {frm}\r\n"
+                "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+                "\r\nYes.\r\n").encode()
+    word = "=?UTF-8?Q?alice?="
+    for bad in (f'" {word} " <alice@example.org>',
+                f'" {word} "@example.org',
+                f"{word} @example.org",
+                f"alice@ {word}",
+                f"Alice < {word} @example.org >",
+                f"alice@[ {word} ]"):
+        _rejects(mail(bad))
+    # Phrase and comment are the section 5 locations: both
+    # still decode, as does a quoted display name beside one.
+    for good, bound in (
+            (f"{word} <alice@example.org>",
+             "alice <alice@example.org>"),
+            (f"( {word} ) alice@example.org",
+             "( alice ) alice@example.org"),
+            (f'"Alice" {word} <alice@example.org>',
+             '"Alice" alice <alice@example.org>')):
+        _, headers, _ = canonicalize_mail(mail(good))
+        assert headers["from"] == bound
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
