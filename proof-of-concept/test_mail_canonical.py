@@ -1477,6 +1477,51 @@ def test_attachment_marked_body_candidate_rejects():
     assert body.strip() == "body"
     assert attachments == [b"attached"]
 
+def test_digest_part_defaults_to_message_rfc822():
+    # Round 178: a headerless entity always defaulted to
+    # text/plain, so a headerless part of a multipart/digest
+    # -- an encapsulated message -- bound as the body while
+    # the explicit text/plain part after it bound as
+    # attachment bytes, and a base64 label on it decoded.
+    # RFC 2046 section 5.1.5 changes a digest part's default
+    # Content-Type to message/rfc822.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 15 Dec 2026 10:00:00 -0300\r\n")
+    digest = head + b"Content-Type: multipart/digest; " \
+        b"boundary=B\r\n\r\n"
+    inner = b"From: bob@example.org\r\n\r\ninner body"
+    # The headerless digest part is attachment bytes, exactly
+    # as an explicit message/rfc822 leaf; the explicit
+    # text/plain part is the body.
+    body, _, attachments = canonicalize_mail(
+        digest + b"--B\r\n\r\n" + inner + b"\r\n"
+        b"--B\r\nContent-Type: text/plain\r\n\r\n"
+        b"outer note\r\n--B--\r\n")
+    assert body.strip() == "outer note"
+    assert attachments == [inner]
+    # A digest with no explicit text/plain part has no body,
+    # and a non-identity encoding on the headerless part
+    # rejects (RFC 2045 section 6.4, message/* entities).
+    _rejects(digest + b"--B\r\n\r\n" + inner + b"\r\n--B--\r\n")
+    _rejects(digest + b"--B\r\nContent-Transfer-Encoding: "
+             b"base64\r\n\r\naGVsbG8=\r\n"
+             b"--B\r\nContent-Type: text/plain\r\n\r\n"
+             b"outer note\r\n--B--\r\n")
+    # Everywhere else the headerless default is still
+    # text/plain: top level, multipart/mixed, and a mixed
+    # nested inside a digest (only direct digest parts
+    # change default).
+    assert canonicalize_mail(head + b"\r\nhello\r\n")[0] \
+        .strip() == "hello"
+    assert canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n--B\r\n\r\nhello\r\n--B--\r\n"
+    )[0].strip() == "hello"
+    assert canonicalize_mail(
+        digest + b"--B\r\nContent-Type: multipart/mixed; "
+        b"boundary=C\r\n\r\n--C\r\n\r\nhello\r\n--C--\r\n"
+        b"--B--\r\n")[0].strip() == "hello"
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

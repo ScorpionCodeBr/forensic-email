@@ -264,6 +264,26 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   parameters such as ``filename`` staying unbound part
   metadata, and an attachment leaf after the body binds
   as attachment bytes as before).
+  A headerless part's default type depends on its parent
+  (round 178: every entity without ``Content-Type`` was
+  read as ``text/plain``, so a headerless part of a
+  ``multipart/digest`` -- an encapsulated message --
+  bound as the body while the explicit ``text/plain``
+  part after it bound as attachment bytes, and a base64
+  label on it decoded -- although RFC 2046 section 5.1.5
+  changes the default Content-Type of a digest part from
+  ``text/plain`` to ``message/rfc822``, and RFC 2045
+  section 6.4 allows a ``message/*`` entity only identity
+  transfer encodings; a reader honouring the digest
+  default exhibits the encapsulated message and the
+  explicit plain part as the body.  The default is now
+  ``message/rfc822`` for a direct part of a digest, so
+  such a part binds as attachment bytes like an explicit
+  ``message/rfc822`` leaf, a digest with no explicit
+  ``text/plain`` part rejects for want of a body, and a
+  headerless part anywhere else -- top level, ``mixed``,
+  a ``mixed`` nested in a digest -- still defaults to
+  ``text/plain`` as before).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1423,7 +1443,8 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
 
 
 def _leaves(fields: list, body: bytes, depth: int = 0,
-            attached: bool = False) -> list:
+            attached: bool = False,
+            default_type: str = "text/plain") -> list:
     """[(content_type, params, transfer-decoded bytes,
     attachment-marked)] in order."""
     ctype = cte = version = None
@@ -1507,8 +1528,22 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
                 _outside_comments(version).split()) != "1.0":
             raise ValueError(
                 f"MIME-Version {version.strip()!r} is not 1.0")
+    # Round 178: the default type of a headerless entity is
+    # the parent's to say.  It was always text/plain, so a
+    # headerless part of a multipart/digest -- an
+    # encapsulated message -- bound as the body while the
+    # explicit text/plain part after it bound as attachment
+    # bytes, and a base64 label on it decoded.  RFC 2046
+    # section 5.1.5 changes a digest part's default
+    # Content-Type from text/plain to message/rfc822, so a
+    # conforming reader exhibits the encapsulated message
+    # and takes the explicit plain part as the body; and
+    # the identity-encoding check below (RFC 2045 section
+    # 6.4) never saw the message/* type it governs.  The
+    # caller passes the default for its direct parts;
+    # anywhere but a digest it stays text/plain.
     maintype, params = (_parse_content_type(ctype) if ctype
-                        else ("text/plain", {}))
+                        else (default_type, {}))
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
@@ -1594,7 +1629,9 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
                 head, part_body = _split_head_body(part)
             out.extend(_leaves(
                 _parse_header_block(head) if head else [], part_body,
-                depth + 1, attached))
+                depth + 1, attached,
+                "message/rfc822" if maintype == "multipart/digest"
+                else "text/plain"))
         return out
     decoded = _transfer_decode(body, cte or "7bit")
     return [(maintype, params, decoded, attached)]
