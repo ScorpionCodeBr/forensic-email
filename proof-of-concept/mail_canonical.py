@@ -857,6 +857,77 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         skeleton) is not None
 
 
+def _check_address_containers(text: str, field: str) -> None:
+    """Round 163: quoting containers in an address field close.
+
+    Rounds 144/160-162 read the mailbox through placeholders
+    for quoted-strings, comments and domain literals, but
+    never asked whether those containers terminate, so
+    ``"Alice <alice@example.org>`` (quote never closed: the
+    mailbox is display text to one reader, the author claim
+    to another), ``alice@example.org (the author`` (comment
+    never closed), a stray ``author)`` or ``alice@127.0.0.1]``
+    closer, and the empty domain literal ``alice@[]`` /
+    ``alice@[ ]`` -- the empty domain side of round 160
+    wearing brackets -- all bound.  RFC 5322 sections 3.2.1,
+    3.2.4 and 3.4.1 define comment, quoted-string and
+    domain-literal as closed constructs (the literal holding
+    at least one dtext); an unterminated one leaves where
+    phrase text ends and the mailbox begins to each reader.
+    Encoded-words are removed first, as in
+    ``_address_segments`` (phrase/comment text, round 157);
+    delimiters inside another container are its content --
+    a quote in a comment, a paren in a quoted-string, either
+    in a domain literal.  ``subject`` (*text) is untouched.
+    """
+    text = _ENCODED_WORD.sub(" ", text)
+    in_quote = in_literal = escaped = literal_dtext = False
+    depth = 0
+    for char in text:
+        if escaped:
+            if in_literal:
+                literal_dtext = True
+            escaped = False
+        elif char == "\\" and (in_quote or in_literal or depth):
+            escaped = True
+        elif in_quote:
+            if char == '"':
+                in_quote = False
+        elif in_literal:
+            if char == "]":
+                if not literal_dtext:
+                    raise ValueError(
+                        f"covered header {field!r} carries an "
+                        "empty domain literal")
+                in_literal = False
+            elif char == "[":
+                raise ValueError(
+                    f"covered header {field!r} carries a "
+                    "nested domain literal")
+            elif char not in " \t":
+                literal_dtext = True
+        elif depth:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+        elif char == '"':
+            in_quote = True
+        elif char == "(":
+            depth = 1
+        elif char == "[":
+            in_literal, literal_dtext = True, False
+        elif char in ")]":
+            raise ValueError(
+                f"covered header {field!r} carries a stray "
+                f"{char!r} closing no container")
+    if in_quote or in_literal or depth or escaped:
+        raise ValueError(
+            f"covered header {field!r} carries an "
+            "unterminated quoted-string, comment or "
+            "domain literal")
+
+
 def _check_address_field(raw: bytes, field: str) -> None:
     """Round 144: an address field must carry a mailbox.
 
@@ -865,6 +936,7 @@ def _check_address_field(raw: bytes, field: str) -> None:
     encoded-word phrase decoding to an address-shaped string
     cannot supply the mailbox it merely displays.
     """
+    _check_address_containers(raw.decode("ascii"), field)
     segments = _address_segments(raw.decode("ascii"))
     if not any(s.strip(" \t") for s in segments) or not all(
             _segment_has_mailbox(s, field != "from")

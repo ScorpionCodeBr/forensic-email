@@ -1044,6 +1044,44 @@ def test_group_delimiters_must_form_one_group():
     assert headers["cc"] == "undisclosed-recipients:;"
 
 
+def test_quoting_containers_must_terminate():
+    # Round 163: rounds 144/160-162 read the mailbox through
+    # quoted-string/comment/domain-literal placeholders but
+    # never asked whether the containers close, so an
+    # unterminated quote or comment, a stray closer, and an
+    # empty domain literal bound -- readers left to disagree
+    # where phrase text ends and the mailbox begins.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b'"Alice <alice@example.org>',
+                  b'al"ice@example.org',
+                  b'alice@example.org (the author',
+                  b'alice@example.org (a (b) c',
+                  b'alice@example.org author)',
+                  b'alice@127.0.0.1]',
+                  b'alice@[]',
+                  b'alice@[ ]',
+                  b'alice@[[127.0.0.1]]',
+                  b'alice@[127.0.0.1'):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b'To: bob@example.net, "Carol <carol@example.org>',
+                  b"To: team: bob@example.net (ops;",
+                  b"Cc: carol@[]"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Closed containers bind as before, delimiters inside
+    # another container being its content: parens/brackets in
+    # a quoted name, a quote/bracket in a comment, an escaped
+    # quote, a nested comment, IPv6 and escaped-] literals.
+    _, headers, _ = canonicalize_mail(
+        b'From: "Alice (CEO) [x]" <alice@[IPv6:::1]> '
+        b'(the "author" ] (nested))\r\n'
+        b'To: "a\\"b" <bob@example.net>, carol@[\\]]\r\n'
+        b"Cc: undisclosed-recipients:;\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["cc"] == "undisclosed-recipients:;"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
