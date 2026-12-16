@@ -1340,6 +1340,40 @@ def test_flowed_text_plain_rejects():
         b"format=unknown" + body)
 
 
+def test_mime_version_must_assert_1_0():
+    # Round 174: MIME-Version was ignored, so a garbage,
+    # future or duplicated version bound while the entity
+    # was parsed as MIME 1.0 (RFC 2045 section 4: the field
+    # asserts conformance, verbatim "1.0"; another value
+    # cannot be assumed to conform).
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 15 Dec 2026 10:00:00 -0300\r\n")
+    body = b"\r\n\r\nhello\r\n"
+    for bad in (b"MIME-Version: banana\r\n",
+                b"MIME-Version: 2.0\r\n",
+                b"MIME-Version: 1.1\r\n",
+                b"MIME-Version: 01.0\r\n",
+                b"MIME-Version:\r\n",
+                b"MIME-Version: 1.0 (unclosed\r\n",
+                b"MIME-Version: 1.0)\r\n",
+                b"MIME-Version: 1.0\r\nMIME-Version: 1.0\r\n"):
+        _rejects(head + bad + body)
+    # A bad version inside a part rejects too.
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=B\r\n\r\n--B\r\n"
+             b"MIME-Version: 2.0\r\n"
+             b"Content-Type: text/plain\r\n\r\nhello\r\n"
+             b"--B--\r\n")
+    # 1.0 binds, comments ignored as RFC 2045 section 4
+    # instructs; absence binds as before, identically.
+    plain = canonicalize_mail(head + body)
+    for good in (b"MIME-Version: 1.0\r\n",
+                 b"MIME-Version: 1.0 (produced by a tool)\r\n",
+                 b"MIME-Version: (produced by a tool) 1.0\r\n",
+                 b"MIME-Version: 1.(produced by a tool)0\r\n"):
+        assert canonicalize_mail(head + good + body) == plain
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

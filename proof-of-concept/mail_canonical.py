@@ -228,6 +228,17 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   unrecognized format value binds as fixed, which is
   exactly what RFC 3676 section 4 tells a reader to
   assume for it).
+  ``MIME-Version``, when present, asserts exactly 1.0
+  (round 174: the field was ignored, so ``banana``,
+  ``2.0`` and a duplicated field bound while the entity
+  was parsed as MIME 1.0 -- although RFC 2045 section 4
+  makes the field the assertion of conformance, verbatim
+  ``1.0``, a value other than 1.0 not to be assumed to
+  conform, so a reader honouring it exhibits the raw
+  body where the hash binds the extracted leaves;
+  comments are ignored as section 4 instructs but must
+  terminate, and absence binds as before, the freeze
+  reading a headerless entity as text/plain).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1365,9 +1376,13 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
 
 def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
     """[(content_type, params, transfer-decoded bytes)] in order."""
-    ctype = cte = None
+    ctype = cte = version = None
     for name, value in fields:
-        if name == "content-type":
+        if name == "mime-version":
+            if version is not None:
+                raise ValueError("duplicate MIME-Version")
+            version = _decode_structural_header_value(value)
+        elif name == "content-type":
             if ctype is not None:
                 raise ValueError("duplicate Content-Type")
             ctype = _decode_structural_header_value(value)
@@ -1376,6 +1391,36 @@ def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
                 raise ValueError("duplicate "
                                  "Content-Transfer-Encoding")
             cte = _decode_structural_header_value(value)
+    if version is not None:
+        # Round 174: MIME-Version, when present, must assert
+        # 1.0.  The field was ignored, so "MIME-Version:
+        # banana", "2.0" and a duplicated field bound while
+        # this extractor parsed the entity as MIME 1.0 --
+        # although RFC 2045 section 4 makes the field the
+        # assertion of MIME conformance, verbatim "1.0", and
+        # says a value other than 1.0 cannot be assumed to
+        # conform: a reader honouring it exhibits the raw
+        # body (boundaries and all) where the hash binds the
+        # extracted leaves.  Comments are ignored, as
+        # section 4 instructs ("1.(comment)0" is 1.0), but
+        # they must terminate.  Absence still binds as
+        # before: the freeze reads a headerless entity as
+        # text/plain, and requiring the field would make
+        # legacy plain mail unhashable for no ambiguity --
+        # it is the false assertion, not the missing one,
+        # that splits readers.
+        depth = 0
+        for char in version:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth != 0 or "".join(
+                _outside_comments(version).split()) != "1.0":
+            raise ValueError(
+                f"MIME-Version {version.strip()!r} is not 1.0")
     maintype, params = (_parse_content_type(ctype) if ctype
                         else ("text/plain", {}))
     if maintype.startswith(("multipart/", "message/")):
