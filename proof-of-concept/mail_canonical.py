@@ -284,6 +284,26 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   headerless part anywhere else -- top level, ``mixed``,
   a ``mixed`` nested in a digest -- still defaults to
   ``text/plain`` as before).
+  An alternative offers one body, not two (round 179:
+  the first ``text/plain`` leaf bound as the body and a
+  second ``text/plain`` part of the same
+  ``multipart/alternative`` as attachment bytes --
+  although RFC 2046 section 5.1.4 orders alternative
+  parts in increasing order of preference, the preferred
+  format last, and tells receiving agents to display
+  the last format they can, which for two parts of the
+  same type is the second plain text; the exhibit
+  therefore shows the text the hash binds as an
+  attachment, and the bound body is the version no
+  conforming reader exhibits, the round 175/178 defect
+  arriving through preference order.  More than one
+  direct part of an alternative carrying a
+  non-attachment ``text/plain`` leaf rejects; plain+html
+  and html+plain bind as the freeze has always bound
+  them, as do two plain parts of a ``mixed``, a single
+  alternative part that is itself a ``mixed`` of two
+  plain leaves, and a later plain part marked
+  attachment).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1619,7 +1639,7 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
                              "boundary delimiter")
         if not leaves:
             raise ValueError("multipart with no parts")
-        out = []
+        out, plain_parts = [], 0
         for part in leaves:
             if part.startswith(b"\r\n"):
                 head, part_body = b"", part[2:]
@@ -1627,11 +1647,46 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
                 head, part_body = b"", part[1:]
             else:
                 head, part_body = _split_head_body(part)
-            out.extend(_leaves(
+            part_leaves = _leaves(
                 _parse_header_block(head) if head else [], part_body,
                 depth + 1, attached,
                 "message/rfc822" if maintype == "multipart/digest"
-                else "text/plain"))
+                else "text/plain")
+            if any(leaf[0] == "text/plain" and not leaf[3]
+                   for leaf in part_leaves):
+                plain_parts += 1
+            out.extend(part_leaves)
+        if maintype == "multipart/alternative" and plain_parts > 1:
+            # Round 179: an alternative offers one body, not
+            # two.  The first text/plain leaf bound as the
+            # body and a second text/plain part of the same
+            # multipart/alternative as attachment bytes --
+            # although RFC 2046 section 5.1.4 orders the
+            # parts in increasing order of preference, the
+            # preferred format last, and tells receiving
+            # agents to display the last format they can:
+            # for two parts of the same type that is the
+            # second plain text, so the exhibit shows the
+            # text the hash binds as an attachment and the
+            # bound body is the version no conforming reader
+            # exhibits.  Which text is the body is therefore
+            # ambiguous between readers, the round 175/178
+            # defect through preference order, and it rejects
+            # rather than binding either reading.  Counted
+            # per direct part (a part carrying a plain leaf
+            # in its subtree is one competing version), and
+            # attachment-marked plain leaves do not compete:
+            # plain+html and html+plain bind as the freeze
+            # has always bound them, a mixed with two plain
+            # parts binds, one alternative part that is
+            # itself a mixed of two plain leaves binds, and
+            # a later plain part marked attachment binds as
+            # attachment bytes as before.
+            raise ValueError(
+                "multipart/alternative carries more than one "
+                "part with a text/plain leaf: the preferred "
+                "(last) version is not the first text/plain "
+                "leaf, so no unambiguous body")
         return out
     decoded = _transfer_decode(body, cte or "7bit")
     return [(maintype, params, decoded, attached)]

@@ -1522,6 +1522,75 @@ def test_digest_part_defaults_to_message_rfc822():
         b"boundary=C\r\n\r\n--C\r\n\r\nhello\r\n--C--\r\n"
         b"--B--\r\n")[0].strip() == "hello"
 
+def test_alternative_offers_one_plain_body():
+    # Round 179: the first text/plain leaf bound as the body
+    # and a second text/plain part of the same
+    # multipart/alternative as attachment bytes, although
+    # RFC 2046 section 5.1.4 orders alternative parts in
+    # increasing order of preference and tells receiving
+    # agents to display the last format they can -- for two
+    # parts of the same type, the second plain text.  The
+    # exhibit showed the attachment-bound text; the bound
+    # body was the version no conforming reader exhibits.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    alt = head + b"Content-Type: multipart/alternative; " \
+        b"boundary=B\r\n\r\n"
+    plain = lambda text, extra=b"": (
+        b"--B\r\nContent-Type: text/plain\r\n" + extra
+        + b"\r\n" + text + b"\r\n")
+    html = (b"--B\r\nContent-Type: text/html\r\n\r\n"
+            b"<p>approved</p>\r\n")
+    _rejects(alt + plain(b"denied") + plain(b"approved")
+             + b"--B--\r\n")
+    _rejects(alt + plain(b"denied") + html + plain(b"approved")
+             + b"--B--\r\n")
+    # A headerless part defaults to text/plain and competes,
+    # as does a direct part carrying the plain leaf nested.
+    _rejects(alt + b"--B\r\n\r\ndenied\r\n" + plain(b"approved")
+             + b"--B--\r\n")
+    _rejects(alt + plain(b"denied")
+             + b"--B\r\nContent-Type: multipart/mixed; "
+               b"boundary=C\r\n\r\n--C\r\n"
+               b"Content-Type: text/plain\r\n\r\napproved\r\n"
+               b"--C--\r\n--B--\r\n")
+    # Deliberately unchanged: plain+html and html+plain bind
+    # as the freeze has always bound them, two plain parts
+    # of a mixed bind, one alternative part that is itself a
+    # mixed of two plain leaves binds, and a later plain
+    # part marked attachment binds as attachment bytes.
+    body, _, attachments = canonicalize_mail(
+        alt + plain(b"denied") + html + b"--B--\r\n")
+    assert body.strip() == "denied"
+    assert attachments == [b"<p>approved</p>"]
+    body, _, attachments = canonicalize_mail(
+        alt + html + plain(b"denied") + b"--B--\r\n")
+    assert body.strip() == "denied"
+    assert attachments == [b"<p>approved</p>"]
+    mixed = head + b"Content-Type: multipart/mixed; " \
+        b"boundary=B\r\n\r\n"
+    body, _, attachments = canonicalize_mail(
+        mixed + plain(b"body") + plain(b"attached")
+        + b"--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"attached"]
+    body, _, attachments = canonicalize_mail(
+        alt + b"--B\r\nContent-Type: multipart/mixed; "
+              b"boundary=C\r\n\r\n--C\r\n"
+              b"Content-Type: text/plain\r\n\r\nbody\r\n"
+              b"--C\r\nContent-Type: text/plain\r\n\r\n"
+              b"attached\r\n--C--\r\n--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"attached"]
+    body, _, attachments = canonicalize_mail(
+        alt + plain(b"denied")
+        + plain(b"approved",
+                b"Content-Disposition: attachment\r\n")
+        + b"--B--\r\n")
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
