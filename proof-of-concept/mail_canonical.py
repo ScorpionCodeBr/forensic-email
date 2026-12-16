@@ -322,6 +322,26 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   as do its ``type``/``start-info`` parameters and a
   ``start`` parameter on any other multipart, where
   RFC 2387 gives it no meaning).
+  No entity is a reference to data outside the message
+  (round 181: a ``message/external-body`` leaf bound as
+  attachment bytes over its encapsulated headers, while
+  its ``access-type``/``URL``/``name``/``site`` parameters
+  -- unbound part metadata -- named the data a reader
+  retrieves and exhibits, so flipping the URL from a
+  ``denied`` text to an ``approved`` one changed the
+  exhibited content under an unchanged hash, and the
+  exhibited data was never in the presented bytes at
+  all -- although RFC 2046 section 5.2.3 defines the
+  subtype as body data "not included, but merely
+  referenced", the parameters describing the access
+  mechanism, and RFC 2017 adds the URL access-type.
+  The freeze binds presented bytes, so a reference
+  whose target it cannot bind rejects at any nesting
+  depth, attachment-marked or not; self-contained
+  ``message/*`` leaves -- ``message/rfc822``,
+  ``message/global``, ``message/delivery-status`` --
+  bind as attachment bytes as before, their content
+  being the presented bytes themselves).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1582,6 +1602,34 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
     # anywhere but a digest it stays text/plain.
     maintype, params = (_parse_content_type(ctype) if ctype
                         else (default_type, {}))
+    if maintype == "message/external-body":
+        # Round 181: the entity is a reference, not data.
+        # It bound as attachment bytes over its encapsulated
+        # headers while the parameters naming the data --
+        # access-type, URL (RFC 2017), name, site, server --
+        # are unbound part metadata (round 136): flipping
+        # the URL from a "denied" text to an "approved" one
+        # changed what a retrieving reader exhibits under
+        # an unchanged hash, and the exhibited data was
+        # never in the presented bytes at all, let alone
+        # bound by it.  RFC 2046 section 5.2.3 defines the
+        # subtype exactly so: the actual body data are not
+        # included, but merely referenced, the parameters
+        # describing the access mechanism.  The freeze binds
+        # presented bytes; a target outside them -- mutable
+        # even at a fixed address -- has no frozen form, so
+        # the entity rejects at any nesting depth, marked
+        # attachment or not (user action retrieves the same
+        # unbound data).  Self-contained message/* leaves
+        # (message/rfc822, message/global,
+        # message/delivery-status) bind as attachment bytes
+        # as before: their content is the presented bytes,
+        # and flipping anything inside them moves the hash.
+        raise ValueError(
+            "message/external-body entity references data "
+            "outside the message: the exhibited content is "
+            "named by unbound parameters and is not in the "
+            "presented bytes, so nothing binds it")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or

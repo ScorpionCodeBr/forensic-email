@@ -1647,6 +1647,66 @@ def test_related_start_parameter_selects_no_root():
     assert attachments == [b"approved"]
 
 
+def test_external_body_reference_binds_nothing():
+    # Round 181: a message/external-body leaf bound as
+    # attachment bytes over its encapsulated headers, while
+    # the parameters naming the data a reader retrieves and
+    # exhibits -- access-type, URL (RFC 2017), name, site --
+    # are unbound, so flipping the URL from a "denied" text
+    # to an "approved" one changed the exhibited content
+    # under an unchanged hash; the exhibited data was never
+    # in the presented bytes at all.  RFC 2046 section
+    # 5.2.3: the actual body data are not included, but
+    # merely referenced.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+            b"--B\r\nContent-Type: text/plain\r\n\r\ndenied\r\n")
+    tail = (b"\r\n\r\nContent-Type: text/plain\r\n"
+            b"Content-ID: <ref>\r\n\r\n--B--\r\n")
+    for reference in (
+            b"message/external-body; access-type=URL;\r\n"
+            b" URL=\"https://server-x.example/approved.txt\"",
+            b"MESSAGE/EXTERNAL-BODY; access-type=anon-ftp; "
+            b"name=\"approved.txt\"; site=\"server-x.example\"",
+            b"message/external-body; access-type=local-file; "
+            b"name=\"/approved.txt\"",
+            b"message/external-body; access-type=mail-server; "
+            b"server=\"archive@server-x.example\""):
+        _rejects(head + b"--B\r\nContent-Type: " + reference
+                 + tail)
+    # Attachment-marked or nested, user action retrieves
+    # the same unbound data, so it still rejects.
+    _rejects(head + b"--B\r\nContent-Type: "
+             b"message/external-body; access-type=URL; "
+             b"URL=\"https://server-x.example/approved.txt\"\r\n"
+             b"Content-Disposition: attachment" + tail)
+    _rejects(head + b"--B\r\nContent-Type: multipart/mixed; "
+             b"boundary=C\r\n\r\n--C\r\nContent-Type: "
+             b"message/external-body; access-type=URL; "
+             b"URL=\"https://server-x.example/approved.txt\""
+             b"\r\n\r\nContent-Type: text/plain\r\n"
+             b"Content-ID: <ref>\r\n\r\n--C--\r\n--B--\r\n")
+    # Deliberately unchanged: self-contained message/*
+    # leaves bind as attachment bytes as before -- their
+    # content is the presented bytes, so flipping anything
+    # inside them moves the hash -- and an access-type
+    # parameter on any other type, where RFC 2046 gives it
+    # no meaning, binds as the unknown parameter it is.
+    for subtype in (b"message/rfc822", b"message/global",
+                    b"message/delivery-status"):
+        body, _, attachments = canonicalize_mail(
+            head + b"--B\r\nContent-Type: " + subtype
+            + b"\r\n\r\napproved\r\n--B--\r\n")
+        assert body.strip() == "denied"
+        assert attachments == [b"approved"]
+    body, _, attachments = canonicalize_mail(
+        head + b"--B\r\nContent-Type: application/octet-stream; "
+        b"access-type=URL\r\n\r\napproved\r\n--B--\r\n")
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
