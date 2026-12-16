@@ -688,14 +688,16 @@ def _outside_comments(text: str) -> str:
 def _address_segments(text: str) -> list:
     """Top-level comma-separated addresses in a raw field value.
 
-    Comments and encoded-words are removed first (neither is a
-    mailbox: a comment is CFWS, an encoded-word is phrase text).
-    Commas inside a quoted-string, angle brackets, a domain
-    literal or a group (between its ``:`` and ``;``) do not
-    separate addresses; a colon inside a domain literal
+    Comments are removed first (CFWS, not a mailbox) and each
+    encoded-word becomes the placeholder ``w`` (phrase text,
+    round 164: removing it outright hid phrase text standing
+    beside a bare mailbox).  Commas inside a
+    quoted-string, angle brackets, a domain literal or a
+    group (between its ``:`` and ``;``) do not separate
+    addresses; a colon inside a domain literal
     (``alice@[IPv6:::1]``, round 162) opens no group either.
     """
-    text = _outside_comments(_ENCODED_WORD.sub(" ", text))
+    text = _outside_comments(_ENCODED_WORD.sub("w", text))
     segments, current = [], []
     in_quote = escaped = in_group = False
     angle = bracket = 0
@@ -841,6 +843,30 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     # already removed, so brackets inside those bind as the
     # display text they are; a bare addr-spec with no brackets
     # binds as before.
+    # Round 164: the mailbox must fill its place.  Rounds
+    # 144/160-163 asked that a mailbox-shaped string occur
+    # somewhere in the segment (a search, not a match), so
+    # phrase text beside a bare addr-spec (``Alice
+    # alice@example.org``, ``alice@example.org Mallory``, a
+    # quoted or encoded-word display name with no angle
+    # brackets), junk inside the brackets (``Alice
+    # <alice@example.org garbage>``), and a domain running
+    # into non-domain text (``alice@exam_ple.org``,
+    # ``alice@example.org/path``) all bound -- RFC 5322
+    # section 3.4 admits a phrase only in a name-addr, whose
+    # angle-addr holds the addr-spec alone, and a bare
+    # mailbox is the whole address.  The addr-spec (or the
+    # bracketed content) must now match end to end, folding
+    # whitespace around the ``@`` aside; comments beside it
+    # are already removed as CFWS.  Still not a full
+    # grammar: dot placement and other malformed-but-whole
+    # addr-specs bind as written, as round 160 decided.
+    addr_spec = (
+        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
+        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]"
+        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
+        r"[ \t]*@[ \t]*"
+        r"(?:[A-Za-z0-9][A-Za-z0-9.\-]*|\[d\])")
     if "<" in skeleton or ">" in skeleton:
         if skeleton.count("<") != 1 or skeleton.count(">") != 1:
             return False
@@ -850,11 +876,12 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
             return False
         if skeleton[close_at + 1:].strip(" \t"):
             return False
-    return re.search(
-        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~][A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
-        r"[ \t]*@[ \t]*"
-        r"(?:[A-Za-z0-9][A-Za-z0-9.\-]*|\[d\])",
-        skeleton) is not None
+        return re.fullmatch(
+            addr_spec,
+            skeleton[open_at + 1:close_at].strip(" \t")) \
+            is not None
+    return re.fullmatch(addr_spec, skeleton.strip(" \t")) \
+        is not None
 
 
 def _check_address_containers(text: str, field: str) -> None:

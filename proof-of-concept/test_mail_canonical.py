@@ -1082,6 +1082,43 @@ def test_quoting_containers_must_terminate():
     assert headers["cc"] == "undisclosed-recipients:;"
 
 
+def test_mailbox_must_fill_its_place():
+    # Round 164: rounds 144/160-163 searched for a
+    # mailbox-shaped string somewhere in the segment, so
+    # phrase text beside a bare addr-spec, junk inside the
+    # angle brackets, and a domain running into non-domain
+    # text bound -- readers left to disagree which text is
+    # the claimed mailbox.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"Alice alice@example.org",
+                  b"alice@example.org Mallory",
+                  b'"Alice" alice@example.org',
+                  b"=?UTF-8?Q?Alice?= alice@example.org",
+                  b"Alice <alice@example.org garbage>",
+                  b"Alice <garbage alice@example.org>",
+                  b"alice@exam_ple.org",
+                  b"alice@example.org/path",
+                  b"alice@example.org#x",
+                  b"al ice@example.org",
+                  b"alice@exam ple.org"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: bob@example.net Carol carol@example.org",
+                  b"To: team: Carol carol@example.org;",
+                  b"Cc: Carol <carol@example.org ops>"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # The mailbox alone, in brackets with a phrase, and
+    # beside a comment bind as before.
+    _, headers, _ = canonicalize_mail(
+        b'From: "Alice" <alice@example.org> (the author)\r\n'
+        b"To: bob@example.net, team: "
+        b"carol@example.org;, dave@[127.0.0.1]\r\n"
+        b"Cc: (ops) erin@example.org\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["cc"] == "(ops) erin@example.org"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
