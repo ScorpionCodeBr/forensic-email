@@ -693,6 +693,38 @@ def test_unicode_line_separators_reject():
         assert headers["subject"] == good
 
 
+def test_hangul_fillers_reject():
+    # Round 152: the Hangul fillers are category Lo, so the
+    # format/unassigned/separator checks never reached them,
+    # yet they render blank -- a placeholder with no glyph of
+    # its own bound hidden data inside an apparently plain or
+    # space-separated claim.  Real Hangul binds as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("pay\u115fnow", "pay\u1160now",
+                "pay\u3164now", "pay\uffa0now",
+                "approved\u3164\u115f", "\u3164",
+                "two\u3164words"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\u3164".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("\ud55c\uad6d\uc5b4", "a\u2800b",
+                 "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+    # Real jamo bind too, NFC-composing to the syllable.
+    _, headers, _ = canonicalize_mail(subject("\u1100\u1161"))
+    assert headers["subject"] == "\uac00"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

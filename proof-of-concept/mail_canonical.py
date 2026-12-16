@@ -126,7 +126,13 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   paragraph separators U+2028/U+2029 (round 151: the only
   line-break characters left after the C0/C1 controls, they
   render and re-serialize a one-line header claim as two
-  lines; Unicode space separators bind as content).
+  lines; Unicode space separators bind as content), and the
+  Hangul fillers U+115F/U+1160/U+3164/U+FFA0 (round 152:
+  category Lo, so no format/unassigned check reaches them,
+  yet they render blank -- a placeholder with no glyph of
+  its own bound hidden data inside an apparently plain or
+  space-separated claim; real Hangul syllables and jamo
+  bind as written).
   Values are
   NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
@@ -417,6 +423,27 @@ def _checked_header_text(text: str) -> str:
     if any(unicodedata.category(c) in ("Zl", "Zp") for c in text):
         raise ValueError("decoded header value carries a Unicode "
                          "line or paragraph separator")
+    # Round 152: the Hangul fillers U+115F (choseong filler),
+    # U+1160 (jungseong filler), U+3164 (Hangul filler) and
+    # U+FFA0 (halfwidth Hangul filler).  Category Lo -- letters,
+    # so the format (rounds 147-149), unassigned/private-use
+    # (round 150) and separator (round 151) checks never reach
+    # them -- yet a filler is a placeholder for a missing jamo
+    # with no glyph of its own: it renders blank (wide, narrow
+    # or zero-width by code point), is not whitespace, and NFC
+    # keeps all four distinct.  A decoded subject could thus
+    # bind a four-symbol hidden alphabet inside an apparently
+    # plain claim, or exhibit as space-separated words while
+    # binding one unseparated token -- the rounds 147-151
+    # exhibit-is-not-the-bound-string defect in letter dress.
+    # No header claim needs a missing-jamo placeholder; real
+    # Hangul syllables and jamo bind as written, as does the
+    # braille blank U+2800 (a real braille cell, readable as
+    # such, not a placeholder).
+    if any(ord(c) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+           for c in text):
+        raise ValueError("decoded header value carries a Hangul "
+                         "filler")
     return unicodedata.normalize("NFC", text)
 
 
