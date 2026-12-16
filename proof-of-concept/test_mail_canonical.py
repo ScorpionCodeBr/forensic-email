@@ -973,6 +973,42 @@ def test_address_separator_must_separate_a_mailbox():
     assert headers["from"] == "Alice <alice@example.org>"
 
 
+def test_angle_brackets_must_form_one_balanced_pair():
+    # Round 161: round 160 counted @ separators but never
+    # looked at the angle brackets, so an unclosed, unopened,
+    # doubled or reversed pair bound, as did an empty
+    # angle-addr beside a bare mailbox and phrase text trailing
+    # the bracketed mailbox -- readers left to disagree which
+    # text is the claimed mailbox.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"Alice <alice@example.org",
+                  b"Alice alice@example.org>",
+                  b"Alice <<alice@example.org>>",
+                  b"Alice ><alice@example.org>",
+                  b"<> alice@example.org",
+                  b"alice@example.org <>",
+                  b"Alice <alice@example.org> Mallory",
+                  b"<alice@example.org> alice"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: bob@example.net, Alice <alice@example.org",
+                  b"To: team: Alice <alice@example.org;",
+                  b"To: te<am: alice@example.org;",
+                  b"Cc: alice@example.org>"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Balanced pairs and bracket-free forms bind as before,
+    # including brackets inside a quoted display name or a
+    # comment, a domain-literal domain, and a comment after
+    # the closing bracket.
+    _, headers, _ = canonicalize_mail(
+        b'From: "Alice <CEO>" <alice@[127.0.0.1]> (the author)\r\n'
+        b"To: bob@example.net, <carol@example.org>\r\n"
+        b"Cc: team: Dave <dave@example.org>;\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"].endswith("<alice@[127.0.0.1]> (the author)")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

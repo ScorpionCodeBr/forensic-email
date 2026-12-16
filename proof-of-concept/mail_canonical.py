@@ -745,6 +745,13 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         # but a non-empty mailbox-list must carry mailboxes,
         # not phrases (team: Alice; is phrase-only inside).
         inner = segment.partition(":")[2].rstrip(";").strip(" \t")
+        # Round 161: the group display name is phrase text; a
+        # stray angle bracket in it is the same unbalanced
+        # bracket the mailbox check below rejects.
+        name = re.sub(r'"(?:\\.|[^"\\])*"', "q",
+                      segment.partition(":")[0])
+        if "<" in name or ">" in name:
+            return False
         return not inner or all(
             _segment_has_mailbox(s, False)
             for s in _address_segments(inner))
@@ -771,6 +778,31 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     # addr-spec binds as written.
     if skeleton.count("@") != 1:
         return False
+    # Round 161: angle brackets, when present, must form the
+    # one balanced pair around the mailbox (RFC 5322 section
+    # 3.4 angle-addr).  Round 160 counted separators but never
+    # looked at the brackets, so Alice <alice@example.org (no
+    # close), Alice alice@example.org> (no open),
+    # Alice <<alice@example.org>> and Alice ><alice@example.org>
+    # bound, as did <> alice@example.org / alice@example.org <>
+    # -- an empty angle-addr beside a bare mailbox -- and
+    # Alice <alice@example.org> Mallory, trailing phrase text
+    # after the mailbox.  Each leaves readers to disagree
+    # whether the bracketed text, the bare text, or neither is
+    # the claimed mailbox.  Quoted-strings and domain literals
+    # are already placeholders, comments and encoded-words
+    # already removed, so brackets inside those bind as the
+    # display text they are; a bare addr-spec with no brackets
+    # binds as before.
+    if "<" in skeleton or ">" in skeleton:
+        if skeleton.count("<") != 1 or skeleton.count(">") != 1:
+            return False
+        open_at, close_at = skeleton.index("<"), \
+            skeleton.index(">")
+        if not open_at < skeleton.index("@") < close_at:
+            return False
+        if skeleton[close_at + 1:].strip(" \t"):
+            return False
     return re.search(
         r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~][A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
         r"[ \t]*@[ \t]*"
