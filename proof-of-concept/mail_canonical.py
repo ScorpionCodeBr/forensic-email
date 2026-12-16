@@ -856,8 +856,14 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     # local part ("a@b"@example.org) and a domain-literal
     # domain (alice@[127.0.0.1]) still count as the non-empty
     # sides they are, while their inner @ separates nothing.
-    skeleton = re.sub(r'"(?:\\.|[^"\\])*"', "q", segment)
-    skeleton = re.sub(r"\[(?:\\.|[^\[\]\\])*\]", "[d]", skeleton)
+    # Placeholders keep the replaced length (round 168), so
+    # the size limits below measure the addr-spec as written,
+    # quotes and brackets included.
+    skeleton = re.sub(r'"(?:\\.|[^"\\])*"',
+                      lambda m: "q" * len(m.group()), segment)
+    skeleton = re.sub(r"\[(?:\\.|[^\[\]\\])*\]",
+                      lambda m: "[" + "d" * (len(m.group()) - 2)
+                      + "]", skeleton)
     # Round 160: the separator must separate a mailbox.  Round
     # 144 asked only that an @ be present, so From: @, alice@,
     # @example.org and Alice <@> bound an author claim with no
@@ -931,7 +937,7 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         r"[ \t]*@[ \t]*"
         r"(?:"
         + label + r"(?:\." + label + r")*"
-        r"|\[d\])")
+        r"|\[d+\])")
     if "<" in skeleton or ">" in skeleton:
         if skeleton.count("<") != 1 or skeleton.count(">") != 1:
             return False
@@ -947,12 +953,31 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         phrase = skeleton[:open_at]
         if phrase.strip(" \t") and not _is_phrase(phrase):
             return False
-        return re.fullmatch(
-            addr_spec,
-            skeleton[open_at + 1:close_at].strip(" \t")) \
-            is not None
-    return re.fullmatch(addr_spec, skeleton.strip(" \t")) \
-        is not None
+        addr = skeleton[open_at + 1:close_at].strip(" \t")
+    else:
+        addr = skeleton.strip(" \t")
+    if re.fullmatch(addr_spec, addr) is None:
+        return False
+    # Round 168: a mailbox must fit the size limits every
+    # reader enforces.  Rounds 160-167 checked the shape of
+    # the addr-spec but never its size, so a 65-octet local
+    # part, a 64-octet domain label and a 319-octet domain
+    # bound -- claims no SMTP reader can carry (RFC 5321
+    # section 4.5.3.1: local-part at most 64 octets, domain
+    # at most 255; RFC 1035 section 2.3.4: a label at most
+    # 63), leaving readers that truncate, reject or bind as
+    # written in disagreement on the claimed mailbox, the
+    # exhibit-is-not-the-bound-string defect at the size
+    # boundary.  Measured on the length-preserving skeleton,
+    # so a quoted local part counts with its quotes and a
+    # domain literal with its brackets, as transmitted;
+    # folding whitespace around the @ is CFWS, not counted.
+    local, domain = (side.strip(" \t")
+                     for side in addr.split("@"))
+    if len(local) > 64 or len(domain) > 255:
+        return False
+    return domain.startswith("[") or all(
+        len(part) <= 63 for part in domain.split("."))
 
 
 def _check_address_containers(text: str, field: str) -> None:

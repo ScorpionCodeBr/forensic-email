@@ -1209,6 +1209,36 @@ def test_addr_spec_dots_join_atoms():
     assert headers["from"].startswith("first.last+tag@")
 
 
+def test_addr_spec_size_limits():
+    # Round 168: rounds 160-167 checked the shape of the
+    # addr-spec but never its size, so a local part, label
+    # or domain past the RFC 5321 / RFC 1035 limits bound a
+    # mailbox no SMTP reader can carry.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"a" * 65 + b"@example.org",
+                  b'"' + b"a" * 63 + b'"@example.org',
+                  b"Alice <" + b"a" * 65 + b"@example.org>",
+                  b"alice@" + b"b" * 64 + b".org",
+                  b"alice@" + b".".join([b"b" * 63] * 5),
+                  b"alice@[" + b"1" * 254 + b"]"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    _rejects(head + b"To: team: " + b"b" * 65 +
+             b"@example.net;\r\n\r\nhello\r\n")
+    # Exactly at the limits -- 64-octet local part (quoted
+    # form counting its quotes), 63-octet label, 255-octet
+    # domain -- binds as before.
+    domain255 = b".".join([b"b" * 63] * 4)
+    assert len(domain255) == 255
+    _, headers, _ = canonicalize_mail(
+        b"From: " + b"a" * 64 + b"@" + b"b" * 63 + b".org\r\n"
+        b'To: "' + b"c" * 62 + b'"@example.org, '
+        b"dave@" + domain255 + b"\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"].endswith(".org")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
