@@ -1239,6 +1239,29 @@ def test_addr_spec_size_limits():
     assert headers["from"].endswith(".org")
 
 
+def test_leap_second_sits_at_utc_month_end():
+    # Round 169: round 145 admitted second 60 anywhere, so
+    # 10:00:60 bound an instant no clock showed.  A leap
+    # second is only 23:59:60 UTC at a month end.
+    head = b"From: alice@example.org\r\n"
+    for value in (b"15 Dec 2026 10:00:60 -0300",
+                  b"31 Dec 2026 10:00:60 +0000",
+                  b"30 Dec 2026 23:59:60 +0000",
+                  b"31 Dec 2026 23:59:60 -0300",
+                  b"31 Dec 2026 23:59:60 Z"):
+        _rejects(head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+    # The same instant in other zones binds: 23:59:60 UTC on
+    # 31 Dec is 20:59:60 at -0300 and 13:59:60 on 1 Jan at
+    # +1400; a named zone places it too.
+    for value in (b"31 Dec 2026 23:59:60 +0000",
+                  b"31 Dec 2026 20:59:60 -0300",
+                  b"1 Jan 2027 13:59:60 +1400",
+                  b"31 Dec 2026 18:59:60 EST"):
+        _, headers, _ = canonicalize_mail(
+            head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+        assert headers["date"] == value.decode("ascii")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

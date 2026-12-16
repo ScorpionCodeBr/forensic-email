@@ -74,7 +74,9 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   date-time grammar -- optional day-of-week, day, month name,
   year, time-of-day and zone, all present -- with a real calendar
   day and in-range time/zone fields (second 60, the leap second,
-  allowed).  Obsolete forms the RFC still defines deterministically
+  only as 23:59:60 UTC at a month end -- round 169: round 145
+  admitted it at any time of day, so ``10:00:60`` bound an
+  instant no clock showed).  Obsolete forms the RFC still defines deterministically
   bind as written: a two-digit year (section 4.3 pivot) and an
   alphabetic zone (``UT``/``GMT``, the named US zones, a military
   letter read as ``-0000``), so legacy mail is not made
@@ -1114,6 +1116,43 @@ def _check_date_field(value: str) -> None:
                             or int(zone[3:5]) > 59):
         raise ValueError("covered header 'date' zone is out of "
                          "range")
+    if second is not None and int(second) == 60:
+        # Round 169: a leap second must sit where leap
+        # seconds sit.  Round 145 admitted second 60 at any
+        # time of day, so ``10:00:60 -0300`` bound -- an
+        # instant no clock ever showed, readers normalizing
+        # it to the next minute, clamping it to :59 or
+        # rejecting it in disagreement on the claimed
+        # instant.  A leap second is inserted only as
+        # 23:59:60 UTC at a month end (RFC 5322 section 3.3
+        # admits 60 for that second alone), so convert by
+        # the zone: numeric and named zones carry a known
+        # offset, a military letter is read as -0000 with
+        # the offset unknown (section 4.3) and cannot place
+        # the second, so it rejects.  Which month ends
+        # actually received one is IERS's table, not the
+        # freeze's; the shape is what every reader agrees
+        # on, as with the day-of-week spelling.
+        offsets = {"UT": 0, "GMT": 0, "EST": -300, "EDT": -240,
+                   "CST": -360, "CDT": -300, "MST": -420,
+                   "MDT": -360, "PST": -480, "PDT": -420}
+        if zone[0] in "+-":
+            offset = (int(zone[1:3]) * 60 + int(zone[3:5])) * \
+                (1 if zone[0] == "+" else -1)
+        elif zone.upper() in offsets:
+            offset = offsets[zone.upper()]
+        else:
+            raise ValueError("covered header 'date' leap second "
+                             "in a zone of unknown offset")
+        utc = int(hour) * 60 + int(minute) - offset
+        shift, utc_minute = divmod(utc, 1440)
+        month_end = (day == month_days if shift == 0 else
+                     day == 1 if shift < 0 else
+                     day + 1 == month_days)
+        if utc_minute != 23 * 60 + 59 or not month_end:
+            raise ValueError("covered header 'date' leap second "
+                             "is not 23:59:60 UTC at a month "
+                             "end")
 
 
 _ATEXT = r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
