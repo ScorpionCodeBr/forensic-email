@@ -1303,6 +1303,29 @@ def test_multipart_nesting_fits_a_deterministic_cap():
     _rejects(nested(101))
 
 
+def test_mime_version_does_not_reset_the_nesting_cap():
+    # Round 176: the round 174 MIME-Version comment counter
+    # reused the name ``depth``, resetting the nesting-depth
+    # parameter at every entity asserting 1.0 -- so 101 and
+    # 400 levels bound and ~1500 crashed with RecursionError
+    # instead of the round 171 rejection.  Asserting 1.0 at
+    # every level must change nothing about the cap.
+    def nested(count):
+        body = b"Content-Type: text/plain\r\n\r\nhello\r\n"
+        for index in range(count):
+            boundary = b"B%d" % index
+            body = (b"MIME-Version: 1.0\r\n"
+                    b"Content-Type: multipart/mixed; boundary="
+                    + boundary + b"\r\n\r\n--" + boundary
+                    + b"\r\n" + body + b"--" + boundary
+                    + b"--\r\n")
+        return (b"From: alice@example.org\r\n"
+                b"Date: 15 Dec 2026 10:00:00 -0300\r\n" + body)
+    assert canonicalize_mail(nested(100))[0].strip() == "hello"
+    _rejects(nested(101))
+    _rejects(nested(1500))
+
+
 def test_flowed_text_plain_rejects():
     # Round 172: format=flowed (RFC 3676) was silently
     # ignored, so a flowed body bound byte-identically to

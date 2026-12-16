@@ -1456,15 +1456,22 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
         # legacy plain mail unhashable for no ambiguity --
         # it is the false assertion, not the missing one,
         # that splits readers.
-        depth = 0
+        # Round 176: this counter must not reuse the name
+        # ``depth`` -- round 174 did, resetting the nesting
+        # depth parameter to 0 at every entity carrying
+        # MIME-Version, so a message nested 101+ multiparts
+        # deep bound when each level asserted 1.0 and one
+        # nested ~1500 deep crashed with RecursionError,
+        # exactly what the round 171 cap exists to prevent.
+        comment_depth = 0
         for char in version:
             if char == "(":
-                depth += 1
+                comment_depth += 1
             elif char == ")":
-                depth -= 1
-                if depth < 0:
+                comment_depth -= 1
+                if comment_depth < 0:
                     break
-        if depth != 0 or "".join(
+        if comment_depth != 0 or "".join(
                 _outside_comments(version).split()) != "1.0":
             raise ValueError(
                 f"MIME-Version {version.strip()!r} is not 1.0")
