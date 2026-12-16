@@ -1651,3 +1651,10 @@ def canonicalize_mail(raw: bytes):
         raise ValueError("no text/plain leaf: HTML-only mail has no "
                          "frozen canonical form in v1")
     return body_text, headers, attachments
+
+
+if __name__ == "__main__":
+    print("mail_canonical.py is a library (canonicalize_mail), not a "
+          "command.\nRun the demo:  python3 merkle_demo.py\n"
+          "Verify a bundle:  python3 production_verifier.py --help\n"
+          "Run the tests:  python3 run_tests.py")

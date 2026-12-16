@@ -46,7 +46,7 @@ Acrescentar ao e-mail um **modo forense opcional, aberto e interoperável** — 
 
 | Nº | Pilar | O que prova | O que elimina |
 |----|-------|-------------|----------------|
-| 1 | **Assinatura local do autor** | A pessoa autora assinou este conteúdo exato, no próprio dispositivo, com uma chave que o servidor nunca possui | Falsificação por administrador de servidor ou nuvem comprometida |
+| 1 | **Assinatura local do autor** | Quem detinha a chave do autor assinou este conteúdo exato, num dispositivo que o servidor não controla, com uma chave que o servidor nunca possui — posse da chave, não autoria pessoal: chave compartilhada, vazada ou roubada produz assinatura idêntica, e a autoria por uma pessoa específica continua sendo inferência afastável | Falsificação por administrador de servidor ou nuvem comprometida |
 | 2 | **Hash criptográfico com sal** | Este corpo, anexos e cabeçalhos críticos exatos existiram, byte a byte | Alteração silenciosa; pré-computação / adivinhação de mensagens curtas por observador sem o sal (quem detém o sal ainda pode atacar por dicionário — rodada 14) |
 | 3 | **Recibo criptográfico de entrega** | O destinatário (ou seu servidor) recebeu *este* hash, *nesta* data | "Prova de gaveta" — um carimbo que prova existência, mas não transmissão nem recebimento |
 | 4 | **Ancoragem em timechain pública via árvores de Merkle** | Este hash existia, no mais tardar, num ponto público, imutável e independentemente verificável no tempo | Retrodatação, fabricação retroativa e amnésia por rotação de chaves |
@@ -60,7 +60,7 @@ Tudo neste projeto repousa sobre duas provas, e as duas ideias são tecnicamente
 - **O hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem e compara-se com o `H` assinado: um único byte alterado em qualquer lugar (corpo, anexo, cabeçalho coberto) faz falharem o hash, a assinatura e a prova de Merkle. O limite: um hash detecta alteração *depois* do cálculo; não detecta conteúdo já alterado *antes* do hash, e nada diz sobre quem escreveu ou quando — isso é o que a assinatura e a âncora acrescentam.
 - **A timechain prova a data e a hora reais, dentro de uma janela declarada — e precisa viver numa blockchain pública externa.** O hash e o tempo são guardados fora de todas as partes que poderiam forjar o e-mail: uma cadeia ou um log operado pelo provedor não conta. A âncora prova que o hash existia **no máximo até** o momento da âncora `A`. Uma data/hora de envio alegada `S` é consistente se `S ≤ A` e falsa se `S > A`. Com o período de ancoragem de referência de 10 minutos e seis confirmações, a janela demonstrável é da ordem de uma a três horas — não o segundo exato, e não nada; sob congestionamento do mercado de taxas, ela se alarga ainda mais se o ancorador adiar em vez de pagar. Ver WHITEPAPER.pt-BR.md §3.5 e ARCHITECTURE.md §5.7.
 
-Juntas: *esta pessoa assinou este conteúdo exato, e este conteúdo exato existia no máximo até este momento público*. Quebre qualquer elo da cadeia — assinatura → hash → prova de Merkle → âncora — e a verificação falha.
+Juntas: *quem detinha esta chave assinou este conteúdo exato, e este conteúdo exato existia no máximo até este momento público*. Isso é posse da chave, não prova de autoria pessoal — um terceiro com a chave ou a senha produz assinatura idêntica. Quebre qualquer elo da cadeia — assinatura → hash → prova de Merkle → âncora — e a verificação falha.
 
 Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCHITECTURE.md](ARCHITECTURE.md) para o desenho do protocolo, [THREAT_MODEL.md](THREAT_MODEL.md) para o modelo de ameaças e [LEGAL.md](LEGAL.md) para as implicações no Direito Penal no Brasil, nos Estados Unidos e na União Europeia.
 
@@ -88,7 +88,7 @@ Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCH
 
 ## Os quatro pilares, em resumo
 
-### 1. Assinatura local do autor — autoria, não sessão
+### 1. Assinatura local do autor — posse da chave, não sessão, e não autoria pessoal
 
 A mensagem é assinada no dispositivo do remetente com uma chave privada sob controle exclusivo do autor: S/MIME, PGP ou certificados oficiais (ex.: ICP-Brasil, certificados qualificados eIDAS). O servidor nunca possui a chave e não pode assinar em nome do autor. Um servidor que queira forjar uma mensagem precisaria do dispositivo ou da chave de hardware do autor — não apenas de acesso de administrador.
 
@@ -132,7 +132,7 @@ Retrodatá-la exigiria reescrever a cadeia pública — não apenas os logs de u
 ```bash
 cd proof-of-concept
 python3 merkle_demo.py
-python3 -m pytest test_merkle_demo.py -q
+python3 run_tests.py   # suíte completa, só biblioteca padrão — sem pytest
 ```
 
 Ela prova o *mecanismo*, não a *implantação*. A implantação precisa do provedor, do cliente e do padrão — é isso que esta proposta pede.

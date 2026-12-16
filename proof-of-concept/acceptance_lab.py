@@ -119,6 +119,10 @@ def verify_issued(out: dict, bundle=None) -> dict:
 
 
 def main(argv) -> int:
+    if argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        print("usage: python3 acceptance_lab.py [run]")
+        return 0
     if argv[1:] not in ([], ["run"]):
         print(__doc__)
         return 2

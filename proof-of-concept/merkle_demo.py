@@ -12019,5 +12019,22 @@ def main() -> None:
     print(f"  window after a 12-day congestion deferral:  {late_window // 86400} days")
 
 
+_USAGE = """usage: python3 merkle_demo.py [--help]
+
+Runs the self-contained demo: it signs hardcoded sample messages,
+anchors them in a simulated timechain, and shows tampering being
+rejected. It takes no input files and signs no real email; to verify
+a real bundle use production_verifier.py (see its --help), and to run
+the tests use: python3 run_tests.py
+"""
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(_USAGE)
+    elif sys.argv[1:]:
+        print(_USAGE, file=sys.stderr)
+        sys.exit(2)
+    else:
+        main()

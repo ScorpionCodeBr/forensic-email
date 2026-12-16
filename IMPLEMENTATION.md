@@ -143,7 +143,7 @@ These are suggestions, not demands, and they are written to be as low-friction a
 - **Do not make forensic mode mandatory.** A mandatory mode would be resisted, circumvented, and — worse — would create a two-tier system in which non-forensic mail is treated as suspicious. The mode must earn adoption by being useful.
 - **Do not invent a new coin or token.** The timechain is a clock, not an investment. Using an existing, durable public chain is the point.
 - **Do not trust the anchorer.** The design must remain secure even if the anchorer is malicious, coerced, or compromised. If a design requires trusting the anchorer, it has reintroduced the problem it was meant to solve. That said, be precise about *what* the anchorer is trusted for: not authorship and not time — those are witnessed by the author key and the chain — but inclusion and liveness: that a submitted root is actually anchored, and promptly. That residual trust is bounded by the published fee policy, the submission receipt, and the public anchor records of §4.1, which turn omission and delay into auditable failures instead of silent ones.
-- **Do not over-claim.** A verified forensic email proves authorship, integrity, delivery, and time. It does not prove truth, willingness, or intent. Say so, in every document, every time.
+- **Do not over-claim.** A verified forensic email proves key possession at signing, integrity, delivery, and time. It does not prove personal authorship (a shared, leaked or stolen key signs identically), truth, willingness, or intent. Say so, in every document, every time.
 
 ---
 

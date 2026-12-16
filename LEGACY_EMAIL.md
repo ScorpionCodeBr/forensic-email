@@ -104,8 +104,8 @@ No single item below proves a 2010 email genuine. Each raises the cost of fabric
 |------|-----------|----------------------------------|
 | **Tier 0 — Legacy** | No author signature, no independent receipt, no public anchor. Includes essentially all mail before forensic mode, and all ordinary mail today. | Admissible under existing rules, but *not sufficient on its own* for a decisive finding in a criminal case without corroboration. The proponent must produce corroboration (see §5) or explain its absence. |
 | **Tier 1 — Forensic-Lite** | Salted hash + public anchor (existence by a time). | Proves the message existed no later than the anchor. Does not prove authorship or delivery. |
-| **Tier 2 — Forensic-Standard** | Tier 1 + local author signature. | Proves authorship + integrity + time. |
-| **Tier 3 — Forensic-Full** | Tier 2 + signed delivery receipt. | Proves authorship + integrity + delivery + time. The recommended tier for official acts. |
+| **Tier 2 — Forensic-Standard** | Tier 1 + local author signature. | Proves key possession at signing + integrity + time (personal authorship remains a rebuttable inference). |
+| **Tier 3 — Forensic-Full** | Tier 2 + signed delivery receipt. | Proves key possession at signing + integrity + delivery + time (personal authorship remains a rebuttable inference). The recommended tier for official acts. |
 
 The tiers are deliberately asymmetric: they raise the bar for the party that *can* fabricate (the state, the provider, the large organization) without raising it for the ordinary citizen who merely received a message. And they are *not* retroactive: Tier 0 mail does not become inadmissible. It becomes what it always was — a claim that needs support — stated honestly instead of disguised as proof.
 

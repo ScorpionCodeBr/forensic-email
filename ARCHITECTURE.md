@@ -263,7 +263,7 @@ Mitigations:
 - The hash (SHA-256) is quantum-resistant in the relevant sense (Grover's algorithm gives only a quadratic speedup; SHA-256 remains secure at 128-bit post-quantum security). No change is needed to the hash.
 - The Merkle-tree / timechain layer is hash-based and therefore quantum-resistant by construction. Even if all signatures were broken, the *time* proof survives: the hash existed no later than the anchor, regardless of who signed it.
 
-This is a deliberate design property: **time is proven by hashes, not by signatures.** Signatures prove authorship; hashes prove time. The two fail independently.
+This is a deliberate design property: **time is proven by hashes, not by signatures.** Signatures prove key possession at signing (not personal authorship); hashes prove time. The two fail independently.
 
 ---
 
@@ -289,8 +289,8 @@ The verifier MUST NOT require an account with any provider, and MUST NOT contact
 | Mode | Signature | Hash | Receipt | Anchor | Use case |
 |------|-----------|------|---------|--------|----------|
 | **Forensic-Lite** | — | ✓ | — | ✓ | Low-friction timestamping; proves existence by a time |
-| **Forensic-Standard** | ✓ | ✓ | — | ✓ | Authorship + time; no delivery proof |
-| **Forensic-Full** | ✓ | ✓ | ✓ | ✓ | Authorship + delivery + time; the recommended mode for official acts |
+| **Forensic-Standard** | ✓ | ✓ | — | ✓ | Key possession + time; no delivery proof |
+| **Forensic-Full** | ✓ | ✓ | ✓ | ✓ | Key possession + delivery + time; the recommended mode for official acts |
 
 A message MUST declare its mode in its headers, and a verifier MUST report the mode. A Lite message MUST NOT be presented as if it proved authorship or delivery.
 

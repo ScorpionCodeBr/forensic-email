@@ -104,8 +104,8 @@ Nenhum item abaixo prova que um e-mail de 2010 é genuíno. Cada um eleva o cust
 |-------|-----------|----------------------------------|
 | **Nível 0 — Legado** | Sem assinatura do autor, sem recibo independente, sem âncora pública. Inclui essencialmente todo o e-mail anterior ao modo forense, e todo o e-mail comum de hoje. | Admissível pelas regras existentes, mas *insuficiente por si só* para uma conclusão decisiva num caso criminal sem corroboração. Quem o apresenta precisa produzir corroboração (ver §5) ou explicar sua ausência. |
 | **Nível 1 — Forense-Leve** | Hash com sal + âncora pública (existência até certa data). | Prova que a mensagem existia no mais tardar na âncora. Não prova autoria nem entrega. |
-| **Nível 2 — Forense-Padrão** | Nível 1 + assinatura local do autor. | Prova autoria + integridade + tempo. |
-| **Nível 3 — Forense-Completo** | Nível 2 + recibo assinado de entrega. | Prova autoria + integridade + entrega + tempo. O nível recomendado para atos oficiais. |
+| **Nível 2 — Forense-Padrão** | Nível 1 + assinatura local do autor. | Prova posse da chave ao assinar + integridade + tempo (autoria pessoal continua inferência afastável). |
+| **Nível 3 — Forense-Completo** | Nível 2 + recibo assinado de entrega. | Prova posse da chave ao assinar + integridade + entrega + tempo (autoria pessoal continua inferência afastável). O nível recomendado para atos oficiais. |
 
 Os níveis são deliberadamente assimétricos: elevam o padrão para a parte que *pode* fabricar (o Estado, o provedor, a grande organização) sem elevá-lo para o cidadão comum que apenas recebeu uma mensagem. E *não* são retroativos: o e-mail de Nível 0 não se torna inadmissível. Ele se torna o que sempre foi — uma alegação que precisa de apoio —, dito com honestidade em vez de disfarçado de prova.
 

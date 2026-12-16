@@ -7,7 +7,7 @@ Dependency-free Python (standard library only).
 The *mechanism* of Pillars B and D of the proposal:
 
 1. A salted hash binds a message (body + headers + attachments) to a fingerprint that reveals nothing to an observer without the salt and changes completely if one byte changes. A salt-holder who knows the covered headers can dictionary-attack a short body at one SHA-256 per candidate — `dictionary_recovery` models that attack (round 14).
-2. A signature over that hash binds the author to the fingerprint.
+2. A signature over that hash binds whoever held the signing key to the fingerprint — key possession, not personal authorship.
 3. A Merkle tree aggregates many signature-bound message leaves (and receipt hashes) into a single 32-byte root. A message leaf is `SHA-256(H || sig)`, not the raw hash: the anchor then proves the *signature* existed no later than the anchor time, so a key obtained later cannot backdate a signature into the batch.
 4. A logarithmic-size inclusion proof lets anyone verify that a given hash was in the batch that produced the root.
 5. In production, that root — and only that root — is anchored in a public timechain (Bitcoin via OpenTimestamps). This demo prints the root instead of broadcasting a transaction.

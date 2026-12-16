@@ -19,7 +19,8 @@ Version 1.0 of this proposal is complete and published: specification, architect
 - **No live public-chain anchor yet** — anchoring is designed and emulated, not running against a public chain in production.
 - **No independent review** — no outside cryptographer has audited this design.
 - **No real-world email diversity testing** — real clients, encodings, and providers in the wild will find things a test suite cannot.
-- **No non-technical use yet** — nobody's grandmother has verified a forensic email.
+- **No non-technical use yet** — nobody's grandmother has verified a forensic email. There is no sign-your-own-email button: the demo signs hardcoded sample messages, and the production verifier is an expert tool that needs a pinned author key, checkpoint and header file supplied out of band.
+- **Attachment names and types are not bound** — the hash binds attachment bytes, not the `Content-Disposition` filename or declared type, so a presenter can rename `invoice.pdf` to `invoice.pdf.exe` (or relabel its type) under a verified message. Binding part metadata belongs to a future freeze under a new tag (ARCHITECTURE.md, round 136).
 
 **This is a message in a bottle.** If you build mail clients, work on digital evidence, or do cryptography: take it, attack it, improve it, build the next stage — a client, an anchor service, a public verifier. Open an issue; the design is stronger for criticism. No permission needed (MIT).
 
@@ -46,7 +47,7 @@ Add an **optional, open, interoperable Forensic Mode** to email — first for a 
 
 | # | Pillar | What it proves | What it removes |
 |---|--------|----------------|-----------------|
-| 1 | **Local author signature** | The human author signed this exact content, on their own device, with a key the server never holds | Forgery by a server admin or a compromised cloud |
+| 1 | **Local author signature** | Whoever held the author's key signed this exact content, on a device the server does not control, with a key the server never holds — key possession, not personal authorship: a shared, leaked or stolen key produces an identical signature, so authorship by a specific person remains a rebuttable inference | Forgery by a server admin or a compromised cloud |
 | 2 | **Salted cryptographic hash** | This exact body, attachments, and critical headers existed, byte for byte | Silent alteration; precomputation / guessing of short messages by an observer who lacks the salt (a salt-holder can still dictionary-attack — round 14) |
 | 3 | **Signed delivery receipt** | The recipient (or their server) received *this* hash, at *this* time | "Drawer proof" — a timestamp that proves existence but not transmission or receipt |
 | 4 | **Public timechain anchoring via Merkle trees** | This hash existed no later than a public, immutable, independently verifiable point in time | Backdating, retroactive fabrication, and key-rotation amnesia |
@@ -60,7 +61,7 @@ Everything in this project rests on two proofs, and both ideas are technically s
 - **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte anywhere (body, attachment, covered header) makes the hash, the signature, and the Merkle proof all fail. The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
 - **The timechain proves the real date and time, within a stated window — and it must live on an external public blockchain.** The hash and the time are stored outside every party that could forge the email: a provider-run chain or log does not count. The anchor proves the hash existed **no later than** the anchor time `A`. A claimed send time `S` is consistent iff `S ≤ A` and false iff `S > A`. With the reference 10-minute anchor period and six confirmations, the provable window is on the order of one to three hours — not the exact second, and not nothing; under fee-market congestion it widens further if the anchorer defers rather than pays. See WHITEPAPER.md §3.5 and ARCHITECTURE.md §5.7.
 
-Together: *this person signed this exact content, and this exact content existed no later than this public time*. Break any link in the chain — signature → hash → Merkle proof → anchor — and verification fails.
+Together: *whoever held this key signed this exact content, and this exact content existed no later than this public time*. That is key possession, not proof of personal authorship — a third party with the key or its password produces an identical signature. Break any link in the chain — signature → hash → Merkle proof → anchor — and verification fails.
 
 See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCHITECTURE.md) for the protocol design, [THREAT_MODEL.md](THREAT_MODEL.md) for the adversary model, and [LEGAL.md](LEGAL.md) for the criminal-law implications in Brazil, the United States, and the EU.
 
@@ -88,7 +89,7 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCH
 
 ## The four pillars, in brief
 
-### 1. Local author signature — authorship, not session
+### 1. Local author signature — key possession, not session, and not personal authorship
 
 The message is signed on the sender's device with a private key under the author's exclusive control: S/MIME, PGP, or official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). The server never holds the key and cannot sign on the author's behalf. A server that wants to forge a message would need the author's device or hardware key — not just admin access.
 
@@ -132,7 +133,7 @@ Backdating would require rewriting the public chain — not just one provider's 
 ```bash
 cd proof-of-concept
 python3 merkle_demo.py
-python3 -m pytest test_merkle_demo.py -q
+python3 run_tests.py   # full suite, standard library only — no pytest needed
 ```
 
 It proves the *mechanism*, not the *deployment*. Deployment needs the provider, the client, and the standard — that is what this proposal asks for.
