@@ -113,8 +113,21 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   shows as a display name, so an encoded-word in an address
   field decoding to an RFC 5322 special (``()<>[]:;@\\,"``)
   rejects; the dot binds (obs-phrase) and ``subject`` is
-  untouched.  The decoded value carries no
-  control characters either (round 142): an encoded-word payload
+  untouched.  Nor may decoding manufacture a new encoded-word
+  (round 159): a subject encoded-word decoding to the literal
+  ``=?UTF-8?Q?hello?=`` bound that string, which re-presented
+  as a header decodes again to ``hello`` -- the bound string
+  is not a fixed point of canonicalization, so the exhibit
+  (which shows the inner word as text) and a re-reading of
+  the bound string disagree about the claim.  The same word
+  can be assembled across two adjacent encoded-words whose
+  separating whitespace section 6.2 drops, so the check runs
+  on the joined decoded value: a covered value still
+  containing ``=?`` after decoding rejects.  A raw literal
+  ``=?`` already rejected as a malformed encoded-word, so no
+  well-formed message changes hash.  The decoded value
+  carries no control characters either (round 142): an
+  encoded-word payload
   decoding to NUL, ESC, DEL, a C1 control or CRLF bypassed the
   raw-value control check and bound controls no reader displays
   as written -- a decoded CRLF even re-serializes as a forged
@@ -433,6 +446,22 @@ def _check_address_encoded_words(text: str, field: str) -> None:
 
 
 def _checked_header_text(text: str) -> str:
+    # Round 159: decoding must not manufacture an encoded-word.
+    # ``Subject: =?UTF-8?Q?=3D=3FUTF-8=3FQ=3Fhello=3F=3D?=``
+    # bound the literal ``=?UTF-8?Q?hello?=``; the exhibit shows
+    # that inner word as text, but the bound string re-presented
+    # as a header decodes again to ``hello``, so canonicalization
+    # was not idempotent on its own output and the two readings
+    # of the claim disagree.  Two adjacent encoded-words can
+    # also assemble one across the whitespace section 6.2 drops
+    # (``=?UTF-8?Q?=3D?= =?UTF-8?Q?=3F...?=``), which is why
+    # this checks the joined decoded value, not each word.  A
+    # raw literal ``=?`` already rejects as malformed above, so
+    # only a decoded one can reach here; rejecting it costs no
+    # well-formed message its hash.
+    if "=?" in text:
+        raise ValueError("decoded header value contains an "
+                         "encoded-word manufactured by decoding")
     # Round 142: the raw-value control check above is bypassed by
     # an encoded-word payload -- ``=?UTF-8?B?...?=`` decoding to
     # NUL, ESC, DEL or even CRLF bound those controls under the

@@ -903,6 +903,40 @@ def test_encoded_word_decoding_to_address_specials_rejects():
     assert headers["subject"] == "Re: <ceo@example.org>"
 
 
+def test_decoding_must_not_manufacture_an_encoded_word():
+    # Round 159: an encoded-word decoding to a literal
+    # encoded-word bound a string that decodes again when
+    # re-presented as a header -- canonicalization was not
+    # idempotent on its own output, and the exhibit (inner
+    # word shown as text) disagreed with a re-reading of the
+    # bound string.  Adjacent words can assemble one across
+    # the whitespace RFC 2047 section 6.2 drops, too.
+    def mail(subject):
+        return ("From: alice@example.org\r\n"
+                "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+                f"Subject: {subject}\r\n"
+                "\r\nYes.\r\n").encode()
+    for bad in ("=?UTF-8?Q?=3D=3FUTF-8=3FQ=3Fhello=3F=3D?=",
+                "=?UTF-8?Q?=3D?= =?UTF-8?Q?=3FUTF-8=3FQ=3Fhello"
+                "=3F=3D?=",
+                "=?UTF-8?B?PT9VVEYtOD9RP2hlbGxvPz0=?="):
+        _rejects(mail(bad))
+    # An address phrase manufacturing one rejects the same way.
+    _rejects(b"From: =?UTF-8?Q?=3D=3FUTF-8=3FQ=3Falice=3F=3D?= "
+             b"<alice@example.org>\r\n"
+             b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             b"\r\nYes.\r\n")
+    # Ordinary decoding binds as before, "=" and "?" apart
+    # included, and the bound value re-presents unchanged.
+    for good, bound in (("=?UTF-8?Q?hello?=", "hello"),
+                        ("=?UTF-8?Q?a=3Db=3Fc?=", "a=b?c"),
+                        ("what = ? means", "what = ? means")):
+        _, headers, _ = canonicalize_mail(mail(good))
+        assert headers["subject"] == bound
+        _, again, _ = canonicalize_mail(mail(bound))
+        assert again["subject"] == bound
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
