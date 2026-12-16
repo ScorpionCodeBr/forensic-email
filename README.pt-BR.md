@@ -10,6 +10,21 @@
 
 ---
 
+## Estado: v1.0 completa — e o que isso significa, com honestidade
+
+A versão 1.0 desta proposta está completa e publicada: especificação, arquitetura, modelo de ameaças, análise jurídica (Brasil, EUA, UE) e uma prova de conceito executável, sem dependências, com mais de 290 testes — incluindo os ataques de exibição (texto que parece uma coisa na tela e é outra no hash) que uma prova forense precisa rejeitar.
+
+"100%" aqui significa o pacote em código, especificação e emulação rotulada completo. **Não** significa que o mundo adotou. Limites honestos pós-v1.0:
+
+- **Sem ancoragem ao vivo em rede pública ainda** — a ancoragem está desenhada e emulada, não rodando em produção contra uma rede pública.
+- **Sem revisão independente** — nenhum criptógrafo externo auditou este desenho.
+- **Sem teste com a diversidade real de e-mails** — clientes, codificações e provedores do mundo real vão encontrar coisas que uma suíte de testes não encontra.
+- **Sem uso por pessoa não técnica ainda** — ninguém fora da área verificou um e-mail forense.
+
+**Isto é uma mensagem numa garrafa.** Se você constrói clientes de e-mail, trabalha com prova digital ou faz criptografia: pegue, ataque, melhore, construa a próxima etapa — um cliente, um serviço de ancoragem, um verificador público. Abra uma issue; o desenho fica mais forte com crítica. Sem precisar de permissão (MIT).
+
+---
+
 ## O problema em um parágrafo
 
 No tribunal, no Congresso, numa investigação interna e no jornalismo, o e-mail é rotineiramente tratado como documento: quem o escreveu, quando, para quem e o que dizia. Mas a arquitetura do e-mail foi desenhada para entrega, não para prova.

@@ -10,6 +10,21 @@
 
 ---
 
+## Status: v1.0 complete — and what that honestly means
+
+Version 1.0 of this proposal is complete and published: specification, architecture, threat model, legal analysis (Brazil, US, EU), and a working, dependency-free proof of concept with 290+ tests — including the display attacks (text that exhibits as one thing on screen and hashes as another) that a forensic exhibit must reject.
+
+"100%" here means the package in code, specification, and labelled emulation is complete. It does **not** mean the world has adopted it. Honest post-v1.0 limits:
+
+- **No live public-chain anchor yet** — anchoring is designed and emulated, not running against a public chain in production.
+- **No independent review** — no outside cryptographer has audited this design.
+- **No real-world email diversity testing** — real clients, encodings, and providers in the wild will find things a test suite cannot.
+- **No non-technical use yet** — nobody's grandmother has verified a forensic email.
+
+**This is a message in a bottle.** If you build mail clients, work on digital evidence, or do cryptography: take it, attack it, improve it, build the next stage — a client, an anchor service, a public verifier. Open an issue; the design is stronger for criticism. No permission needed (MIT).
+
+---
+
 ## The problem in one paragraph
 
 In court, in Congress, in a company investigation, and in journalism, an email is routinely treated as a document: who wrote it, when, to whom, and what it said. But the architecture of email was designed for delivery, not for proof.
