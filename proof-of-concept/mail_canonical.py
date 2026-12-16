@@ -49,9 +49,24 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   text, section 5, even when it decodes to an address-shaped
   string), or, in ``to``/``cc`` only, be a group
   (``undisclosed-recipients:;`` is a legitimate empty group;
-  ``from`` admits no group).  This is a presence check, not a
-  full address grammar: a malformed addr-spec that contains
-  ``@`` still binds as written.
+  ``from`` admits no group).  The ``@`` must separate a mailbox
+  (round 160): ``From: @``, ``alice@``, ``@example.org`` and
+  ``Alice <@>`` passed the round-144 presence check while
+  carrying no local part, no domain, or neither -- the empty
+  author claim again, with the separator left in -- and
+  ``alice@@example.org`` / ``alice@example.org@evil.example``
+  left readers to disagree about which ``@`` separates local
+  part from domain.  Each top-level address therefore carries
+  exactly one ``@`` outside comments, quoted-strings,
+  encoded-words and domain literals, with a non-empty local
+  side and a non-empty domain side (a quoted local part and a
+  domain-literal domain count, as the msg-id check of round
+  146 already allows).  This is still a presence check, not a
+  full address grammar: a malformed-but-non-empty addr-spec
+  still binds as written, and an obsolete route address
+  (``<@relay.example:alice@example.org>``, two separators)
+  rejects as outside the freeze rather than being read two
+  ways.
   The ``date`` claim must be a date (round 145): ``Date: garbage``,
   ``Date: 2026-12-15`` and ``Tue, 99 Dec 2026 99:99:99 -0300``
   bound a required time claim no reader can read as an instant.
@@ -735,9 +750,32 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
             for s in _address_segments(inner))
     # An @ inside a quoted-string is display-name text, not an
     # addr-spec separator: From: "alice@example.org" has no
-    # mailbox.  Strip quoted-strings (quoted-pair aware) first.
-    unquoted = re.sub(r'"(?:\\.|[^"\\])*"', " ", segment)
-    return "@" in unquoted
+    # mailbox.  Replace quoted-strings (quoted-pair aware) and
+    # domain literals with placeholders first, so a quoted
+    # local part ("a@b"@example.org) and a domain-literal
+    # domain (alice@[127.0.0.1]) still count as the non-empty
+    # sides they are, while their inner @ separates nothing.
+    skeleton = re.sub(r'"(?:\\.|[^"\\])*"', "q", segment)
+    skeleton = re.sub(r"\[(?:\\.|[^\[\]\\])*\]", "[d]", skeleton)
+    # Round 160: the separator must separate a mailbox.  Round
+    # 144 asked only that an @ be present, so From: @, alice@,
+    # @example.org and Alice <@> bound an author claim with no
+    # local part, no domain, or neither, and alice@@example.org
+    # / alice@example.org@evil.example left which @ separates
+    # local part from domain to each reader.  Exactly one
+    # separator, a local side carrying at least one atom
+    # character, and a domain side carrying at least one
+    # letter/digit (or the domain-literal placeholder) -- the
+    # empty-sided forms round 146 already rejects in msg-ids.
+    # Still not a full grammar: a malformed-but-non-empty
+    # addr-spec binds as written.
+    if skeleton.count("@") != 1:
+        return False
+    return re.search(
+        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~][A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
+        r"[ \t]*@[ \t]*"
+        r"(?:[A-Za-z0-9][A-Za-z0-9.\-]*|\[d\])",
+        skeleton) is not None
 
 
 def _check_address_field(raw: bytes, field: str) -> None:

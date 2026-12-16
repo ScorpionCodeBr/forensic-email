@@ -937,6 +937,42 @@ def test_decoding_must_not_manufacture_an_encoded_word():
         assert again["subject"] == bound
 
 
+def test_address_separator_must_separate_a_mailbox():
+    # Round 160: round 144 asked only that an @ be present, so
+    # From: @ / alice@ / @example.org / Alice <@> bound an
+    # author claim with no local part, no domain, or neither --
+    # the empty claim of rounds 141/143/144 with the separator
+    # left in -- and a second separator left readers to
+    # disagree about which @ divides local part from domain.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"@", b"alice@", b"@example.org",
+                  b"Alice <@>", b".@example.org", b"alice@.",
+                  b"alice@@example.org",
+                  b"alice@example.org@evil.example",
+                  b"<@relay.example:alice@example.org>"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: alice@example.org, @",
+                  b"To: team: alice@, bob@example.org;",
+                  b"Cc: @example.org"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # Real mailboxes bind as before, including a quoted local
+    # part (its inner @ separates nothing), a domain-literal
+    # domain, folding whitespace around the separator, an
+    # encoded-word display name, and the empty group in Cc.
+    _, headers, _ = canonicalize_mail(
+        b'From: "a@b"@example.org\r\n'
+        b"To: alice@[127.0.0.1], alice @ example.org\r\n"
+        b"Cc: undisclosed-recipients:;\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"] == '"a@b"@example.org'
+    _, headers, _ = canonicalize_mail(
+        b"From: =?UTF-8?Q?Alice?= <alice@example.org>\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"] == "Alice <alice@example.org>"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
