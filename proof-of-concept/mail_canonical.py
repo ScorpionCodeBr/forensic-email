@@ -206,6 +206,15 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``boundary*0``, ...) reject: the freeze does not define them, and
   silently ignoring one lets an RFC 2231-aware extractor override
   the charset or boundary this extractor used (round 138).
+  Multipart nesting is at most 100 levels deep (round 171:
+  parts recursed without a cap, so a message nested some
+  fifteen hundred multiparts deep crashed the extractor
+  with a stack overflow instead of rejecting -- and where
+  it crashed depended on the caller's own stack, so the
+  same presented bytes bound for one verifier and killed
+  another; real mail nests a handful of levels, and a
+  deterministic freeze cap makes the boundary the same
+  for every reader).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1341,7 +1350,7 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
                      "the frozen set")
 
 
-def _leaves(fields: list, body: bytes) -> list:
+def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
     """[(content_type, params, transfer-decoded bytes)] in order."""
     ctype = cte = None
     for name, value in fields:
@@ -1368,6 +1377,17 @@ def _leaves(fields: list, body: bytes) -> list:
                 f"transfer encoding {cte!r} on {maintype} is not "
                 "an identity encoding")
     if maintype.startswith("multipart/"):
+        if depth >= 100:
+            # Round 171: nesting must fit a deterministic cap.
+            # Unbounded recursion crashed on a message nested
+            # ~1500 multiparts deep (RecursionError, not the
+            # ValueError rejection the freeze promises), at a
+            # depth set by the caller's stack -- one verifier
+            # binding what kills another.  100 levels is far
+            # beyond real mail (mixed/alternative/related nest
+            # a handful) and the same for every reader.
+            raise ValueError("multipart nesting deeper than "
+                             "100 levels")
         boundary = params.get("boundary")
         if not boundary:
             raise ValueError("multipart without a boundary")
@@ -1429,7 +1449,8 @@ def _leaves(fields: list, body: bytes) -> list:
             else:
                 head, part_body = _split_head_body(part)
             out.extend(_leaves(
-                _parse_header_block(head) if head else [], part_body))
+                _parse_header_block(head) if head else [], part_body,
+                depth + 1))
         return out
     decoded = _transfer_decode(body, cte or "7bit")
     return [(maintype, params, decoded)]

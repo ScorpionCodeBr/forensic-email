@@ -1284,6 +1284,25 @@ def test_message_line_fits_998_octets():
     assert len(headers["subject"]) == 989 + 1 + 989
 
 
+def test_multipart_nesting_fits_a_deterministic_cap():
+    # Round 171: parts recursed without a cap, so a message
+    # nested ~1500 multiparts deep crashed the extractor with
+    # RecursionError instead of rejecting, at a depth set by
+    # the caller's stack.  The freeze caps nesting at 100.
+    def nested(count):
+        body = b"Content-Type: text/plain\r\n\r\nhello\r\n"
+        for index in range(count):
+            boundary = b"B%d" % index
+            body = (b"Content-Type: multipart/mixed; boundary="
+                    + boundary + b"\r\n\r\n--" + boundary
+                    + b"\r\n" + body + b"--" + boundary
+                    + b"--\r\n")
+        return (b"From: alice@example.org\r\n"
+                b"Date: 15 Dec 2026 10:00:00 -0300\r\n" + body)
+    assert canonicalize_mail(nested(100))[0].strip() == "hello"
+    _rejects(nested(101))
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
