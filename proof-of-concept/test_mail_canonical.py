@@ -2212,6 +2212,66 @@ def test_byteranges_binds_no_range_placements():
     assert attachments == [b"DATA"]
 
 
+def test_appledouble_binds_no_fork_roles():
+    # Round 190: a multipart/appledouble nested beside
+    # a plain body bound its two parts as attachment
+    # bytes in order -- at top level a text/plain data
+    # fork even bound as the body -- while which part
+    # is the header carrying the resource fork and
+    # which is the data fork is said by each part's
+    # own type, unbound, so swapping
+    # application/applefile and
+    # application/octet-stream between the parts
+    # re-labelled the resource header as the file's
+    # data and the data as its header under an
+    # unchanged hash, and flipping the entity's name
+    # parameter re-named the reassembled file the
+    # same way.  RFC 1740 section 4 divides the file
+    # into exactly those two parts and allows only
+    # two sub-parts; section 2b gives the optional
+    # name parameter.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--B\r\nContent-Type: %s\r\n\r\n"
+             b"HEADERBYTES\r\n--B\r\n"
+             b"Content-Type: %s\r\n\r\n"
+             b"DATABYTES\r\n--B--\r\n")
+    for first, second in (
+            (b"application/applefile",
+             b"application/octet-stream"),
+            (b"application/octet-stream",
+             b"application/applefile")):
+        _rejects(head + b"Content-Type: "
+                 b"multipart/mixed; boundary=M\r\n\r\n"
+                 b"--M\r\nContent-Type: text/plain"
+                 b"\r\n\r\nbody\r\n--M\r\n"
+                 b"Content-Type: "
+                 b"multipart/appledouble; boundary=B; "
+                 b"name=report\r\n\r\n"
+                 + parts % (first, second)
+                 + b"--M--\r\n")
+    # Top level, case, and an attachment marking
+    # change nothing -- a reassembling reader joins
+    # the same parts by the same unbound roles.
+    _rejects(head + b"Content-Type: "
+             b"MULTIPART/APPLEDOUBLE; boundary=B\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + parts % (b"application/applefile",
+                        b"text/plain"))
+    # Deliberately unchanged: an
+    # application/applefile leaf in a mixed binds as
+    # attachment bytes as before, its content being
+    # the presented bytes.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n--B\r\n"
+        b"Content-Type: text/plain\r\n\r\nbody\r\n"
+        b"--B\r\nContent-Type: application/applefile"
+        b"\r\n\r\nHEADERBYTES\r\n--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"HEADERBYTES"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

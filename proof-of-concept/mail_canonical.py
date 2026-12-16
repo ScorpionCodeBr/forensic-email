@@ -569,6 +569,35 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   cost: a ranged response forwarded as mail has no
   FE3 form until a future freeze binds the range
   metadata).
+  No entity is a two-fork file (round 190: a
+  ``multipart/appledouble`` nested beside a plain body
+  bound its two parts as attachment bytes in order --
+  at top level a ``text/plain`` data fork even bound as
+  the body -- while which part is the header carrying
+  the resource fork and which is the data fork is said
+  by each part's own type, unbound part metadata, so
+  swapping ``application/applefile`` and
+  ``application/octet-stream`` between the parts
+  re-labelled the resource header as the file's data
+  and the data as its header under an unchanged hash,
+  and flipping the entity's ``name`` parameter
+  re-named the reassembled file the same way --
+  although RFC 1740 section 4 divides the file into
+  exactly those two parts, a header including the
+  resource fork and desktop information and a data
+  fork, allows only two sub-parts, sends the header
+  as ``application/applefile`` and the data fork as
+  whatever best describes it, and section 2b gives
+  the entity an optional ``name`` parameter.  The
+  freeze binds a body and attachment bytes, not fork
+  roles a reader reassembles one file by, so the
+  entity rejects at any nesting depth,
+  attachment-marked or not.  An
+  ``application/applefile`` leaf in a ``mixed`` binds
+  as attachment bytes as before, its content being
+  the presented bytes.  Honest cost: a two-fork file
+  sent as mail has no FE3 form until a future freeze
+  binds the fork metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -2154,6 +2183,47 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "placements are unbound, so the same parts "
             "reassemble differently under an unchanged "
             "hash")
+    if maintype == "multipart/appledouble":
+        # Round 190: the entity is one two-fork file,
+        # reassembled by role labels.  Nested beside a
+        # plain body it bound its two parts as
+        # attachment bytes in order -- at top level a
+        # text/plain data fork even bound as the body
+        # -- while which part is the header carrying
+        # the resource fork and which is the data fork
+        # is said by each part's own type, unbound part
+        # metadata (round 136): swapping
+        # application/applefile and
+        # application/octet-stream between the parts
+        # re-labelled the resource header as the
+        # file's data and the data as its header under
+        # an unchanged hash (probe before the fix:
+        # identical triple both ways), and flipping
+        # the entity's name parameter re-named the
+        # reassembled file the same way.  RFC 1740
+        # section 4 divides the file into exactly
+        # those two parts -- a header including the
+        # resource fork and desktop information, and
+        # a data fork -- allows only two sub-parts,
+        # sends the header as application/applefile
+        # and the data fork as whatever best describes
+        # it, and section 2b gives the entity an
+        # optional name parameter.  The freeze binds a
+        # body and attachment bytes, not fork roles a
+        # reader reassembles one file by, so the
+        # entity rejects at any nesting depth, marked
+        # attachment or not.  An application/applefile
+        # leaf in a mixed binds as before, its content
+        # being the presented bytes.  Honest cost,
+        # recorded: a two-fork file sent as mail has
+        # no FE3 form until a future freeze binds the
+        # fork metadata -- binding it here would move
+        # hash inputs under the same tag.
+        raise ValueError(
+            "multipart/appledouble entity is one "
+            "two-fork file: its fork roles are unbound, "
+            "so the same parts reassemble differently "
+            "under an unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
