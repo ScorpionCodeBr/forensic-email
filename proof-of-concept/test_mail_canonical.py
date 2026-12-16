@@ -1968,6 +1968,65 @@ def test_security_multiparts_bind_no_protocol():
     assert attachments == [b"SIGBYTES"]
 
 
+def test_form_data_binds_no_field_names():
+    # Round 186: a multipart/form-data nested beside a
+    # plain body bound its field values as attachment
+    # bytes in order, while each part's required name
+    # disposition parameter -- the field name a form
+    # reader keys the value by -- is unbound, so
+    # swapping the names approved/rejected between the
+    # values 100/999999 inverted which field each value
+    # fills under an unchanged hash, and flipping a
+    # file part's filename re-labelled the upload the
+    # same way.  RFC 7578 section 4.2 requires the
+    # form-data disposition with name, section 4.3 adds
+    # filename, section 4.6 reserves _charset_.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    fields = (b"--B\r\nContent-Disposition: form-data; "
+              b'name="%s"\r\n\r\n100\r\n--B\r\n'
+              b"Content-Disposition: form-data; "
+              b'name="%s"\r\n\r\n999999\r\n--B--\r\n')
+    for first, second in ((b"approved", b"rejected"),
+                          (b"rejected", b"approved"),
+                          (b"_charset_", b"amount")):
+        _rejects(head + b"Content-Type: multipart/mixed; "
+                 b"boundary=M\r\n\r\n--M\r\n"
+                 b"Content-Type: text/plain\r\n\r\n"
+                 b"body\r\n--M\r\nContent-Type: "
+                 b"multipart/form-data; boundary=B\r\n"
+                 b"\r\n" + fields % (first, second)
+                 + b"--M--\r\n")
+    # Top level, case, and an attachment marking change
+    # nothing -- a form reader keys the same values by
+    # the same unbound names.
+    _rejects(head + b"Content-Type: MULTIPART/FORM-DATA; "
+             b"boundary=B\r\n\r\n"
+             + fields % (b"approved", b"rejected"))
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\n"
+             b"Content-Type: text/plain\r\n\r\nbody\r\n"
+             b"--M\r\nContent-Type: multipart/form-data; "
+             b"boundary=B\r\nContent-Disposition: "
+             b"attachment\r\n\r\n--B\r\n"
+             b"Content-Disposition: form-data; "
+             b'name="upload"; filename="approved.txt"\r\n'
+             b"Content-Type: text/plain\r\n\r\nDATA\r\n"
+             b"--B--\r\n--M--\r\n")
+    # Deliberately unchanged: a name parameter on any
+    # other multipart, where RFC 7578 gives it no
+    # meaning, binds as the unknown parameter it is.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B; name=approved\r\n\r\n"
+        b"--B\r\nContent-Type: text/plain\r\n\r\n"
+        b"body\r\n--B\r\nContent-Type: "
+        b"application/octet-stream\r\n\r\nDATA\r\n"
+        b"--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"DATA"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

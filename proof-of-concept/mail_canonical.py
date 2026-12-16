@@ -443,6 +443,35 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   bind as the unknown parameters they are.  Honest
   cost: clear-signed mail has no FE3 form until a
   future freeze binds the security metadata).
+  No entity is a form (round 186: a
+  ``multipart/form-data`` nested beside a plain body
+  bound its field values as attachment bytes in order,
+  while each part's required ``name`` disposition
+  parameter -- the field name a form reader keys the
+  value by -- is unbound part metadata, so swapping
+  the names ``approved`` and ``rejected`` between the
+  values ``100`` and ``999999`` inverted which field
+  each value fills under an unchanged hash, and
+  flipping a file part's ``filename`` re-labelled the
+  upload the same way; at top level the entity already
+  rejected for want of a body, its ``form-data``
+  dispositions reading as attachment, but nesting
+  beside a plain part slipped it past that guard --
+  although RFC 7578 section 4.2 requires each part to
+  carry a ``form-data`` disposition with a ``name``
+  parameter identifying the field, section 4.3 adds
+  ``filename`` for file fields, and section 4.6 even
+  reserves the field name ``_charset_`` to declare the
+  charset the other values are read in, one unbound
+  name re-reading every value.  The freeze binds a
+  body and attachment bytes, not field names a form
+  reader keys values by, so the entity rejects at any
+  nesting depth, attachment-marked or not.  A ``name``
+  parameter on any other multipart, where RFC 7578
+  gives it no meaning, binds as the unknown parameter
+  it is.  Honest cost: form submissions forwarded as
+  mail have no FE3 form until a future freeze binds
+  the field metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1852,6 +1881,45 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "part role are unbound, so the same bytes "
             "re-label under a different security protocol "
             "or digest under an unchanged hash")
+    if maintype == "multipart/form-data":
+        # Round 186: the entity is a form, not ordinary
+        # mail.  Nested beside a plain body it bound its
+        # field values as attachment bytes in order,
+        # while each part's required name disposition
+        # parameter -- the field name a form reader keys
+        # the value by -- is unbound part metadata
+        # (round 136): swapping the names approved and
+        # rejected between the values 100 and 999999
+        # inverted which field each value fills under an
+        # unchanged hash (probe before the fix: identical
+        # triple both ways), and flipping a file part's
+        # filename re-labelled the upload the same way.
+        # At top level the entity already rejected for
+        # want of a body -- form-data is an unrecognized
+        # disposition, read as attachment (round 175) --
+        # but nesting beside a plain part slipped it
+        # past that guard.  RFC 7578 section 4.2 requires
+        # each part to carry a form-data disposition with
+        # a name parameter identifying the field, section
+        # 4.3 adds filename for file fields, and section
+        # 4.6 reserves the field name _charset_ to declare
+        # the charset the other values are read in, so one
+        # unbound name can re-read every value.  The
+        # freeze binds a body and attachment bytes, not
+        # field names, so the entity rejects at any
+        # nesting depth, marked attachment or not.  A
+        # name parameter on any other multipart, where
+        # RFC 7578 gives it no meaning, binds as the
+        # unknown parameter it is.  Honest cost, recorded:
+        # form submissions forwarded as mail have no FE3
+        # form until a future freeze binds the field
+        # metadata -- binding it here would move hash
+        # inputs under the same tag.
+        raise ValueError(
+            "multipart/form-data entity is a form: its "
+            "field names are unbound, so the same values "
+            "fill different fields under an unchanged "
+            "hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
