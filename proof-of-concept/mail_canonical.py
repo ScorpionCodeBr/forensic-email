@@ -88,7 +88,16 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   alphabetic zone (``UT``/``GMT``, the named US zones, a military
   letter read as ``-0000``), so legacy mail is not made
   unhashable; a missing zone rejects, an instant without one
-  being no instant at all.  The day-of-week name is checked for
+  being no instant at all.  The pivot is for the two-digit
+  form only (round 177): the check keyed on the year's value,
+  so a four-digit ``0099`` was read as 1999 and ``0000`` as
+  2000, although section 3.3's year is ``4*DIGIT`` (1900 or
+  later) and section 4.3's pivot interprets a two- or
+  three-digit year -- readers split between the pivoted and
+  the literal reading, and ``0000`` names no year at all, so
+  a year written with four or more digits and a value below
+  100 rejects; a literal old year (``1899``) still binds as
+  written, having only the one reading.  The day-of-week name is checked for
   spelling, not against the calendar: it is redundant to the
   instant and real senders get it wrong across time zones.
   The msg-id fields must carry msg-ids (round 146):
@@ -1156,9 +1165,32 @@ def _check_date_field(value: str) -> None:
                          "RFC 5322 date-time")
     day, month, year, hour, minute, second, zone = match.groups()
     day, month = int(day), _MONTHS[month.lower()]
-    year = int(year)
-    if year < 100:  # obs-year, RFC 5322 section 4.3 pivot
+    if len(year) == 2:
+        # obs-year, RFC 5322 section 4.3 pivot -- for the
+        # two-digit form only.
+        year = int(year)
         year += 2000 if year < 50 else 1900
+    else:
+        year = int(year)
+        if year < 100:
+            # Round 177: the pivot keyed on value alone, so
+            # a four-digit 0099 was read as 1999 and 0000 as
+            # 2000 (29 Feb 0000 bound as the leap day of
+            # 2000).  Section 3.3's year is 4*DIGIT, 1900 or
+            # later; section 4.3's pivot interprets a two-
+            # or three-digit year.  A sub-100 value written
+            # with four or more digits is therefore read two
+            # ways -- pivoted by readers that key on value,
+            # literal (or rejected, 0000 naming no year) by
+            # readers that key on form -- and the claimed
+            # instant splits by nineteen centuries.  A
+            # literal old year (1899) has the one reading
+            # and still binds as written.
+            raise ValueError(
+                "covered header 'date' year is written with "
+                "four or more digits but below 0100 (the "
+                "section 4.3 pivot is for the two-digit form)")
+
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     month_days = _MONTH_DAYS[month - 1] + (month == 2 and leap)
     if not 1 <= day <= month_days or year < 1:

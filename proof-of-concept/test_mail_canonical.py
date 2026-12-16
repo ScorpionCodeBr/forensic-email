@@ -1262,6 +1262,38 @@ def test_leap_second_sits_at_utc_month_end():
         assert headers["date"] == value.decode("ascii")
 
 
+def test_year_pivot_is_for_the_two_digit_form_only():
+    # Round 177: the section 4.3 pivot keyed on the year's
+    # value, so a four-digit 0099 was read as 1999 and 0000
+    # as 2000 -- 29 Feb 0000 bound as the leap day of 2000,
+    # although 0000 names no year and section 3.3's year is
+    # 4*DIGIT, 1900 or later.  Readers that key on form read
+    # the literal year or reject, splitting the claimed
+    # instant by nineteen centuries.
+    head = b"From: alice@example.org\r\n"
+    for value in (b"15 Dec 0000 10:00:00 +0000",
+                  b"15 Dec 0001 10:00:00 +0000",
+                  b"15 Dec 0099 10:00:00 +0000",
+                  b"29 Feb 0000 10:00:00 +0000",
+                  b"29 Feb 0096 10:00:00 +0000",
+                  b"15 Dec 00099 10:00:00 +0000"):
+        _rejects(head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+    # The two-digit pivot itself binds as before (99 is 1999,
+    # not a leap year; 00 is 2000, which is), and a literal
+    # old year has the one reading and binds as written.
+    for value in (b"15 Dec 99 10:00:00 +0000",
+                  b"29 Feb 00 10:00:00 +0000",
+                  b"15 Dec 1899 10:00:00 +0000",
+                  b"15 Dec 1900 10:00:00 +0000"):
+        _, headers, _ = canonicalize_mail(
+            head + b"Date: " + value + b"\r\n\r\nhello\r\n")
+        assert headers["date"] == value.decode("ascii")
+    _rejects(head + b"Date: 29 Feb 99 10:00:00 +0000"
+             b"\r\n\r\nhello\r\n")
+    _rejects(head + b"Date: 29 Feb 1900 10:00:00 +0000"
+             b"\r\n\r\nhello\r\n")
+
+
 def test_message_line_fits_998_octets():
     # Round 170: rounds 160-169 checked the covered claims'
     # shape and size but never the physical line carrying
