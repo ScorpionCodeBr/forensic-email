@@ -472,6 +472,47 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   it is.  Honest cost: form submissions forwarded as
   mail have no FE3 form until a future freeze binds
   the field metadata).
+  No entity is a voice message (round 187: a
+  ``multipart/voice-message`` nested beside a plain
+  body bound its audio parts as attachment bytes in
+  order, while each part's ``voice`` disposition
+  parameter -- the role a voice reader separates the
+  parts by -- is unbound part metadata, so swapping
+  ``Originator-Spoken-Name`` and ``Voice-Message``
+  between two audio parts re-labelled the spoken
+  name as the primary message and the message as
+  the name under an unchanged hash, and flipping
+  the entity's required ``version`` parameter (or
+  dropping it, which reads as the earlier profile)
+  changed the profile the same bytes claim the
+  same way; at top level an audio-only entity
+  already rejected for want of a body, but nesting
+  beside a plain part, or carrying a ``text/plain``
+  part a voice reader may drop, slipped it past
+  that guard -- although RFC 3801 section 4.3.2
+  requires the disposition field to allow the
+  parsable identification of the parts and defines
+  the ``voice`` values (``Voice-Message``,
+  ``Voice-Message-Notification``,
+  ``Originator-Spoken-Name``,
+  ``Recipient-Spoken-Name``, ``Spoken-Subject``),
+  section 4.4.1 requires ``version`` and makes a
+  conforming reader separate the spoken name and
+  subject from the message, and section 16.2 makes
+  an absent ``version`` the earlier profile, whose
+  positional identification differs.  The freeze
+  binds a body and attachment bytes, not voice
+  roles a reader separates audio by, so the entity
+  rejects at any nesting depth, attachment-marked
+  or not, with or without ``version``.  An audio
+  leaf in a ``mixed`` binds as attachment bytes as
+  before, its content being the presented bytes,
+  and a ``version`` parameter on any other
+  multipart, where RFC 3801 gives it no meaning,
+  binds as the unknown parameter it is.  Honest
+  cost: voice messages forwarded as mail have no
+  FE3 form until a future freeze binds the voice
+  role metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1920,6 +1961,59 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "field names are unbound, so the same values "
             "fill different fields under an unchanged "
             "hash")
+    if maintype == "multipart/voice-message":
+        # Round 187: the entity is a voice message, not
+        # ordinary mail.  Nested beside a plain body it
+        # bound its audio parts as attachment bytes in
+        # order, while each part's voice disposition
+        # parameter -- the role a voice reader separates
+        # the parts by -- is unbound part metadata
+        # (round 136): swapping Originator-Spoken-Name
+        # and Voice-Message between two audio parts
+        # re-labelled the spoken name as the primary
+        # message and the message as the name under an
+        # unchanged hash (probe before the fix:
+        # identical triple and hash both ways, and with
+        # Spoken-Subject/Voice-Message-Notification),
+        # and dropping the entity's required version
+        # parameter, which reads as the earlier
+        # profile, changed the claimed profile the same
+        # way.  At top level an audio-only entity
+        # already rejected for want of a body, but
+        # nesting beside a plain part -- or carrying a
+        # text/plain part a voice reader may drop
+        # (section 4.5.4) -- slipped it past that
+        # guard.  RFC 3801 section 4.3.2 requires the
+        # disposition field to allow the parsable
+        # identification of the parts and defines the
+        # voice values (Voice-Message,
+        # Voice-Message-Notification,
+        # Originator-Spoken-Name,
+        # Recipient-Spoken-Name, Spoken-Subject),
+        # section 4.4.1 requires version and makes a
+        # conforming reader separate the spoken name
+        # and subject from the message, and section
+        # 16.2 makes an absent version the earlier
+        # profile, whose positional identification
+        # differs.  The freeze binds a body and
+        # attachment bytes, not voice roles, so the
+        # entity rejects at any nesting depth, marked
+        # attachment or not, with or without version.
+        # An audio leaf in a mixed binds as attachment
+        # bytes as before, and a version parameter on
+        # any other multipart, where RFC 3801 gives it
+        # no meaning, binds as the unknown parameter
+        # it is.  Honest cost, recorded: voice messages
+        # forwarded as mail have no FE3 form until a
+        # future freeze binds the voice role metadata
+        # -- binding it here would move hash inputs
+        # under the same tag.
+        raise ValueError(
+            "multipart/voice-message entity is a voice "
+            "message: its voice roles and version are "
+            "unbound, so the same audio re-labels as a "
+            "different part of the message under an "
+            "unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or

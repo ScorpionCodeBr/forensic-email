@@ -2027,6 +2027,82 @@ def test_form_data_binds_no_field_names():
     assert attachments == [b"DATA"]
 
 
+def test_voice_message_binds_no_voice_roles():
+    # Round 187: a multipart/voice-message nested
+    # beside a plain body bound its audio parts as
+    # attachment bytes in order, while each part's
+    # voice disposition parameter -- the role a voice
+    # reader separates the parts by -- is unbound, so
+    # swapping Originator-Spoken-Name/Voice-Message
+    # between two audio parts re-labelled the spoken
+    # name as the primary message and the message as
+    # the name under an unchanged hash, and dropping
+    # the required version parameter read as the
+    # earlier profile the same way.  RFC 3801 section
+    # 4.3.2 requires the disposition for parsable
+    # identification and defines the voice values,
+    # section 4.4.1 requires version, section 16.2
+    # makes an absent version the earlier profile.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--V\r\nContent-Type: audio/basic\r\n"
+             b"Content-Disposition: inline; voice=%s\r\n"
+             b"\r\nAUDIONAME\r\n--V\r\n"
+             b"Content-Type: audio/basic\r\n"
+             b"Content-Disposition: inline; voice=%s\r\n"
+             b"\r\nAUDIOAPPROVED100\r\n--V--\r\n")
+    for first, second in (
+            (b"Originator-Spoken-Name", b"Voice-Message"),
+            (b"Voice-Message", b"Originator-Spoken-Name"),
+            (b"Spoken-Subject",
+             b"Voice-Message-Notification")):
+        _rejects(head + b"Content-Type: multipart/mixed; "
+                 b"boundary=M\r\n\r\n--M\r\n"
+                 b"Content-Type: text/plain\r\n\r\n"
+                 b"body\r\n--M\r\nContent-Type: "
+                 b"multipart/voice-message; boundary=V; "
+                 b"version=2.0\r\n\r\n"
+                 + parts % (first, second)
+                 + b"--M--\r\n")
+    # Top level (with a plain part a voice reader may
+    # drop), case, no version, and an attachment
+    # marking change nothing -- a voice reader
+    # separates the same audio by the same unbound
+    # roles.
+    _rejects(head + b"Content-Type: "
+             b"MULTIPART/VOICE-MESSAGE; boundary=V\r\n"
+             b"\r\n--V\r\nContent-Type: text/plain\r\n"
+             b"\r\nbody\r\n"
+             + parts % (b"Originator-Spoken-Name",
+                        b"Voice-Message"))
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\n"
+             b"Content-Type: text/plain\r\n\r\nbody\r\n"
+             b"--M\r\nContent-Type: "
+             b"multipart/voice-message; boundary=V; "
+             b"version=2.0\r\nContent-Disposition: "
+             b"attachment\r\n\r\n"
+             + parts % (b"Originator-Spoken-Name",
+                        b"Voice-Message")
+             + b"--M--\r\n")
+    # Deliberately unchanged: an audio leaf in a
+    # mixed binds as attachment bytes, its content
+    # being the presented bytes, and a version
+    # parameter on any other multipart, where
+    # RFC 3801 gives it no meaning, binds as the
+    # unknown parameter it is.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B; version=2.0\r\n\r\n"
+        b"--B\r\nContent-Type: text/plain\r\n\r\n"
+        b"body\r\n--B\r\nContent-Type: audio/basic\r\n"
+        b"Content-Disposition: inline; "
+        b"voice=Voice-Message\r\n\r\nAUDIO\r\n"
+        b"--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"AUDIO"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
