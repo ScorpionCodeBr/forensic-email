@@ -690,18 +690,20 @@ def _address_segments(text: str) -> list:
 
     Comments and encoded-words are removed first (neither is a
     mailbox: a comment is CFWS, an encoded-word is phrase text).
-    Commas inside a quoted-string, angle brackets or a group
-    (between its ``:`` and ``;``) do not separate addresses.
+    Commas inside a quoted-string, angle brackets, a domain
+    literal or a group (between its ``:`` and ``;``) do not
+    separate addresses; a colon inside a domain literal
+    (``alice@[IPv6:::1]``, round 162) opens no group either.
     """
     text = _outside_comments(_ENCODED_WORD.sub(" ", text))
     segments, current = [], []
     in_quote = escaped = in_group = False
-    angle = 0
+    angle = bracket = 0
     for char in text:
         if escaped:
             current.append(char)
             escaped = False
-        elif char == "\\" and in_quote:
+        elif char == "\\" and (in_quote or bracket):
             current.append(char)
             escaped = True
         elif in_quote:
@@ -710,6 +712,14 @@ def _address_segments(text: str) -> list:
                 in_quote = False
         elif char == '"':
             in_quote = True
+            current.append(char)
+        elif char == "[":
+            bracket += 1
+            current.append(char)
+        elif char == "]":
+            bracket = max(0, bracket - 1)
+            current.append(char)
+        elif bracket:
             current.append(char)
         elif char == "<":
             angle += 1
@@ -739,18 +749,55 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         # no claim either way; the field as a whole must still
         # yield a mailbox or group somewhere.
         return True
-    if allow_group and re.match(r"^[^:;]+:.*;$", segment):
+    # Round 162: ":" and ";" are group delimiters, nothing
+    # else.  Rounds 144/160/161 checked the mailbox and its
+    # brackets but never the group punctuation, so a group in
+    # ``from`` (which admits none), an unterminated group
+    # (``team: alice@example.org``), a doubled terminator
+    # (``team: alice@example.org;;``, eaten by rstrip), a
+    # doubled colon, and a stray ``;``/``:`` beside a bare
+    # mailbox all bound -- readers left to disagree whether
+    # the claim is a group, a mailbox, or neither.  Structural
+    # delimiters are those outside quoted-strings and domain
+    # literals (comments and encoded-words are already removed
+    # by ``_address_segments``); a segment carries either
+    # exactly the one ``:`` ... ``;`` pair of a group in
+    # ``to``/``cc`` -- display-name first, terminator last --
+    # or none at all.
+    delimiters = []
+    in_quote = escaped = False
+    bracket = 0
+    for index, char in enumerate(segment):
+        if escaped:
+            escaped = False
+        elif char == "\\" and (in_quote or bracket):
+            escaped = True
+        elif in_quote:
+            if char == '"':
+                in_quote = False
+        elif char == '"':
+            in_quote = True
+        elif char == "[":
+            bracket += 1
+        elif char == "]":
+            bracket = max(0, bracket - 1)
+        elif not bracket and char in ":;":
+            delimiters.append((index, char))
+    if delimiters:
+        if not allow_group or [c for _, c in delimiters] != \
+                [":", ";"] or delimiters[1][0] != len(segment) - 1:
+            return False
         # group = display-name ":" [mailbox-list] ";" -- the
         # empty group (undisclosed-recipients:;) is legitimate,
         # but a non-empty mailbox-list must carry mailboxes,
         # not phrases (team: Alice; is phrase-only inside).
-        inner = segment.partition(":")[2].rstrip(";").strip(" \t")
+        colon = delimiters[0][0]
+        inner = segment[colon + 1:-1].strip(" \t")
         # Round 161: the group display name is phrase text; a
         # stray angle bracket in it is the same unbalanced
         # bracket the mailbox check below rejects.
-        name = re.sub(r'"(?:\\.|[^"\\])*"', "q",
-                      segment.partition(":")[0])
-        if "<" in name or ">" in name:
+        name = re.sub(r'"(?:\\.|[^"\\])*"', "q", segment[:colon])
+        if not name.strip(" \t") or "<" in name or ">" in name:
             return False
         return not inner or all(
             _segment_has_mailbox(s, False)

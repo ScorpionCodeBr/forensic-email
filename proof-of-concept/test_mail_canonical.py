@@ -1009,6 +1009,41 @@ def test_angle_brackets_must_form_one_balanced_pair():
     assert headers["from"].endswith("<alice@[127.0.0.1]> (the author)")
 
 
+def test_group_delimiters_must_form_one_group():
+    # Round 162: ":" and ";" are group delimiters and nothing
+    # else, but rounds 144/160/161 never looked at them, so a
+    # group in From (which admits none), an unterminated or
+    # doubled group, and a stray delimiter beside a bare
+    # mailbox bound -- readers left to disagree whether the
+    # claim is a group, a mailbox, or neither.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"team: alice@example.org;",
+                  b"alice@example.org;",
+                  b"Alice: alice@example.org",
+                  b"; alice@example.org"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: team: alice@example.org",
+                  b"To: team: alice@example.org;;",
+                  b"To: team:: alice@example.org;",
+                  b"To: outer: inner: alice@example.org;;",
+                  b"To: : alice@example.org;",
+                  b"To: team: alice@example.org; bob@example.org",
+                  b"Cc: alice@example.org;"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # One well-formed group binds as before, as do delimiters
+    # inside a quoted display name, a comment or a domain
+    # literal -- including a literal in a recipient list.
+    _, headers, _ = canonicalize_mail(
+        b'From: "a:b" <alice@[IPv6:::1]> (x;y)\r\n'
+        b'To: "team: x": bob@example.net, '
+        b'carol@[IPv6:::1];, dave@example.org\r\n'
+        b"Cc: undisclosed-recipients:;\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["cc"] == "undisclosed-recipients:;"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
