@@ -725,6 +725,39 @@ def test_hangul_fillers_reject():
     assert headers["subject"] == "\uac00"
 
 
+
+def test_default_ignorable_structural_format_rejects():
+    # Round 153: hieroglyph/shorthand/musical format controls
+    # (Cf), the combining grapheme joiner and the deprecated
+    # Khmer inherent vowels (Mn) are default-ignorable layout
+    # instructions with no glyph of their own -- they bound a
+    # hidden alphabet inside an apparently plain claim after
+    # rounds 147-152 closed the rest of the invisible space.
+    # Script marks that render or are load-bearing bind.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for cp in (0x13430, 0x13436, 0x1343F, 0x1BCA0, 0x1BCA3,
+               0x1D173, 0x1D17A, 0x034F, 0x17B4, 0x17B5):
+        _rejects(subject("pay" + chr(cp) + "now"))
+    _rejects(subject("approved\u034f\u1d173"))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\u034f".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    # Load-bearing/rendering script marks bind as written:
+    # Arabic letter mark, Syriac abbreviation mark, Mongolian
+    # vowel separator, variation selector, soft hyphen.
+    for good in ("a\u061cb", "a\u070fb", "a\u180eb",
+                 "a\ufe0fb", "a\u00adb", "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

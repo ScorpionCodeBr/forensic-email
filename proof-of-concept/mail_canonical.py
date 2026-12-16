@@ -132,7 +132,15 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   yet they render blank -- a placeholder with no glyph of
   its own bound hidden data inside an apparently plain or
   space-separated claim; real Hangul syllables and jamo
-  bind as written).
+  bind as written), and the remaining default-ignorable
+  structural format (round 153: Egyptian hieroglyph format
+  controls U+13430-U+1343F, shorthand format U+1BCA0-U+1BCA3,
+  musical begin/end format U+1D173-U+1D17A, the combining
+  grapheme joiner U+034F and the deprecated Khmer inherent
+  vowels U+17B4/U+17B5 -- layout instructions with no glyph
+  of their own in a header claim, binding a hidden alphabet
+  no reader sees; script marks that render or are load-
+  bearing in an orthography bind as written).
   Values are
   NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
@@ -444,6 +452,38 @@ def _checked_header_text(text: str) -> str:
            for c in text):
         raise ValueError("decoded header value carries a Hangul "
                          "filler")
+    # Round 153: the remaining default-ignorable structural
+    # format.  Rounds 147-149 rejected the invisible format
+    # around U+2000-U+206F and the tags, but three later
+    # format blocks still bound: Egyptian hieroglyph format
+    # controls (U+13430-U+1343F: joiners, insert-at, overlay,
+    # segment/enclosure begin/end), shorthand format
+    # (U+1BCA0-U+1BCA3: overlap, step) and musical begin/end
+    # format (U+1D173-U+1D17A: beam, tie, slur, phrase) --
+    # category Cf layout instructions for two-dimensional
+    # notation, with no glyph of their own in a one-line
+    # header claim.  Two invisible marks bound with them:
+    # the combining grapheme joiner U+034F (Mn, default
+    # ignorable, affects only grapheme segmentation) and
+    # the Khmer inherent vowels U+17B4/U+17B5 (Mn, deprecated
+    # since Unicode 4.0, render as nothing).  Together a
+    # 31-symbol hidden alphabet inside an apparently plain
+    # claim -- the rounds 147-152 defect in notation dress.
+    # No header claim is hieroglyph quadrat layout, shorthand
+    # positioning or musical beaming, and none needs a
+    # grapheme joiner or a deprecated inherent vowel.
+    # Script marks that render or are load-bearing in an
+    # orthography (Arabic/Syriac/Kaithi format marks, the
+    # Mongolian vowel separator, variation selectors) bind
+    # as written, as rounds 147/148 already decided.
+    if any(0x13430 <= ord(c) <= 0x1343F
+           or 0x1BCA0 <= ord(c) <= 0x1BCA3
+           or 0x1D173 <= ord(c) <= 0x1D17A
+           or ord(c) in (0x034F, 0x17B4, 0x17B5)
+           for c in text):
+        raise ValueError("decoded header value carries a "
+                         "default-ignorable structural format "
+                         "control")
     return unicodedata.normalize("NFC", text)
 
 
