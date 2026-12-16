@@ -1761,6 +1761,57 @@ def test_partial_fragment_binds_no_whole():
     assert attachments == [b"approved"]
 
 
+def test_report_roles_bind_nothing():
+    # Round 183: a multipart/report bound like a mixed --
+    # human part as the body, machine part as attachment
+    # bytes -- while its required report-type parameter is
+    # unbound, so flipping it from delivery-status to
+    # disposition-notification or feedback-report
+    # re-labelled a delivery failure as a read receipt or
+    # an abuse report under an unchanged hash.  RFC 6522
+    # section 3: report-type is required, identifies the
+    # type of report and the subtype of the second part,
+    # and the roles are fixed in order (human-readable,
+    # machine-parsable, optionally the returned message).
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--B\r\nContent-Type: text/plain\r\n\r\n"
+             b"denied\r\n--B\r\nContent-Type: "
+             b"message/delivery-status\r\n\r\napproved\r\n"
+             b"--B--\r\n")
+    for report_type in (b"delivery-status",
+                        b"disposition-notification",
+                        b"feedback-report"):
+        _rejects(head + b"Content-Type: multipart/report; "
+                 b"boundary=B; report-type=" + report_type
+                 + b"\r\n\r\n" + parts)
+    # Without the required parameter readers guess the
+    # type from the second part or treat it as mixed, so
+    # it rejects too; case, nesting and an attachment
+    # marking change nothing -- a mail program acts on
+    # the same unbound roles.
+    _rejects(head + b"Content-Type: MULTIPART/REPORT; "
+             b"boundary=B\r\n\r\n" + parts)
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\nContent-Type: "
+             b"text/plain\r\n\r\ndenied\r\n--M\r\n"
+             b"Content-Type: multipart/report; boundary=B; "
+             b"report-type=delivery-status\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + parts + b"--M--\r\n")
+    # Deliberately unchanged: a message/delivery-status
+    # leaf in a mixed binds as attachment bytes as before
+    # -- its content is the presented bytes -- and a
+    # report-type parameter on any other multipart, where
+    # RFC 6522 gives it no meaning, binds as the unknown
+    # parameter it is.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; boundary=B; "
+        b"report-type=delivery-status\r\n\r\n" + parts)
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

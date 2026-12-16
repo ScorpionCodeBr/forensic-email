@@ -366,6 +366,32 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   and an ``id``/``number``/``total`` parameter on any
   other type, where RFC 2046 gives it no meaning, binds
   as the unknown parameter it is).
+  No entity is an administrative report (round 183: a
+  ``multipart/report`` bound like a ``mixed`` -- human
+  part as the body, machine part as attachment bytes --
+  while its required ``report-type`` parameter, unbound
+  part metadata, said what the machine part means, so
+  flipping it from ``delivery-status`` to
+  ``disposition-notification`` or ``feedback-report``
+  re-labelled a delivery failure as a read receipt or an
+  abuse report under an unchanged hash, the second
+  part's own type being unbound metadata too -- although
+  RFC 6522 section 3 requires ``report-type``, makes it
+  identify the type of report and the subtype of the
+  second part, and fixes the roles in order: a
+  human-readable part, a machine-parsable account of the
+  reported handling event, and optionally the returned
+  message.  The freeze binds a body and attachment
+  bytes, not role labels a mail program acts on, so a
+  report entity rejects at any nesting depth,
+  attachment-marked or not, with or without the
+  parameter -- without it readers guess the type from
+  the second part or treat the entity as ``mixed``.  A
+  ``message/delivery-status`` leaf in a ``mixed`` binds
+  as attachment bytes as before, its content being the
+  presented bytes, and a ``report-type`` parameter on
+  any other multipart, where RFC 6522 gives it no
+  meaning, binds as the unknown parameter it is).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1689,6 +1715,40 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "it are unbound and the remaining fragments are "
             "not in the presented bytes, so nothing binds "
             "the reassembled message")
+    if maintype == "multipart/report":
+        # Round 183: the entity is an administrative
+        # report, not ordinary mail.  It bound like a
+        # mixed -- human part as the body, machine part
+        # as attachment bytes -- while the required
+        # report-type parameter is unbound part metadata
+        # (round 136): flipping it from delivery-status
+        # to disposition-notification or feedback-report
+        # re-labelled a delivery failure as a read
+        # receipt or an abuse report under an unchanged
+        # hash, the second part's own type being unbound
+        # metadata too, so the pair flips together
+        # unseen.  RFC 6522 section 3 requires
+        # report-type, makes it identify the type of
+        # report and the subtype of the second part, and
+        # fixes the roles in order -- human-readable,
+        # machine-parsable account of the reported
+        # handling event, optionally the returned
+        # message -- labels mail programs act on
+        # automatically.  The freeze binds a body and
+        # attachment bytes, not those role labels, so the
+        # entity rejects at any nesting depth, marked
+        # attachment or not, with or without the
+        # parameter (without it readers guess the type
+        # from the second part or treat it as mixed).
+        # A message/delivery-status leaf in a mixed binds
+        # as attachment bytes as before, and report-type
+        # on any other multipart binds as the unknown
+        # parameter it is.
+        raise ValueError(
+            "multipart/report entity is an administrative "
+            "report: its report-type parameter and part "
+            "roles are unbound, so the same bytes re-label "
+            "as a different report under an unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
