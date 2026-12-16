@@ -35,7 +35,7 @@ Essa parte é tão importante quanto a proposta:
 - **Não prova que o conteúdo é verdadeiro.** Só prova que não foi alterado depois de assinado. Uma mentira assinada e ancorada continua sendo mentira.
 - **Não conserta o passado.** Um e-mail de 2010 sem essas proteções continua sem prova — não dá para criar prova retroativa. Para e-mail antigo, o que existe é uma tabela de corroboração: o que reforça ou enfraquece a credibilidade dele.
 - **Não impede coerção.** Se alguém tomar o dispositivo ou obrigar a pessoa a assinar, a criptografia não salva. E quem fabrica uma acusação pode simplesmente não ativar o modo — o e-mail comum continua existindo e sendo aceito.
-- **Não prova autoria sozinha.** O hash prova o conteúdo, a âncora prova o tempo, a assinatura prova quem tinha a chave — só as três juntas chegam perto de "essa pessoa assinou esse conteúdo nessa época".
+- **Não prova autoria.** O hash prova o conteúdo, a âncora prova o tempo, e a assinatura prova apenas que quem detinha a chave assinou — um terceiro com a senha ou a chave produz assinatura idêntica. A autoria por uma pessoa específica continua sendo inferência, afastável por prova de que a chave foi compartilhada, vazou ou foi roubada.
 
 ## Onde o projeto está
 

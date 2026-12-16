@@ -35,7 +35,7 @@ This part matters as much as the proposal:
 - **It does not prove the content is true.** It only proves the content was not altered after it was signed. A signed and anchored lie is still a lie.
 - **It does not fix the past.** An email from 2010 without these protections still has no proof — proof cannot be created retroactively. For old mail, what exists is a corroboration table: what strengthens or weakens its credibility.
 - **It does not stop coercion.** If someone seizes the device or forces the person to sign, cryptography does not save them. And someone fabricating an accusation can simply not turn the mode on — ordinary email keeps existing and being accepted.
-- **It does not prove authorship alone.** The hash proves the content, the anchor proves the time, the signature proves who held the key — only all three together get close to "this person signed this content at this time".
+- **It does not prove authorship.** The hash proves the content, the anchor proves the time, and the signature proves only that whoever held the key signed — a third party with the password or key produces an identical signature. Authorship by a specific person remains an inference, rebuttable by evidence the key was shared, leaked, or stolen.
 
 ## Where the project stands
 
