@@ -392,6 +392,22 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   presented bytes, and a ``report-type`` parameter on
   any other multipart, where RFC 6522 gives it no
   meaning, binds as the unknown parameter it is).
+  A ``multipart/parallel`` offers no first body (round
+  184: two ``text/plain`` parts bound the first as the
+  body and the second as attachment bytes, and swapping
+  them swapped the bound body -- although RFC 2046
+  section 5.1.6 makes the parts intended to be viewed
+  simultaneously and their order not significant, so the
+  exhibit is the same co-equal pair either way and
+  ``first`` is an accident of presentation, not a reading
+  a conforming reader shares.  More than one direct part
+  of a parallel entity carrying a non-attachment
+  ``text/plain`` leaf therefore rejects, counted per
+  direct part as in round 179; a single plain part binds
+  as before, as do two plain parts of a ``mixed`` (whose
+  order is the presentation order), one parallel part
+  that is itself a ``mixed`` of two plain leaves, and a
+  later plain part marked attachment).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1870,6 +1886,30 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
                    for leaf in part_leaves):
                 plain_parts += 1
             out.extend(part_leaves)
+        if maintype == "multipart/parallel" and plain_parts > 1:
+            # Round 184: a parallel entity has no first body.
+            # Two text/plain parts bound the first as the body
+            # and the second as attachment bytes, and swapping
+            # them swapped the bound body -- although RFC 2046
+            # section 5.1.6 intends the parts to be viewed
+            # simultaneously and makes their order not
+            # significant: the exhibit is the same co-equal
+            # pair either way, so which text is "the body" is
+            # an accident of presentation order, not a reading
+            # conforming readers share, and one exhibit had
+            # two hashes.  Counted per direct part, and
+            # attachment-marked plain leaves do not compete,
+            # as in round 179: a single plain part binds, two
+            # plain parts of a mixed bind (their order is the
+            # presentation order), one parallel part that is
+            # itself a mixed of two plain leaves binds, and a
+            # later plain part marked attachment binds as
+            # attachment bytes as before.
+            raise ValueError(
+                "multipart/parallel carries more than one "
+                "part with a text/plain leaf: the parts are "
+                "viewed simultaneously and their order is "
+                "not significant, so no unambiguous body")
         if maintype == "multipart/alternative" and plain_parts > 1:
             # Round 179: an alternative offers one body, not
             # two.  The first text/plain leaf bound as the
