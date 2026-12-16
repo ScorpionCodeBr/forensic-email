@@ -196,7 +196,16 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   it, and NUL/BEL/DEL/C1 are stripped or replaced by readers, so
   the exhibited body was not the bound body.  Tab and the line/
   page structure RFC 5322 section 3.5 text admits (VT, FF) bind
-  as written; other leaves stay raw attachment bytes.
+  as written; other leaves stay raw attachment bytes.  The body
+  likewise carries no bidi/invisible format (round 155, the
+  rounds 147-149 set): embeddings/overrides/isolates reorder the
+  exhibited body, tag characters carry a hidden second text,
+  and U+FEFF/U+2060, interlinear annotation, deprecated format
+  and invisible math operators hide inside it.  Implicit bidi,
+  directional marks, joiners, variation selectors and the soft
+  hyphen bind as written, as do the body contents rounds
+  150-153 deliberately left (private-use quotation, Unicode
+  line separators, notation format).
 
 What this does not prove: that the raw bytes presented are the bytes
 any server ever saw.  Canonicalization makes one presented message
@@ -1014,6 +1023,38 @@ def canonicalize_mail(raw: bytes):
                 raise ValueError("body text carries a "
                                  "display-rewriting control "
                                  "character")
+            # Round 155: the same defect in Unicode format.
+            # Round 154 rejected the body's display-rewriting
+            # controls, but explicit bidi formatting still
+            # reordered the exhibited body (Trojan Source:
+            # "pay <RLO>txt.exe" exhibits with its tail
+            # reversed), tag characters still carried a whole
+            # hidden second text mirroring ASCII invisibly,
+            # and U+FEFF (a leading BOM exhibits as nothing yet
+            # hashes differently from no BOM), U+2060,
+            # interlinear annotation, deprecated format
+            # controls and invisible math operators still hid
+            # inside an apparently plain body -- the rounds
+            # 147-149 header set, in the main exhibit.  The
+            # implicit bidi algorithm renders RTL body text
+            # without explicit formatting, so rejecting it
+            # costs no legitimate script its body; directional
+            # marks, joiners (emoji ZWJ sequences), variation
+            # selectors and the soft hyphen bind as written.
+            # Body contents rounds 150-153 deliberately left
+            # -- private-use quotation, Unicode line/paragraph
+            # separators, hieroglyph/shorthand/musical notation
+            # format -- still bind: a body may quote or be
+            # such notation, which a header claim may not.
+            if any(0x202A <= ord(c) <= 0x202E
+                   or 0x2060 <= ord(c) <= 0x206F
+                   or ord(c) == 0xFEFF
+                   or ord(c) == 0xE0001
+                   or 0xE0020 <= ord(c) <= 0xE007F
+                   or 0xFFF9 <= ord(c) <= 0xFFFB
+                   for c in body_text):
+                raise ValueError("body text carries a bidi or "
+                                 "invisible format control")
         else:
             attachments.append(data)
     if body_text is None:

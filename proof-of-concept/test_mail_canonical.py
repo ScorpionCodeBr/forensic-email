@@ -783,6 +783,35 @@ def test_body_display_rewriting_controls_reject():
         body, _, _ = canonicalize_mail(mail(good))
         assert body == good
 
+def test_body_bidi_and_invisible_format_reject():
+    # Round 155: round 154 closed display-rewriting controls in
+    # the body, but explicit bidi formatting still reordered the
+    # exhibited body and tag characters still carried a hidden
+    # second text -- the rounds 147-149 header defect in the
+    # main exhibit.  Implicit RTL, marks, joiners, variation
+    # selectors and deliberately-left body contents bind.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\n")
+    def mail(body):
+        return head + base64.b64encode(body.encode()) + b"\r\n"
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "DENIED")
+    for bad in ("pay \u202etxt.exe approved", "a\u202ab",
+                "a\u2066b\u2069", "approved" + hidden,
+                "\ufeffapproved", "ap\u2060proved",
+                "3\u20611/2", "a\ufff9b\ufffab\ufffbc",
+                "a\u206ab"):
+        _rejects(mail(bad))
+    for good in ("\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd",
+                 "a\u200eb", "a\u061cb",
+                 "\U0001F468\u200d\U0001F469\u200d\U0001F467",
+                 "a\ufe0fb", "a\u00adb", "a\ue000b",
+                 "line\u2028break", "caf\u00e9 \u2014 ok"):
+        body, _, _ = canonicalize_mail(mail(good))
+        assert body == good
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
