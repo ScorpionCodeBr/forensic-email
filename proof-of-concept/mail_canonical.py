@@ -408,6 +408,41 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   order is the presentation order), one parallel part
   that is itself a ``mixed`` of two plain leaves, and a
   later plain part marked attachment).
+  No entity is a security multipart (round 185: a
+  ``multipart/signed`` bound like a ``mixed`` -- signed
+  text as the body, signature bytes as an attachment --
+  while its required ``protocol`` and ``micalg``
+  parameters and the signature part's own type are
+  unbound part metadata, so flipping them from
+  ``application/pgp-signature``/``pgp-sha256`` to
+  ``application/pkcs7-signature``/``sha-256``, or the
+  digest alone to ``pgp-sha1``, re-labelled which
+  security protocol and digest a reader verifies the
+  same bytes under, hash unchanged; and a
+  ``multipart/encrypted`` nested beside a plain body
+  bound its control part and ciphertext as attachment
+  bytes while flipping ``protocol`` re-labelled the
+  decryption, the plaintext a key-holding reader
+  exhibits never being in the presented bytes at all --
+  although RFC 1847 section 2 gives each subtype
+  exactly two parts, one protected data and one control
+  information whose type and contents the required
+  ``protocol`` parameter determines, section 2.1 also
+  requiring ``micalg`` and labelling the second part by
+  ``protocol``.  The freeze binds a body and attachment
+  bytes, not security-protocol labels a mail program
+  verifies or decrypts by, so either entity rejects at
+  any nesting depth, attachment-marked or not, with or
+  without the parameters -- without them readers guess
+  the protocol from the control part or treat the
+  entity as ``mixed``.  A signature or ciphertext leaf
+  in a ``mixed`` binds as attachment bytes as before,
+  its content being the presented bytes, and
+  ``protocol``/``micalg`` parameters on any other
+  multipart, where RFC 1847 gives them no meaning,
+  bind as the unknown parameters they are.  Honest
+  cost: clear-signed mail has no FE3 form until a
+  future freeze binds the security metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1765,6 +1800,58 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "report: its report-type parameter and part "
             "roles are unbound, so the same bytes re-label "
             "as a different report under an unchanged hash")
+    if maintype in ("multipart/signed",
+                    "multipart/encrypted"):
+        # Round 185: the entity is a security multipart,
+        # not ordinary mail.  A multipart/signed bound
+        # like a mixed -- signed text as the body,
+        # signature bytes as attachment bytes -- while
+        # its required protocol and micalg parameters are
+        # unbound part metadata (round 136): flipping
+        # them from application/pgp-signature/pgp-sha256
+        # to application/pkcs7-signature/sha-256, or the
+        # digest alone to pgp-sha1, re-labelled which
+        # security protocol and digest a reader verifies
+        # the same bytes under, the signature part's own
+        # type being unbound metadata too, so the set
+        # flips together unseen (probe before the fix:
+        # identical triple all three ways).  A
+        # multipart/encrypted nested beside a plain body
+        # bound its control part and ciphertext as
+        # attachment bytes while flipping protocol
+        # re-labelled the decryption the same way, and
+        # the plaintext a key-holding reader exhibits
+        # was never in the presented bytes at all.  RFC
+        # 1847 section 2 gives each subtype exactly two
+        # parts -- protected data and control information
+        # whose type and contents the required protocol
+        # parameter determines, control second for
+        # signed and first for encrypted -- and section
+        # 2.1 also requires micalg, the second part
+        # labelled according to protocol.  The freeze
+        # binds a body and attachment bytes, not
+        # security-protocol labels a mail program
+        # verifies or decrypts by, so either entity
+        # rejects at any nesting depth, marked
+        # attachment or not, with or without the
+        # parameters (without them readers guess the
+        # protocol from the control part or treat the
+        # entity as mixed).  A signature or ciphertext
+        # leaf in a mixed binds as attachment bytes as
+        # before, its content being the presented bytes,
+        # and protocol/micalg on any other multipart,
+        # where RFC 1847 gives them no meaning, bind as
+        # the unknown parameters they are.  Honest cost,
+        # recorded: clear-signed mail has no FE3 form
+        # until a future freeze binds the security
+        # metadata -- binding it here would move hash
+        # inputs under the same tag.
+        raise ValueError(
+            f"{maintype} entity is a security multipart: "
+            "its protocol/micalg parameters and control-"
+            "part role are unbound, so the same bytes "
+            "re-label under a different security protocol "
+            "or digest under an unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or

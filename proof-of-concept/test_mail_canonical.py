@@ -1885,6 +1885,89 @@ def test_parallel_offers_no_first_body():
     assert attachments == [b"approved"]
 
 
+def test_security_multiparts_bind_no_protocol():
+    # Round 185: a multipart/signed bound like a mixed
+    # -- signed text as the body, signature bytes as an
+    # attachment -- while its required protocol/micalg
+    # parameters and the signature part's type are
+    # unbound, so flipping them re-labelled which
+    # security protocol and digest a reader verifies
+    # the same bytes under, hash unchanged; a nested
+    # multipart/encrypted bound control+ciphertext as
+    # attachment bytes the same way, its exhibited
+    # plaintext never in the presented bytes.  RFC 1847
+    # section 2: exactly two parts, protected data and
+    # control information whose type/contents the
+    # required protocol determines; section 2.1 also
+    # requires micalg.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    signed_parts = (
+        b"--B\r\nContent-Type: text/plain\r\n\r\n"
+        b"approved\r\n--B\r\nContent-Type: %s\r\n\r\n"
+        b"SIGBYTES\r\n--B--\r\n")
+    for proto, micalg, sigtype in (
+            (b"application/pgp-signature", b"pgp-sha256",
+             b"application/pgp-signature"),
+            (b"application/pkcs7-signature", b"sha-256",
+             b"application/pkcs7-signature"),
+            (b"application/pgp-signature", b"pgp-sha1",
+             b"application/pgp-signature")):
+        _rejects(head + b"Content-Type: multipart/signed; "
+                 b"boundary=B; protocol=\"" + proto
+                 + b"\"; micalg=" + micalg + b"\r\n\r\n"
+                 + signed_parts % sigtype)
+    enc_parts = (
+        b"--B\r\nContent-Type: application/pgp-encrypted"
+        b"\r\n\r\nVersion: 1\r\n--B\r\nContent-Type: "
+        b"application/octet-stream\r\n\r\nCIPHERTEXT\r\n"
+        b"--B--\r\n")
+    _rejects(head + b"Content-Type: multipart/encrypted; "
+             b"boundary=B; "
+             b"protocol=\"application/pgp-encrypted\""
+             b"\r\n\r\n" + enc_parts)
+    # Without the required parameters readers guess the
+    # protocol from the control part or treat the entity
+    # as mixed, so it rejects too; case, nesting and an
+    # attachment marking change nothing -- a mail
+    # program verifies/decrypts by the same unbound
+    # labels.
+    _rejects(head + b"Content-Type: MULTIPART/SIGNED; "
+             b"boundary=B\r\n\r\n"
+             + signed_parts % b"application/pgp-signature")
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\nContent-Type: "
+             b"text/plain\r\n\r\nsee attached\r\n--M\r\n"
+             b"Content-Type: multipart/encrypted; "
+             b"boundary=B; "
+             b"protocol=\"application/pgp-encrypted\"\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + enc_parts + b"--M--\r\n")
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\nContent-Type: "
+             b"text/plain\r\n\r\nbody\r\n--M\r\n"
+             b"Content-Type: multipart/signed; "
+             b"boundary=B; "
+             b"protocol=\"application/pgp-signature\"; "
+             b"micalg=pgp-sha256\r\n\r\n"
+             + signed_parts % b"application/pgp-signature"
+             + b"--M--\r\n")
+    # Deliberately unchanged: a signature leaf in a
+    # mixed binds as attachment bytes as before -- its
+    # content is the presented bytes -- and
+    # protocol/micalg on any other multipart, where
+    # RFC 1847 gives them no meaning, bind as the
+    # unknown parameters they are.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B; "
+        b"protocol=\"application/pgp-signature\"; "
+        b"micalg=pgp-sha256\r\n\r\n"
+        + signed_parts % b"application/pgp-signature")
+    assert body.strip() == "approved"
+    assert attachments == [b"SIGBYTES"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
