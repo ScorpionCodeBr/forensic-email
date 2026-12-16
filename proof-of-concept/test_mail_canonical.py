@@ -2103,6 +2103,63 @@ def test_voice_message_binds_no_voice_roles():
     assert attachments == [b"AUDIO"]
 
 
+def test_multilingual_binds_no_language_labels():
+    # Round 188: a multipart/multilingual bound its
+    # preface -- the part a conforming reader ignores
+    # -- as the body and its language parts as
+    # attachment bytes, while each part's
+    # Content-Language field is unbound, so swapping
+    # en/pt between two versions changed which one a
+    # reader of either language is shown under an
+    # unchanged hash, and zxx re-labelled a part the
+    # language-independent fallback the same way.
+    # RFC 8255 section 2 makes selection turn on
+    # Content-Language, section 3.1 makes the preface
+    # a non-conforming-reader fallback, section 3.2
+    # requires the field on language parts, section
+    # 3.3 reserves zxx, section 4 exhibits one match.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--V\r\nContent-Type: text/plain\r\n"
+             b"\r\npreface\r\n--V\r\n"
+             b"Content-Type: message/rfc822\r\n"
+             b"Content-Language: %s\r\n\r\n"
+             b"Subject: A\r\n\r\napproved 100\r\n"
+             b"--V\r\nContent-Type: message/rfc822\r\n"
+             b"Content-Language: %s\r\n\r\n"
+             b"Subject: B\r\n\r\nrejected 999999\r\n"
+             b"--V--\r\n")
+    for first, second in ((b"en", b"pt"), (b"pt", b"en"),
+                          (b"zxx", b"en")):
+        _rejects(head + b"Content-Type: "
+                 b"multipart/multilingual; boundary=V"
+                 b"\r\n\r\n" + parts % (first, second))
+    # Nesting beside a plain body, case, and an
+    # attachment marking change nothing -- a
+    # multilingual reader selects the same versions
+    # by the same unbound labels.
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\n"
+             b"Content-Type: text/plain\r\n\r\nbody\r\n"
+             b"--M\r\nContent-Type: "
+             b"MULTIPART/MULTILINGUAL; boundary=V\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + parts % (b"en", b"pt") + b"--M--\r\n")
+    # Deliberately unchanged: a Content-Language
+    # field on an ordinary part binds as before, its
+    # content being the presented bytes.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n--B\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"Content-Language: pt\r\n\r\nbody\r\n"
+        b"--B\r\nContent-Type: application/octet-stream"
+        b"\r\nContent-Language: en\r\n\r\nDATA\r\n"
+        b"--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"DATA"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

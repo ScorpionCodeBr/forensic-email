@@ -513,6 +513,35 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   cost: voice messages forwarded as mail have no
   FE3 form until a future freeze binds the voice
   role metadata).
+  No entity is multilingual (round 188: a
+  ``multipart/multilingual`` bound its preface -- the
+  part a conforming reader ignores -- as the body and
+  its language parts as attachment bytes, while each
+  part's ``Content-Language`` field, the label the
+  reader selects the exhibited version by, is unbound
+  part metadata, so swapping ``en`` and ``pt`` between
+  two versions changed which one a reader of either
+  language is shown under an unchanged hash, and
+  marking a part ``zxx`` re-labelled it the
+  language-independent fallback the same way --
+  although RFC 8255 section 2 makes selection turn on
+  ``Content-Language`` (and optionally
+  ``Content-Translation-Type``) rather than part order,
+  section 3.1 makes the preface a fallback for
+  non-conforming readers that a conforming one ignores,
+  section 3.2 requires every language part to carry
+  ``Content-Language``, section 3.3 reserves ``zxx``
+  for the language-independent part, and section 4
+  has the reader exhibit the single best language
+  match.  The freeze binds a body and attachment
+  bytes, not language labels a reader selects by, so
+  the entity rejects at any nesting depth,
+  attachment-marked or not.  A ``Content-Language``
+  field on an ordinary part binds as the unbound
+  metadata it has always been, the part's content
+  being the presented bytes.  Honest cost:
+  multilingual mail has no FE3 form until a future
+  freeze binds the language metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -2014,6 +2043,48 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "unbound, so the same audio re-labels as a "
             "different part of the message under an "
             "unchanged hash")
+    if maintype == "multipart/multilingual":
+        # Round 188: the entity offers one message in
+        # several languages, and the reader exhibits
+        # exactly one version.  The preface bound as
+        # the body -- the part RFC 8255 section 3.1
+        # says a conforming reader ignores, a fallback
+        # for non-conforming ones -- and the language
+        # parts as attachment bytes in order, while
+        # each part's Content-Language field, the
+        # label selection turns on, is unbound part
+        # metadata (round 136): swapping en and pt
+        # between two versions changed which one a
+        # reader of either language is shown under an
+        # unchanged hash (probe before the fix:
+        # identical triple both ways), and marking a
+        # part zxx re-labelled it the
+        # language-independent fallback (section 3.3)
+        # the same way; Content-Translation-Type,
+        # which section 2 also lets selection turn
+        # on, is unbound too.  Section 3.2 requires
+        # every language part to carry
+        # Content-Language and section 4 has the
+        # reader exhibit the single best match, so
+        # the bound body is a part no conforming
+        # reader exhibits and the exhibited version
+        # is chosen by labels the hash cannot see.
+        # The freeze binds a body and attachment
+        # bytes, not language labels, so the entity
+        # rejects at any nesting depth, marked
+        # attachment or not.  A Content-Language field
+        # on an ordinary part binds as before, its
+        # content being the presented bytes.  Honest
+        # cost, recorded: multilingual mail has no
+        # FE3 form until a future freeze binds the
+        # language metadata -- binding it here would
+        # move hash inputs under the same tag.
+        raise ValueError(
+            "multipart/multilingual entity is one "
+            "message in several languages: its "
+            "Content-Language labels are unbound, so "
+            "the same versions exhibit differently "
+            "under an unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
