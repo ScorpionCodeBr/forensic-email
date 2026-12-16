@@ -1374,6 +1374,54 @@ def test_mime_version_must_assert_1_0():
         assert canonicalize_mail(head + good + body) == plain
 
 
+
+def test_attachment_marked_body_candidate_rejects():
+    # Round 175: Content-Disposition was ignored, so a
+    # text/plain part marked attachment bound as the body
+    # while the inline part after it bound as attachment
+    # bytes (RFC 2183 section 2.2: an attachment is separate
+    # from the main body, shown only on user action).
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 15 Dec 2026 10:00:00 -0300\r\n")
+    # Attachment-marked first text/plain, inline second.
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=B\r\n\r\n--B\r\n"
+             b"Content-Type: text/plain\r\n"
+             b'Content-Disposition: attachment; '
+             b'filename="notes.txt"\r\n\r\nattached\r\n'
+             b"--B\r\nContent-Type: text/plain\r\n\r\n"
+             b"body\r\n--B--\r\n")
+    # Single-part message marked attachment, an unrecognized
+    # disposition type (section 2.8: treated as attachment),
+    # an attachment multipart around the body (section 2.9),
+    # and conflicting disposition types on one entity.
+    for bad in (b"Content-Disposition: attachment\r\n",
+                b"Content-Disposition: frobnicate\r\n",
+                b"Content-Disposition: inline\r\n"
+                b"Content-Disposition: attachment\r\n"):
+        _rejects(head + bad + b"\r\nhello\r\n")
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=B\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             b"--B\r\nContent-Type: text/plain\r\n\r\n"
+             b"hello\r\n--B--\r\n")
+    # Inline (any case, comment ignored) and absent bind
+    # identically; an attachment leaf after the body binds
+    # as attachment bytes as before.
+    plain = canonicalize_mail(head + b"\r\nhello\r\n")
+    assert canonicalize_mail(
+        head + b"Content-Disposition: INLINE (shown)\r\n"
+        b"\r\nhello\r\n") == plain
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n--B\r\n"
+        b"Content-Type: text/plain\r\n\r\nbody\r\n"
+        b"--B\r\nContent-Type: text/plain\r\n"
+        b"Content-Disposition: attachment\r\n\r\n"
+        b"attached\r\n--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"attached"]
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

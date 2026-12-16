@@ -239,6 +239,22 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   comments are ignored as section 4 instructs but must
   terminate, and absence binds as before, the freeze
   reading a headerless entity as text/plain).
+  The leaf taken as the body is not marked an attachment
+  (round 175: ``Content-Disposition`` was ignored, so a
+  ``text/plain`` part marked ``attachment`` bound as the
+  body while the inline part after it bound as attachment
+  bytes -- although RFC 2183 section 2.2 makes an
+  attachment separate from the main body, displayed only
+  on user action, section 2.8 treats an unrecognized
+  disposition type as ``attachment``, and section 2.9
+  applies a multipart's disposition to the whole; a
+  reader honouring it exhibits the other part as the
+  body, so the first ``text/plain`` leaf rejects when it
+  or an enclosing multipart carries a disposition other
+  than ``inline``; only the disposition type is read,
+  parameters such as ``filename`` staying unbound part
+  metadata, and an attachment leaf after the body binds
+  as attachment bytes as before).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1374,9 +1390,12 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
                      "the frozen set")
 
 
-def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
-    """[(content_type, params, transfer-decoded bytes)] in order."""
+def _leaves(fields: list, body: bytes, depth: int = 0,
+            attached: bool = False) -> list:
+    """[(content_type, params, transfer-decoded bytes,
+    attachment-marked)] in order."""
     ctype = cte = version = None
+    dispositions = set()
     for name, value in fields:
         if name == "mime-version":
             if version is not None:
@@ -1391,6 +1410,34 @@ def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
                 raise ValueError("duplicate "
                                  "Content-Transfer-Encoding")
             cte = _decode_structural_header_value(value)
+        elif name == "content-disposition":
+            # Round 175: only the disposition type is read
+            # (the segment before the first ";"); parameters
+            # such as filename are unbound part metadata
+            # (round 136) and are not decoded, so a raw
+            # non-ASCII filename never rejects.  Comments
+            # are CFWS and ignored.  A type segment that is
+            # not plain ASCII is not "inline".
+            segment = value.split(b";", 1)[0]
+            try:
+                dtype = _outside_comments(
+                    segment.decode("ascii")).strip().lower()
+            except UnicodeDecodeError:
+                dtype = ""
+            dispositions.add(dtype)
+    if len(dispositions) > 1:
+        # Two disposition types on one entity: readers pick
+        # the first, the last, or reject -- whether the part
+        # is exhibited as body or attachment is ambiguous.
+        raise ValueError("conflicting Content-Disposition "
+                         "types on one entity")
+    # RFC 2183: "inline" is displayed automatically (2.1);
+    # "attachment" is separate from the main body and shown
+    # only on user action (2.2); an unrecognized type is
+    # treated as attachment (2.8); a multipart's disposition
+    # applies to the whole (2.9), hence the inherited flag.
+    attached = attached or bool(
+        dispositions and dispositions != {"inline"})
     if version is not None:
         # Round 174: MIME-Version, when present, must assert
         # 1.0.  The field was ignored, so "MIME-Version:
@@ -1508,10 +1555,10 @@ def _leaves(fields: list, body: bytes, depth: int = 0) -> list:
                 head, part_body = _split_head_body(part)
             out.extend(_leaves(
                 _parse_header_block(head) if head else [], part_body,
-                depth + 1))
+                depth + 1, attached))
         return out
     decoded = _transfer_decode(body, cte or "7bit")
-    return [(maintype, params, decoded)]
+    return [(maintype, params, decoded, attached)]
 
 
 def canonicalize_mail(raw: bytes):
@@ -1582,7 +1629,7 @@ def canonicalize_mail(raw: bytes):
                              "is missing")
     leaves = _leaves(fields, body)
     body_text, attachments = None, []
-    for maintype, params, data in leaves:
+    for maintype, params, data, attached in leaves:
         if maintype == "text/plain" and params.get(
                 "format", "").lower() == "flowed":
             # Round 172: format=flowed (RFC 3676) re-reads the
@@ -1604,6 +1651,26 @@ def canonicalize_mail(raw: bytes):
                 "text/plain format parameter "
                 f"{params['format']!r} is not in the frozen "
                 "set (format=flowed has no frozen form)")
+        if (maintype == "text/plain" and body_text is None
+                and attached):
+            # Round 175: the body candidate is marked an
+            # attachment (its own Content-Disposition, an
+            # unrecognized disposition type read as
+            # attachment, or an enclosing multipart's).
+            # It bound as the body while the inline part
+            # after it bound as attachment bytes; a reader
+            # honouring RFC 2183 exhibits that other part
+            # as the body and this one only on user action.
+            # Which text is the body is ambiguous between
+            # readers, so it rejects rather than binding
+            # either reading.  An attachment-marked leaf
+            # after the body is attachment bytes either
+            # way and binds as before.
+            raise ValueError(
+                "first text/plain leaf is marked "
+                "Content-Disposition attachment (or an "
+                "unrecognized disposition, read as "
+                "attachment): no unambiguous body")
         if maintype == "text/plain" and body_text is None:
             text = _decode_charset(data,
                                    params.get("charset", "us-ascii"))
