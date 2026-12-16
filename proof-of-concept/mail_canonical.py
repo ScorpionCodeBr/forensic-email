@@ -21,7 +21,14 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
 - Header block ends at the first blank line; CRLF or LF endings are
   accepted there, a lone CR rejects.  Continuation lines unfold.
   A header line without a colon, an invalid field name, or a control
-  character rejects.
+  character rejects.  Every physical line fits the 998-octet limit
+  (round 170: rounds 160-169 checked the covered claims' shape and
+  size but never the line carrying them, so a 999-octet header or
+  body line bound although RFC 5322 section 2.1.1 forbids a line
+  over 998 characters excluding the CRLF -- readers and transports
+  truncating, wrapping or rejecting it disagree on the claim;
+  exactly 998 binds, and a folded header whose physical lines each
+  fit binds however long the unfolded value).
 - Covered headers are ``from, to, cc, date, subject, message-id,
   in-reply-to, references`` when present; ``from`` and ``date`` are
   required, and present means non-empty (round 141): every covered
@@ -1436,6 +1443,25 @@ def canonicalize_mail(raw: bytes):
     """
     if not isinstance(raw, bytes):
         raise ValueError("raw message must be bytes")
+    # Round 170: a line must fit.  Rounds 160-169 checked the
+    # covered claims' shape and size but never the physical
+    # line carrying them, so a 999-octet header line and a
+    # 999-octet body line bound -- although RFC 5322 section
+    # 2.1.1 forbids any line over 998 characters excluding
+    # the CRLF (folding exists to keep header lines inside
+    # it, and section 3.5 text is lines of at most 998).
+    # Readers and transports truncate, wrap or reject such a
+    # line in disagreement on the claim it carries: the
+    # exhibit-is-not-the-bound-string defect at the line
+    # boundary, as round 168 was at the mailbox boundary.
+    # Measured as transmitted, CRLF or LF ending excluded (a
+    # lone CR is content, not a line ending, in this freeze);
+    # exactly 998 binds, and a folded header binds however
+    # long the unfolded value, each physical line fitting.
+    for line in raw.split(b"\n"):
+        if len(line[:-1] if line.endswith(b"\r") else line) > 998:
+            raise ValueError("message line exceeds 998 octets "
+                             "(RFC 5322 section 2.1.1)")
     head, body = _split_head_body(raw)
     fields = _parse_header_block(head)
     headers = {}

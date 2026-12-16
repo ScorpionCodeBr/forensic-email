@@ -1262,6 +1262,28 @@ def test_leap_second_sits_at_utc_month_end():
         assert headers["date"] == value.decode("ascii")
 
 
+def test_message_line_fits_998_octets():
+    # Round 170: rounds 160-169 checked the covered claims'
+    # shape and size but never the physical line carrying
+    # them, so a 999-octet header or body line bound although
+    # RFC 5322 section 2.1.1 forbids a line over 998
+    # characters excluding the CRLF.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 15 Dec 2026 10:00:00 -0300\r\n")
+    for raw in (head + b"Subject: " + b"x" * 990 + b"\r\n"
+                b"\r\nhello\r\n",
+                head + b"\r\n" + b"y" * 999 + b"\r\n",
+                head + b"\r\n" + b"y" * 999):
+        _rejects(raw)
+    # Exactly 998 octets binds, in header and body alike,
+    # and a folded header binds however long the unfolded
+    # value, each physical line fitting.
+    _, headers, _ = canonicalize_mail(
+        head + b"Subject: " + b"x" * 989 + b"\r\n"
+        b" " + b"y" * 989 + b"\r\n\r\n" + b"z" * 998 + b"\r\n")
+    assert len(headers["subject"]) == 989 + 1 + 989
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
