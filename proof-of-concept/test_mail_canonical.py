@@ -1119,6 +1119,35 @@ def test_mailbox_must_fill_its_place():
     assert headers["cc"] == "(ops) erin@example.org"
 
 
+def test_list_separator_must_separate_addresses():
+    # Round 165: rounds 160-164 checked the mailbox and its
+    # punctuation, but an empty list element -- doubled,
+    # leading or trailing comma, or a comment-only element
+    # (CFWS holding no address) -- still bound a list slot
+    # with no address in it, the obsolete obs-addr-list form.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"alice@example.org,,bob@example.org",
+                  b",alice@example.org",
+                  b"alice@example.org,",
+                  b"(nobody), alice@example.org",
+                  b"alice@example.org, (nobody)"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: bob@example.net,,carol@example.org",
+                  b"To: team: bob@example.net,,carol@example.org;",
+                  b"To: team: ,bob@example.net;",
+                  b"Cc: ,bob@example.net"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # A plain list, the empty group, and a comment inside the
+    # empty group bind as before.
+    _, headers, _ = canonicalize_mail(
+        head + b"To: bob@example.net, carol@example.org\r\n"
+        b"Cc: undisclosed-recipients: (ops);\r\n"
+        b"\r\nhello\r\n")
+    assert headers["to"] == "bob@example.net, carol@example.org"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

@@ -747,10 +747,24 @@ def _address_segments(text: str) -> list:
 def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     segment = segment.strip(" \t")
     if not segment:
-        # An empty list element (obsolete list syntax) carries
-        # no claim either way; the field as a whole must still
-        # yield a mailbox or group somewhere.
-        return True
+        # Round 165: the list separator must separate
+        # addresses.  Rounds 160-164 checked the mailbox, its
+        # brackets, group delimiters and containers, but an
+        # empty list element still bound: ``bob@example.org,,
+        # carol@example.org``, a leading or trailing comma,
+        # and a comment-only element (``(nobody),
+        # alice@example.org`` -- comments are already removed
+        # as CFWS, leaving the empty segment) each claim a
+        # list slot holding no address.  That is the obsolete
+        # obs-addr-list form (RFC 5322 section 4.5.3), outside
+        # the freeze like the obsolete route address of round
+        # 160: readers that drop the empty element and readers
+        # that reject the field disagree on the recipient
+        # list the exhibit claims.  The empty group
+        # (``undisclosed-recipients:;``) is not an empty list
+        # element and still binds, as does a comment inside
+        # it, removed before the inner list is read.
+        return False
     # Round 162: ":" and ";" are group delimiters, nothing
     # else.  Rounds 144/160/161 checked the mailbox and its
     # brackets but never the group punctuation, so a group in
