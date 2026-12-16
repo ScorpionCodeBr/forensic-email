@@ -1178,6 +1178,37 @@ def test_display_name_must_be_a_phrase():
     assert headers["from"].startswith("J. R. R. Tolkien")
 
 
+def test_addr_spec_dots_join_atoms():
+    # Round 167: rounds 160/164 left dot placement binding
+    # as written, so an empty label on either side of the
+    # @ -- or a domain label ending in a hyphen -- bound,
+    # although round 146 rejects the same dots in a msg-id.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b".alice@example.org",
+                  b"alice.@example.org",
+                  b"alice..bob@example.org",
+                  b'"a"..b@example.org',
+                  b"Alice <.alice@example.org>",
+                  b"alice@example..org",
+                  b"alice@example.org.",
+                  b"alice@example-.org",
+                  b"alice@example.org-"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    _rejects(head + b"To: team: bob..carol@example.net;\r\n"
+             b"\r\nhello\r\n")
+    # Dotted/plus-tagged local parts, a quoted local part,
+    # hyphenated, single-label and domain-literal domains
+    # bind as before.
+    _, headers, _ = canonicalize_mail(
+        b"From: first.last+tag@my-mail.example.co.uk\r\n"
+        b'To: "a b".c@example.org, dave@localhost, '
+        b"erin@[127.0.0.1]\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"].startswith("first.last+tag@")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

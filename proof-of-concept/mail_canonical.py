@@ -906,12 +906,32 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     # are already removed as CFWS.  Still not a full
     # grammar: dot placement and other malformed-but-whole
     # addr-specs bind as written, as round 160 decided.
+    # Round 167: the dots must join atoms.  Rounds 160/164
+    # left dot placement to bind as written, so
+    # ``.alice@example.org``, ``alice.@example.org``,
+    # ``alice..bob@example.org``, ``alice@example..org``,
+    # ``alice@example.org.`` and a label ending in a hyphen
+    # (``alice@example-.org``) bound -- although round 146
+    # already rejects the same dot placement in a msg-id,
+    # whose id-left/id-right are the same dot-atom.  RFC 5322
+    # sections 3.2.3/3.4.1: local-part is dot-atom /
+    # obs-local-part (a word, then dot-joined words -- the
+    # quoted-string placeholder ``q`` is such a word) and
+    # domain is dot-atom / domain-literal; a dot with no atom
+    # on one side is an empty label no reader resolves to a
+    # mailbox, and RFC 5321 section 4.1.2 sub-domain (Let-dig
+    # [Ldh-str]) ends a label in a letter/digit, never a
+    # hyphen.  Dotted local parts, plus-tags, hyphenated and
+    # single-label domains and quoted local parts bind as
+    # before.
+    atext = r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?"
     addr_spec = (
-        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
-        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]"
-        r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]*"
+        atext + r"(?:\." + atext + r")*"
         r"[ \t]*@[ \t]*"
-        r"(?:[A-Za-z0-9][A-Za-z0-9.\-]*|\[d\])")
+        r"(?:"
+        + label + r"(?:\." + label + r")*"
+        r"|\[d\])")
     if "<" in skeleton or ">" in skeleton:
         if skeleton.count("<") != 1 or skeleton.count(">") != 1:
             return False
