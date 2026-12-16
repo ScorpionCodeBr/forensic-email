@@ -342,6 +342,30 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   ``message/global``, ``message/delivery-status`` --
   bind as attachment bytes as before, their content
   being the presented bytes themselves).
+  No entity is a fragment of a message held elsewhere
+  (round 182: a ``message/partial`` leaf bound as
+  attachment bytes over the fragment alone, while its
+  ``id``/``number``/``total`` parameters -- unbound part
+  metadata -- said which message it belonged to, where
+  in that message it sat and how many pieces completed
+  it, so flipping them moved the same bytes from
+  fragment 1 of one message to fragment 2 of another
+  under an unchanged hash, and the remaining fragments
+  a reassembling reader exhibits were never in the
+  presented bytes at all -- although RFC 2046 section
+  5.2.2 defines the subtype exactly so: large entities
+  delivered as several separate pieces of mail and
+  automatically reassembled by the receiving agent, the
+  three parameters matching the fragments together.
+  The freeze binds one presented message whole; a piece
+  whose completion lies outside it rejects at any
+  nesting depth, attachment-marked or not, a nominal
+  1-of-1 included -- its reassembly still rewrites the
+  enclosing headers under rules the hash does not bind.
+  Self-contained ``message/*`` leaves bind as before,
+  and an ``id``/``number``/``total`` parameter on any
+  other type, where RFC 2046 gives it no meaning, binds
+  as the unknown parameter it is).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1630,6 +1654,41 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "outside the message: the exhibited content is "
             "named by unbound parameters and is not in the "
             "presented bytes, so nothing binds it")
+    if maintype == "message/partial":
+        # Round 182: the entity is a fragment, not a
+        # message.  It bound as attachment bytes over the
+        # fragment alone while the parameters placing it --
+        # id, number, total -- are unbound part metadata
+        # (round 136): flipping them moved the same bytes
+        # from fragment 1 of one message to fragment 2 of
+        # another under an unchanged hash, and the other
+        # fragments a reassembling reader exhibits were
+        # never in the presented bytes at all.  RFC 2046
+        # section 5.2.2 defines the subtype exactly so:
+        # large entities delivered as several separate
+        # pieces of mail, automatically reassembled by the
+        # receiving agent, id matching the fragments
+        # together, number placing this one, total (required
+        # on the final fragment) saying when the set is
+        # complete; section 5.2.2.1 reassembly even rewrites
+        # the header set from the enclosing messages.  The
+        # freeze binds one presented message whole; a piece
+        # whose completion lies outside it -- a nominal
+        # 1-of-1 included, whose reassembly still rewrites
+        # headers the hash does not bind -- has no frozen
+        # form, so the entity rejects at any nesting depth,
+        # marked attachment or not.  Self-contained
+        # message/* leaves (message/rfc822, message/global,
+        # message/delivery-status) bind as attachment bytes
+        # as before, and id/number/total parameters on any
+        # other type bind as the unknown parameters they
+        # are.
+        raise ValueError(
+            "message/partial entity is a fragment of a "
+            "message held elsewhere: the parameters placing "
+            "it are unbound and the remaining fragments are "
+            "not in the presented bytes, so nothing binds "
+            "the reassembled message")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or

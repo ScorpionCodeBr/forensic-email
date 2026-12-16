@@ -1707,6 +1707,60 @@ def test_external_body_reference_binds_nothing():
     assert attachments == [b"approved"]
 
 
+def test_partial_fragment_binds_no_whole():
+    # Round 182: a message/partial leaf bound as attachment
+    # bytes over the fragment alone, while the parameters
+    # placing it -- id, number, total -- are unbound, so
+    # flipping them moved the same bytes from fragment 1 of
+    # one message to fragment 2 of another under an
+    # unchanged hash; the remaining fragments a reassembling
+    # reader exhibits were never in the presented bytes.
+    # RFC 2046 section 5.2.2: large entities delivered as
+    # several separate pieces of mail, automatically
+    # reassembled by the receiving agent.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+            b"--B\r\nContent-Type: text/plain\r\n\r\ndenied\r\n")
+    tail = b"\r\n\r\napproved fragment\r\n--B--\r\n"
+    for fragment in (
+            b'message/partial; id="x"; number=1; total=2',
+            b'MESSAGE/PARTIAL; id="y"; number=2; total=2',
+            b"message/partial; id=x; number=1",
+            # Even a nominal 1-of-1: reassembly still
+            # rewrites the enclosing headers (section
+            # 5.2.2.1) under rules the hash does not bind.
+            b"message/partial; id=x; number=1; total=1"):
+        _rejects(head + b"--B\r\nContent-Type: " + fragment
+                 + tail)
+    # Attachment-marked or nested, reassembly exhibits the
+    # same unbound whole, so it still rejects.
+    _rejects(head + b"--B\r\nContent-Type: message/partial; "
+             b"id=x; number=1; total=2\r\n"
+             b"Content-Disposition: attachment" + tail)
+    _rejects(head + b"--B\r\nContent-Type: multipart/mixed; "
+             b"boundary=C\r\n\r\n--C\r\nContent-Type: "
+             b"message/partial; id=x; number=1; total=2"
+             b"\r\n\r\napproved fragment\r\n--C--\r\n--B--\r\n")
+    # Deliberately unchanged: self-contained message/*
+    # leaves bind as attachment bytes as before, and
+    # id/number/total parameters on any other type, where
+    # RFC 2046 gives them no meaning, bind as the unknown
+    # parameters they are.
+    for subtype in (b"message/rfc822", b"message/global",
+                    b"message/delivery-status"):
+        body, _, attachments = canonicalize_mail(
+            head + b"--B\r\nContent-Type: " + subtype
+            + b"\r\n\r\napproved\r\n--B--\r\n")
+        assert body.strip() == "denied"
+        assert attachments == [b"approved"]
+    body, _, attachments = canonicalize_mail(
+        head + b"--B\r\nContent-Type: application/octet-stream; "
+        b"id=x; number=1; total=2\r\n\r\napproved\r\n--B--\r\n")
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
