@@ -812,6 +812,31 @@ def test_body_bidi_and_invisible_format_reject():
         body, _, _ = canonicalize_mail(mail(good))
         assert body == good
 
+def test_body_unassigned_fillers_invisible_marks_reject():
+    # Round 156: rounds 154-155 closed body controls and
+    # format, but unassigned code points (future Unicode may
+    # assign them, changing the exhibit under the same hash),
+    # blank Hangul fillers and invisible marks still bound a
+    # hidden alphabet in the main exhibit.  Private-use
+    # quotation, line separators and notation format bind.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\n")
+    def mail(body):
+        return head + base64.b64encode(body.encode()) + b"\r\n"
+    for bad in ("approved\u0378denied", "a\ufdd0b",
+                "a\ufffeb", "a\U0001fffeb", "pay\u3164now",
+                "a\u115fb", "a\u1160b", "a\uffa0b",
+                "a\u034fb", "a\u17b4b", "a\u17b5b"):
+        _rejects(mail(bad))
+    for good in ("\ud55c\uad6d\uc5b4 \ubcf8\ubb38",
+                 "a\ue000b", "line\u2028break",
+                 "a\U00013430b", "caf\u00e9 \u2014 ok"):
+        body, _, _ = canonicalize_mail(mail(good))
+        assert body == good
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

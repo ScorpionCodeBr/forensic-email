@@ -205,7 +205,13 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   directional marks, joiners, variation selectors and the soft
   hyphen bind as written, as do the body contents rounds
   150-153 deliberately left (private-use quotation, Unicode
-  line separators, notation format).
+  line separators, notation format).  The body likewise
+  carries no code point with no character or no glyph
+  (round 156): unassigned code points and noncharacters
+  reject -- a future Unicode assignment would change what
+  the same verified body exhibits decades later -- as do
+  the blank Hangul fillers and the invisible marks
+  (U+034F, U+17B4/U+17B5).
 
 What this does not prove: that the raw bytes presented are the bytes
 any server ever saw.  Canonicalization makes one presented message
@@ -1055,6 +1061,38 @@ def canonicalize_mail(raw: bytes):
                    for c in body_text):
                 raise ValueError("body text carries a bidi or "
                                  "invisible format control")
+            # Round 156: code points with no character or no
+            # glyph in the body.  Rounds 154-155 closed the
+            # body's controls and format, but unassigned code
+            # points (category Cn, noncharacters included --
+            # round 150's header set, minus private use) still
+            # bound: no reader can read one as written, the
+            # exhibit shows a box or a blank, and a code point
+            # unassigned today may be assigned a character by a
+            # future Unicode, so the same verified body would
+            # exhibit different text decades later under the
+            # same hash -- fatal for a long-term archive.  The
+            # Hangul fillers (round 152: missing-jamo
+            # placeholders rendering blank, not whitespace) and
+            # the invisible marks of round 153 (combining
+            # grapheme joiner U+034F, deprecated Khmer inherent
+            # vowels U+17B4/U+17B5) bound the same way: a hidden
+            # alphabet inside an apparently plain body.
+            # Private-use quotation still binds (a body may
+            # quote a private agreement; it has an agreed glyph
+            # for its readers, unlike Cn), as do the notation
+            # format blocks and line separators rounds 151-153
+            # deliberately left.  Judged against this runtime's
+            # Unicode database, as round 150: a character
+            # assigned only in a newer Unicode rejects rather
+            # than guessing.
+            if any(unicodedata.category(c) in ("Cn", "Cs")
+                   or ord(c) in (0x115F, 0x1160, 0x3164, 0xFFA0,
+                                 0x034F, 0x17B4, 0x17B5)
+                   for c in body_text):
+                raise ValueError("body text carries an unassigned "
+                                 "code point, Hangul filler or "
+                                 "invisible mark")
         else:
             attachments.append(data)
     if body_text is None:
