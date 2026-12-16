@@ -2160,6 +2160,58 @@ def test_multilingual_binds_no_language_labels():
     assert attachments == [b"DATA"]
 
 
+def test_byteranges_binds_no_range_placements():
+    # Round 189: a multipart/byteranges bound its range
+    # parts as attachment bytes in order -- at top level
+    # the first range even bound as the body -- while
+    # each part's Content-Range field is unbound, so
+    # swapping bytes 0-7/16 and bytes 8-15/16 between
+    # two parts inverted which half of the selected
+    # representation each fills under an unchanged
+    # hash.  RFC 9110 section 15.3.7.2 requires a
+    # Content-Range field in each body part, and
+    # section 14.4 makes it state where the enclosed
+    # octets sit and the complete length.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--B\r\nContent-Type: text/plain\r\n"
+             b"Content-Range: bytes %s\r\n\r\n"
+             b"APPROVED\r\n--B\r\n"
+             b"Content-Type: text/plain\r\n"
+             b"Content-Range: bytes %s\r\n\r\n"
+             b"REJECTED\r\n--B--\r\n")
+    for first, second in ((b"0-7/16", b"8-15/16"),
+                          (b"8-15/16", b"0-7/16")):
+        _rejects(head + b"Content-Type: "
+                 b"multipart/byteranges; boundary=B"
+                 b"\r\n\r\n" + parts % (first, second))
+    # Nesting beside a plain body, case, and an
+    # attachment marking change nothing -- a
+    # reassembling reader splices the same parts by
+    # the same unbound placements.
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\n"
+             b"Content-Type: text/plain\r\n\r\nbody\r\n"
+             b"--M\r\nContent-Type: "
+             b"MULTIPART/BYTERANGES; boundary=B\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + parts % (b"0-7/16", b"8-15/16")
+             + b"--M--\r\n")
+    # Deliberately unchanged: a Content-Range field on
+    # an ordinary part binds as before, its content
+    # being the presented bytes.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n--B\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"Content-Range: bytes 0-3/4\r\n\r\nbody\r\n"
+        b"--B\r\nContent-Type: application/octet-stream"
+        b"\r\nContent-Range: bytes 0-3/4\r\n\r\nDATA"
+        b"\r\n--B--\r\n")
+    assert body.strip() == "body"
+    assert attachments == [b"DATA"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

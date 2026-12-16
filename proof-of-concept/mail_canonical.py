@@ -542,6 +542,33 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   being the presented bytes.  Honest cost:
   multilingual mail has no FE3 form until a future
   freeze binds the language metadata).
+  No entity is byte ranges (round 189: a
+  ``multipart/byteranges`` bound its range parts as
+  attachment bytes in order -- at top level the first
+  range even bound as the body -- while each part's
+  ``Content-Range`` field, the placement a reassembling
+  reader splices the part into the selected
+  representation by, is unbound part metadata, so
+  swapping ``bytes 0-7/16`` and ``bytes 8-15/16``
+  between two parts inverted which half of the
+  representation each fills under an unchanged hash,
+  and the complete length naming the whole they are
+  fragments of was unbound the same way -- although
+  RFC 9110 section 15.3.7.2 requires a
+  ``Content-Range`` field in the header area of each
+  body part corresponding to the range enclosed, and
+  section 14.4 makes that field state where the
+  enclosed octets sit in the selected representation
+  and how large the whole is.  The freeze binds a
+  body and attachment bytes, not range placements a
+  reader reassembles by, so the entity rejects at
+  any nesting depth, attachment-marked or not.  A
+  ``Content-Range`` field on an ordinary part binds
+  as the unbound metadata it has always been, the
+  part's content being the presented bytes.  Honest
+  cost: a ranged response forwarded as mail has no
+  FE3 form until a future freeze binds the range
+  metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -2085,6 +2112,48 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "Content-Language labels are unbound, so "
             "the same versions exhibit differently "
             "under an unchanged hash")
+    if maintype == "multipart/byteranges":
+        # Round 189: the entity is fragments of one
+        # representation, placed by labels.  Nested
+        # beside a plain body it bound its range parts
+        # as attachment bytes in order -- at top level
+        # the first range even bound as the body --
+        # while each part's Content-Range field, the
+        # placement a reassembling reader splices the
+        # part into the selected representation by, is
+        # unbound part metadata (round 136): swapping
+        # bytes 0-7/16 and bytes 8-15/16 between two
+        # parts inverted which half of the
+        # representation each fills under an unchanged
+        # hash (probe before the fix: identical triple
+        # both ways), and the complete length naming
+        # the whole they are fragments of -- a whole
+        # never in the presented bytes -- was unbound
+        # the same way.  RFC 9110 section 15.3.7.2
+        # requires a Content-Range field in the header
+        # area of each body part corresponding to the
+        # range enclosed in that part, and section
+        # 14.4 makes the field state where the enclosed
+        # octets sit in the selected representation and
+        # the complete length of that representation,
+        # so part order alone does not place a part:
+        # the label does.  The freeze binds a body and
+        # attachment bytes, not range placements, so
+        # the entity rejects at any nesting depth,
+        # marked attachment or not.  A Content-Range
+        # field on an ordinary part binds as before,
+        # its content being the presented bytes.
+        # Honest cost, recorded: a ranged response
+        # forwarded as mail has no FE3 form until a
+        # future freeze binds the range metadata --
+        # binding it here would move hash inputs under
+        # the same tag.
+        raise ValueError(
+            "multipart/byteranges entity is fragments of "
+            "one representation: its Content-Range "
+            "placements are unbound, so the same parts "
+            "reassemble differently under an unchanged "
+            "hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
