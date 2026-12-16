@@ -1148,6 +1148,36 @@ def test_list_separator_must_separate_addresses():
     assert headers["to"] == "bob@example.net, carol@example.org"
 
 
+def test_display_name_must_be_a_phrase():
+    # Round 166: rounds 160-165 checked the mailbox and its
+    # punctuation but never the display name, so a name
+    # carrying specials or no word at all bound -- and a
+    # group could be named with a whole mailbox claim.
+    date = b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+    for value in (b"Alice \\ <alice@example.org>",
+                  b"Alice [foo] <alice@example.org>",
+                  b". <alice@example.org>",
+                  b"... <alice@example.org>",
+                  b".Alice <alice@example.org>"):
+        _rejects(b"From: " + value + b"\r\n" + date +
+                 b"\r\nhello\r\n")
+    head = b"From: alice@example.org\r\n" + date
+    for field in (b"To: alice@example.org: bob@example.net;",
+                  b"To: [team]: bob@example.net;",
+                  b"To: team\\: bob@example.net;",
+                  b"Cc: .: bob@example.net;"):
+        _rejects(head + field + b"\r\n\r\nhello\r\n")
+    # A plain, dotted, quoted or encoded-word phrase, no
+    # name at all, and a named group bind as before.
+    _, headers, _ = canonicalize_mail(
+        b"From: J. R. R. Tolkien <alice@example.org>\r\n"
+        b'To: "my team": bob@example.net;, '
+        b"=?UTF-8?Q?Carol?= <carol@example.org>\r\n"
+        b"Cc: <dave@example.org>\r\n"
+        + date + b"\r\nhello\r\n")
+    assert headers["from"].startswith("J. R. R. Tolkien")
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

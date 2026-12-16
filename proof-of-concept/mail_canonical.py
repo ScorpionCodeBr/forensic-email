@@ -743,6 +743,37 @@ def _address_segments(text: str) -> list:
     segments.append("".join(current))
     return segments
 
+_PHRASE = re.compile(
+    r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
+    r"(?:[ \t]*(?:[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+|\.))*")
+
+
+def _is_phrase(text: str) -> bool:
+    """Round 166: a display name must be a phrase.
+
+    Rounds 160-165 checked the mailbox, its brackets, group
+    delimiters, containers, place and list separator, but
+    never the display name itself, so ``Alice \\ <a@b>``,
+    ``Alice [foo] <a@b>`` and ``. <a@b>`` bound, as did a
+    group named ``alice@example.org: bob@example.org;`` or
+    ``[team]: bob@example.org;`` -- a name carrying the
+    specials (``\\``, ``[]``, ``@``) RFC 5322 section 3.2.5
+    keeps out of a phrase, or no word at all.  Readers then
+    disagree whether the name is display text, a second
+    mailbox claim, a domain literal or a broken field: the
+    exhibit-is-not-the-bound-string defect in the one part
+    of the segment no round had read.  A phrase is
+    ``1*word`` / obs-phrase (section 4.1: a word, then words
+    and dots), checked on the placeholder skeleton --
+    quoted-strings and encoded-words already stand in as
+    the words they are, comments already removed as CFWS --
+    so ``J. R. R.``, a quoted name and an encoded-word name
+    bind as before.  An empty text is not a phrase; the
+    caller decides whether absence is allowed (before
+    ``<...>``) or not (a group name).
+    """
+    return _PHRASE.fullmatch(text.strip(" \t")) is not None
+
 
 def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
     segment = segment.strip(" \t")
@@ -813,7 +844,7 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         # stray angle bracket in it is the same unbalanced
         # bracket the mailbox check below rejects.
         name = re.sub(r'"(?:\\.|[^"\\])*"', "q", segment[:colon])
-        if not name.strip(" \t") or "<" in name or ">" in name:
+        if not _is_phrase(name):
             return False
         return not inner or all(
             _segment_has_mailbox(s, False)
@@ -889,6 +920,12 @@ def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
         if not open_at < skeleton.index("@") < close_at:
             return False
         if skeleton[close_at + 1:].strip(" \t"):
+            return False
+        # Round 166: the display name before the brackets,
+        # when present, must be a phrase (see _is_phrase);
+        # no name at all (<alice@example.org>) binds.
+        phrase = skeleton[:open_at]
+        if phrase.strip(" \t") and not _is_phrase(phrase):
             return False
         return re.fullmatch(
             addr_spec,
