@@ -188,7 +188,15 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   presenter-supplied fallback.
 - Body line endings and trailing whitespace are canonicalized by
   ``canonical_body`` (FE3: only space/tab strip, exactly one
-  trailing CRLF, empty body stays empty).
+  trailing CRLF, empty body stays empty).  The body text carries
+  no display-rewriting controls (round 154, the candidate noted
+  in rounds 140/141): C0 controls other than tab, CR, LF, VT and
+  FF, DEL, and C1 controls reject -- an ESC sequence erases or
+  recolors what a terminal exhibit shows, backspace overstrikes
+  it, and NUL/BEL/DEL/C1 are stripped or replaced by readers, so
+  the exhibited body was not the bound body.  Tab and the line/
+  page structure RFC 5322 section 3.5 text admits (VT, FF) bind
+  as written; other leaves stay raw attachment bytes.
 
 What this does not prove: that the raw bytes presented are the bytes
 any server ever saw.  Canonicalization makes one presented message
@@ -988,6 +996,24 @@ def canonicalize_mail(raw: bytes):
             text = _decode_charset(data,
                                    params.get("charset", "us-ascii"))
             body_text = unicodedata.normalize("NFC", text)
+            # Round 154: display-rewriting controls in the body.
+            # Rounds 142-153 closed this defect in covered
+            # headers, but the body -- the main exhibit -- still
+            # bound ESC sequences (a terminal exhibit erases or
+            # recolors the text before them: "approved<ESC>[2K
+            # denied" exhibits as "denied"), backspace overstrike
+            # ("approved<BS x8>denied" exhibits overwritten), and
+            # NUL/BEL/DEL/C1 controls readers strip or replace.
+            # The bound body was not the exhibited body.  Reject
+            # C0 except tab/CR/LF/VT/FF, DEL and C1; VT/FF are
+            # the page/line structure RFC 5322 section 3.5 text
+            # admits and render as structure, not rewriting.
+            # Attachment leaves are raw bytes and unchanged.
+            if any((ord(c) < 32 and c not in "\t\r\n\x0b\x0c")
+                   or 127 <= ord(c) <= 159 for c in body_text):
+                raise ValueError("body text carries a "
+                                 "display-rewriting control "
+                                 "character")
         else:
             attachments.append(data)
     if body_text is None:

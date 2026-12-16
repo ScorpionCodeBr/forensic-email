@@ -758,6 +758,31 @@ def test_default_ignorable_structural_format_rejects():
         _, headers, _ = canonicalize_mail(subject(good))
         assert headers["subject"] == good
 
+def test_body_display_rewriting_controls_reject():
+    # Round 154: the body still bound ESC sequences, backspace
+    # overstrike and NUL/BEL/DEL/C1 controls after rounds
+    # 142-153 closed them in covered headers -- a terminal
+    # exhibit erases/recolors/overwrites or strips them, so
+    # the exhibited body was not the bound body.  Tab and
+    # VT/FF structure bind as written.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\n")
+    def mail(body):
+        return head + base64.b64encode(body.encode()) + b"\r\n"
+    for bad in ("approved\x1b[2Kdenied",
+                "approved" + "\x08" * 8 + "denied",
+                "a\x00b", "a\x07b", "a\x7fb", "a\u0085b",
+                "a\u009bb", "a\x01b", "a\x0eb"):
+        _rejects(mail(bad))
+    for good in ("a\tb", "line one\r\nline two",
+                 "page one\x0cpage two", "a\x0bb",
+                 "caf\u00e9 \u2014 ok"):
+        body, _, _ = canonicalize_mail(mail(good))
+        assert body == good
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
