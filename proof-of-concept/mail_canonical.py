@@ -215,6 +215,19 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   another; real mail nests a handful of levels, and a
   deterministic freeze cap makes the boundary the same
   for every reader).
+  A ``text/plain`` leaf carries no ``format`` parameter but
+  ``fixed`` (round 172: ``format=flowed``, RFC 3676, was
+  silently ignored, so a flowed body bound byte-identically
+  to the same bytes labelled fixed -- although a flowed
+  reader joins soft line breaks (a trailing space before
+  the CRLF), removes space-stuffing and, with ``delsp=yes``,
+  deletes the space before the break, exhibiting one
+  paragraph where the hash binds two lines; the freeze
+  defines no unflowing, so flowed rejects instead of
+  binding the fixed reading of a flowed claim; an
+  unrecognized format value binds as fixed, which is
+  exactly what RFC 3676 section 4 tells a reader to
+  assume for it).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1525,6 +1538,27 @@ def canonicalize_mail(raw: bytes):
     leaves = _leaves(fields, body)
     body_text, attachments = None, []
     for maintype, params, data in leaves:
+        if maintype == "text/plain" and params.get(
+                "format", "").lower() == "flowed":
+            # Round 172: format=flowed (RFC 3676) re-reads the
+            # body.  The parameter was ignored, so a flowed
+            # leaf bound exactly as the same bytes labelled
+            # fixed, although a flowed reader joins soft
+            # breaks (SP before CRLF), strips space-stuffing
+            # and, under delsp=yes, deletes that space --
+            # exhibiting "approved and paid" as one line
+            # where the hash binds two.  The freeze defines
+            # no unflowing; like HTML-only mail, a form it
+            # does not define rejects rather than binding the
+            # other reading.  Any text/plain leaf counts,
+            # body or attachment: either is exhibited as
+            # text.  format=fixed, the RFC 3676 default,
+            # binds as before, as does an unrecognized
+            # value, which section 4 reads as fixed.
+            raise ValueError(
+                "text/plain format parameter "
+                f"{params['format']!r} is not in the frozen "
+                "set (format=flowed has no frozen form)")
         if maintype == "text/plain" and body_text is None:
             text = _decode_charset(data,
                                    params.get("charset", "us-ascii"))

@@ -1303,6 +1303,43 @@ def test_multipart_nesting_fits_a_deterministic_cap():
     _rejects(nested(101))
 
 
+def test_flowed_text_plain_rejects():
+    # Round 172: format=flowed (RFC 3676) was silently
+    # ignored, so a flowed body bound byte-identically to
+    # the same bytes labelled fixed, although a flowed
+    # reader joins the soft break ("approved " + CRLF)
+    # and exhibits one line where the hash binds two.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 15 Dec 2026 10:00:00 -0300\r\n")
+    body = b"\r\n\r\napproved \r\nand paid\r\n"
+    for params in (b"; format=flowed",
+                   b"; format=flowed; delsp=yes",
+                   b'; format="flowed"',
+                   b"; FORMAT=Flowed"):
+        _rejects(head + b"Content-Type: text/plain; "
+                 b"charset=utf-8" + params + body)
+    # A flowed second text/plain leaf (an attachment here)
+    # rejects too: it is still exhibited as text.
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=B\r\n\r\n--B\r\n"
+             b"Content-Type: text/plain\r\n\r\nhello\r\n--B\r\n"
+             b"Content-Type: text/plain; format=flowed\r\n\r\n"
+             b"approved \r\nand paid\r\n--B--\r\n")
+    # No format parameter, format=fixed (the RFC 3676
+    # default) and an unrecognized value (section 4 reads
+    # it as fixed) bind as before, identically.
+    plain = canonicalize_mail(
+        head + b"Content-Type: text/plain; charset=utf-8"
+        + body)
+    fixed = canonicalize_mail(
+        head + b"Content-Type: text/plain; charset=utf-8; "
+        b"format=fixed" + body)
+    assert plain == fixed
+    assert plain == canonicalize_mail(
+        head + b"Content-Type: text/plain; charset=utf-8; "
+        b"format=unknown" + body)
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
