@@ -304,6 +304,24 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   alternative part that is itself a ``mixed`` of two
   plain leaves, and a later plain part marked
   attachment).
+  A ``multipart/related`` carries no ``start`` parameter
+  (round 180: the parameter was ignored, so a related
+  entity whose ``start`` named the second ``text/plain``
+  part bound the first as the body and the second as
+  attachment bytes -- although RFC 2387 section 3.2 makes
+  ``start`` the content-ID of the compound object's root,
+  the part a reader exhibits, the default root being the
+  first part only when ``start`` is absent.  Worse, the
+  parameter and the parts' ``Content-ID`` fields are
+  unbound part metadata (round 136), so flipping ``start``
+  from the first part to the second changed the exhibited
+  root under an unchanged hash.  Any ``start`` on a
+  related entity therefore rejects, even one naming the
+  first part, whose flip is exactly what the hash cannot
+  see; a related entity without ``start`` binds as before,
+  as do its ``type``/``start-info`` parameters and a
+  ``start`` parameter on any other multipart, where
+  RFC 2387 gives it no meaning).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -1587,6 +1605,35 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             # a handful) and the same for every reader.
             raise ValueError("multipart nesting deeper than "
                              "100 levels")
+        if maintype == "multipart/related" and "start" in params:
+            # Round 180: a related entity's root is not
+            # necessarily its first part.  The start parameter
+            # was ignored, so start naming the second
+            # text/plain part bound the first as the body and
+            # the second as attachment bytes -- although
+            # RFC 2387 section 3.2 makes start the content-ID
+            # of the compound object's root, the part a reader
+            # exhibits, the first part being the root only by
+            # default when start is absent.  And neither the
+            # parameter nor the parts' Content-ID fields are
+            # bound by the hash (unbound part metadata, round
+            # 136), so a presenter could flip start from the
+            # first part to the second and change the
+            # exhibited root under an unchanged hash -- the
+            # round 175/178/179 exhibit defect, arriving
+            # through root selection.  Any start rejects, even
+            # one naming the first part: that flip is exactly
+            # what the hash cannot see.  A related entity
+            # without start binds as before (root by default,
+            # first part, the order the freeze binds), as do
+            # type/start-info parameters and a start parameter
+            # on any other multipart, where RFC 2387 gives it
+            # no meaning.
+            raise ValueError(
+                "multipart/related carries a start parameter: "
+                "the exhibited root is the part it names, not "
+                "the first text/plain leaf, and the parameter "
+                "is unbound, so no unambiguous body")
         boundary = params.get("boundary")
         if not boundary:
             raise ValueError("multipart without a boundary")

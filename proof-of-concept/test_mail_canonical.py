@@ -1591,6 +1591,62 @@ def test_alternative_offers_one_plain_body():
     assert attachments == [b"approved"]
 
 
+def test_related_start_parameter_selects_no_root():
+    # Round 180: the start parameter of a multipart/related
+    # was ignored, so start naming the second text/plain
+    # part bound the first as the body and the second as
+    # attachment bytes, although RFC 2387 section 3.2 makes
+    # start the content-ID of the compound object's root --
+    # the part a reader exhibits, the first part being the
+    # root only by default when start is absent.  The
+    # parameter and the Content-ID fields are unbound, so
+    # flipping start changed the exhibited root under an
+    # unchanged hash.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 16 Dec 2026 10:00:00 -0300\r\n")
+    parts = (b"--B\r\nContent-Type: text/plain\r\n"
+             b"Content-ID: <first>\r\n\r\ndenied\r\n"
+             b"--B\r\nContent-Type: text/plain\r\n"
+             b"Content-ID: <second>\r\n\r\napproved\r\n"
+             b"--B--\r\n")
+    related = head + b"Content-Type: multipart/related; " \
+        b"boundary=B"
+    _rejects(related + b'; start="<second>"\r\n\r\n' + parts)
+    # Even start naming the first part rejects: flipping it
+    # to the second is exactly what the hash cannot see.
+    # Parameter names are case-insensitive, and a related
+    # entity nested in a mixed is no different.
+    _rejects(related + b'; START="<first>"\r\n\r\n' + parts)
+    _rejects(head + b"Content-Type: multipart/mixed; "
+             b"boundary=M\r\n\r\n--M\r\n"
+             b"Content-Type: multipart/related; boundary=B; "
+             b'start="<root>"\r\n\r\n'
+             b"--B\r\nContent-Type: text/plain\r\n\r\ndenied\r\n"
+             b"--B\r\nContent-Type: text/html\r\n"
+             b"Content-ID: <root>\r\n\r\n<p>approved</p>\r\n"
+             b"--B--\r\n--M--\r\n")
+    # Deliberately unchanged: a related entity without start
+    # binds as before (the root is the first part by
+    # default, the order the freeze binds), its type and
+    # start-info parameters bind, and a start parameter on
+    # any other multipart -- where RFC 2387 gives it no
+    # meaning -- binds as the unknown parameter it is.
+    body, _, attachments = canonicalize_mail(
+        related + b"\r\n\r\n" + parts)
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+    body, _, attachments = canonicalize_mail(
+        related + b'; type="text/plain"; '
+        b'start-info="notes"\r\n\r\n' + parts)
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; boundary=B; "
+        b'start="<second>"\r\n\r\n' + parts)
+    assert body.strip() == "denied"
+    assert attachments == [b"approved"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
