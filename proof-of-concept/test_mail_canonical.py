@@ -664,6 +664,35 @@ def test_unassigned_and_private_use_reject():
         assert headers["subject"] == good
 
 
+def test_unicode_line_separators_reject():
+    # Round 151: U+2028/U+2029 (Zl/Zp) were the only line-break
+    # characters left after round 142 rejected the C0/C1
+    # controls; a decoded separator bound a one-line header
+    # claim that renders and re-serializes as two lines, the
+    # tail readable as a forged extra header line.  Unicode
+    # space separators bind as content.
+    import base64
+    head = (b"From: alice@example.org\r\n"
+            b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n")
+    def subject(text):
+        word = base64.b64encode(text.encode()).decode()
+        return head + (f"Subject: =?UTF-8?B?{word}?=\r\n"
+                       "\r\nhello\r\n").encode()
+    for bad in ("pay\u2028now", "pay\u2029now",
+                "ok\u2028From: mallory@example.org",
+                "\u2028", "trailing\u2029"):
+        _rejects(subject(bad))
+    # The same check covers a display name in From.
+    word = base64.b64encode("Alice\u2028".encode()).decode()
+    _rejects(f"From: =?UTF-8?B?{word}?= <alice@example.org>\r\n"
+             "Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+             "\r\nhello\r\n".encode())
+    for good in ("a\u00a0b", "a\u3000b", "a\u2003b",
+                 "caf\u00e9"):
+        _, headers, _ = canonicalize_mail(subject(good))
+        assert headers["subject"] == good
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

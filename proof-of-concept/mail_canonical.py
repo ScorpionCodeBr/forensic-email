@@ -121,7 +121,12 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   U+2060 and U+2066 -- non-displaying by design, they bound a
   semantic operator (or a steganographic alphabet) no reader
   sees in the exhibit, while visible operators and the soft
-  hyphen bind as written.
+  hyphen bind as written.  Unassigned and private-use code
+  points reject too (round 150), as do the Unicode line and
+  paragraph separators U+2028/U+2029 (round 151: the only
+  line-break characters left after the C0/C1 controls, they
+  render and re-serialize a one-line header claim as two
+  lines; Unicode space separators bind as content).
   Values are
   NFC-normalized; folding
   whitespace collapses in ``covered_headers``.
@@ -392,6 +397,26 @@ def _checked_header_text(text: str) -> str:
            for c in text):
         raise ValueError("decoded header value carries an "
                          "unassigned or private-use code point")
+    # Round 151: the Unicode line and paragraph separators
+    # U+2028/U+2029 (categories Zl/Zp) -- the only line-break
+    # characters left after round 142 rejected the C0/C1
+    # controls (CR, LF, VT, FF, NEL).  A covered header is one
+    # logical line whose only folding whitespace is space/tab,
+    # but a decoded U+2028 bound a claim that renders and
+    # re-serializes as two lines: exhibit tooling that splits
+    # on Unicode line boundaries (Python str.splitlines among
+    # it) shows the tail as a separate line -- potentially a
+    # forged extra header line, the round-142 decoded-CRLF
+    # defect in Unicode dress -- while tooling that does not
+    # shows one line with an invisible break in it.  Either
+    # way the exhibit is not the bound string.  Unicode space
+    # separators (Zs: NBSP, ideographic space, ...) still bind
+    # as written: they are content spaces, not line breaks,
+    # and the freeze already records Unicode whitespace as
+    # content.
+    if any(unicodedata.category(c) in ("Zl", "Zp") for c in text):
+        raise ValueError("decoded header value carries a Unicode "
+                         "line or paragraph separator")
     return unicodedata.normalize("NFC", text)
 
 
