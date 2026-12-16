@@ -868,6 +868,41 @@ def test_encoded_word_in_quoted_string_or_addr_spec_rejects():
         assert headers["from"] == bound
 
 
+def test_encoded_word_decoding_to_address_specials_rejects():
+    # Round 158: placement was not enough -- a phrase/comment
+    # encoded-word decoding to RFC 5322 specials bound a string
+    # that re-reads as address structure the exhibit only shows
+    # as a display name (a forged mailbox, a second address, a
+    # group, a broken comment).
+    def mail(frm, extra=b""):
+        return (f"From: {frm}\r\n".encode() + extra +
+                b"Date: Mon, 15 Dec 2026 10:00:00 -0300\r\n"
+                b"\r\nYes.\r\n")
+    for bad in ("=?UTF-8?Q?Alice_=3Cceo=40example.org=3E?= "
+                "<mallory@example.net>",
+                "=?UTF-8?Q?Alice=2C_ceo=40example.org?= "
+                "<mallory@example.net>",
+                "=?UTF-8?Q?team=3A?= <mallory@example.net>",
+                "=?UTF-8?Q?Alice=3B?= <mallory@example.net>",
+                '=?UTF-8?Q?=22Alice=22?= <mallory@example.net>',
+                "Alice ( =?UTF-8?Q?x=29_ceo=40example.org?= ) "
+                "<mallory@example.net>"):
+        _rejects(mail(bad))
+    _rejects(mail("alice@example.org",
+                  b"To: =?UTF-8?Q?Alice_=3Cceo=40example.org=3E?= "
+                  b"<mallory@example.net>\r\n"))
+    # Ordinary decoded names bind as before, dot included
+    # (obs-phrase), and subject (*text) may decode to specials.
+    _, headers, _ = canonicalize_mail(mail(
+        "=?UTF-8?Q?J._R._R._Tolkien?= <jrr@example.org>"))
+    assert headers["from"] == \
+        "J. R. R. Tolkien <jrr@example.org>"
+    _, headers, _ = canonicalize_mail(mail(
+        "alice@example.org",
+        b"Subject: =?UTF-8?Q?Re=3A_=3Cceo=40example.org=3E?=\r\n"))
+    assert headers["subject"] == "Re: <ceo@example.org>"
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

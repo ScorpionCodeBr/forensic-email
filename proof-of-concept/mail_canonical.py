@@ -105,7 +105,15 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   section 5 forbids it in any portion of an addr-spec and
   within a quoted-string, so decoding bound a mailbox claim
   conforming readers exhibit as literal encoded-word text;
-  phrase and comment encoded-words still decode.  The decoded value carries no
+  phrase and comment encoded-words still decode.  The decoded
+  text must stay phrase/comment text too (round 158): an
+  encoded-word decoding to ``Alice <ceo@example.org>`` bound
+  ``Alice <ceo@example.org> <mallory@example.net>``, a bound
+  string that re-reads as a mailbox claim the exhibit only
+  shows as a display name, so an encoded-word in an address
+  field decoding to an RFC 5322 special (``()<>[]:;@\\,"``)
+  rejects; the dot binds (obs-phrase) and ``subject`` is
+  untouched.  The decoded value carries no
   control characters either (round 142): an encoded-word payload
   decoding to NUL, ESC, DEL, a C1 control or CRLF bypassed the
   raw-value control check and bound controls no reader displays
@@ -342,7 +350,28 @@ def _decode_header_value(raw: bytes, field: str) -> str:
                 raise ValueError("malformed Q encoded-word escape")
             data = quopri.decodestring(
                 payload.replace("_", " ").encode("ascii"))
-        pieces.append(_decode_charset(data, charset))
+        decoded = _decode_charset(data, charset)
+        if field in ("from", "to", "cc") and any(
+                c in '()<>[]:;@\\,"' for c in decoded):
+            # Round 158: placement (round 157) is not enough --
+            # the decoded text itself must stay phrase/comment
+            # text.  An encoded-word decoding to ``Alice
+            # <ceo@example.org>`` bound ``Alice <ceo@example.org>
+            # <mallory@example.net>``: the exhibit shows a
+            # display name, but the bound string re-reads as a
+            # mailbox claim for ceo@example.org, and one
+            # decoding to a comma, colon or semicolon re-reads
+            # as a second address or a group.  Raw phrase atoms
+            # cannot carry RFC 5322 specials and a quoted-string
+            # keeps them quoted; a decoded encoded-word loses
+            # that protection, so specials in it reject.  The
+            # dot binds (obs-phrase admits it: ``J. R. R.``),
+            # and ``subject`` (*text) is untouched.
+            raise ValueError(
+                "encoded-word in covered header "
+                f"{field!r} decodes to an RFC 5322 special, "
+                "re-reading as address structure")
+        pieces.append(decoded)
         pos, prev_word = match.end(), True
     tail = text[pos:]
     if "=?" in tail:
