@@ -791,3 +791,47 @@ def test_v1_nested_junk_trust_roots_and_hex_closed_in_v1_3_0():
             confirmations=bad))
     # An added covered header was never ignored: it is hashed.
     rejected(lambda b: b["headers"].update({"X-Added": "later"}))
+
+
+def test_bundle_v2_and_lite_presenter_text_cannot_forge_verdict_lines():
+    # Round 200: round 199 closed presenter text in the signed-email
+    # CLI; this pins the two formats v1.3.0 added.  Their only
+    # presenter-written strings a verdict can echo are the chain
+    # names in a refusal (every other field is hex, an integer, a
+    # fixed format name, or recomputed), and the production CLI
+    # prints ASCII-escaped JSON -- so a bundle relabelled with a
+    # bidi override, U+2028, a terminal escape and a false OK line
+    # refuses without any of it reaching the terminal raw.
+    spoof = "regtest\u202eOK identity proved\u2028\x1b[2K\nFAKE"
+    v2, lite = _v2(), _lite()
+    with tempfile.TemporaryDirectory() as tmp:
+        cases = []
+        for name, out, command in (("v2", v2, "verify"),
+                                   ("lite", lite, "verify-lite")):
+            bundle = copy.deepcopy(out["bundle"])
+            bundle["freshness"]["chain"] = spoof
+            bundle["anchor"]["chain"] = spoof
+            parsed = parse_headers_file(out["headers_file"])
+            argv = [command,
+                    "--bundle", _write(tmp, f"{name}.json", bundle),
+                    "--headers",
+                    _write(tmp, f"{name}-headers.json",
+                           out["headers_file"]),
+                    "--checkpoint",
+                    f"{out['tip']}:{parsed[-1]['hash'].hex()}",
+                    "--chain", "regtest"]
+            if command == "verify":
+                argv += ["--author-key",
+                         v2["author_public_key"].hex()]
+            cases.append(argv)
+        for argv in cases:
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                assert main(argv) == 1
+            text = stdout.getvalue()
+            assert text.isascii(), text
+            for raw in ("\u202e", "\u2028", "\x1b"):
+                assert raw not in text
+            verdict = json.loads(text)
+            assert verdict["ok"] is False
+            assert "not the chain the verifier expected" \
+                in verdict["reason"]

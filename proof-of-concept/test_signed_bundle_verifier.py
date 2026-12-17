@@ -426,3 +426,31 @@ def test_trust_roots_are_all_or_none_and_the_cli_exit_codes():
                    "--headers", str(headers_path)]
         with contextlib.redirect_stderr(io.StringIO()):
             assert production_verifier.main(partial) == 2  # no verdict
+
+
+def test_receipt_label_cannot_reorder_the_strict_verdict():
+    # Round 200, the residue of round 199: the clock claim and the
+    # CLI labels were closed, but this verdict was printed with
+    # ensure_ascii=False, so JSON escaped the newline and the
+    # terminal escape while a bidi override and U+2028 in a
+    # presenter-written calendar label reached the terminal raw,
+    # inside a verifying verdict.  Reproduced before fixing.
+    spoof = "cal\u202eOK identity proved\u2028\x1b[2K\nFAKE"
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle_path, bundle = _signed(tmp)
+        _sidecar(bundle_path, bundle,
+                 [(spoof, pending_proof(ALICE))])
+        argv = ["verify-signed", "--message", str(Path(tmp) / "m.eml"),
+                "--bundle", str(bundle_path)]
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            assert production_verifier.main(argv) == 0
+        text = stdout.getvalue()
+        assert text.isascii(), text
+        for raw in ("\u202e", "\u2028", "\x1b"):
+            assert raw not in text
+        # Escaped, not dropped: a JSON reader still gets the label
+        # exactly, and the verdict still says pending proves no time.
+        verdict = json.loads(text)
+        assert verdict["ok"]
+        assert verdict["anchor"]["attestations"][0]["calendar"] == spoof
+        assert verdict["anchor"]["time_proved"] is False

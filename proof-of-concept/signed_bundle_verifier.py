@@ -623,6 +623,12 @@ def run_verify_signed_cli(args) -> int:
         print(f"verifier configuration error: cannot read input: "
               f"{error}", file=sys.stderr)
         return 2
-    print(json.dumps(verdict, indent=2, sort_keys=True,
-                     ensure_ascii=False))
+    # ASCII-escaped, like the production verifier's verdict, and
+    # deliberately not ensure_ascii=False (round 200): a receipt's
+    # calendar label is presenter-written, and JSON alone escapes
+    # only controls and newlines -- a bidi override or U+2028 in
+    # the label would otherwise reach the terminal raw, inside a
+    # real verdict, and reorder or break its lines.  A JSON reader
+    # decodes the escapes; a terminal never obeys them.
+    print(json.dumps(verdict, indent=2, sort_keys=True))
     return 0 if verdict["ok"] else 1
