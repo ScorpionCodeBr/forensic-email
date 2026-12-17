@@ -56,6 +56,20 @@ Usage:
     python3 acceptance_lab.py emit-lite --message mail.eml
         --bundle lite.json --headers headers.json
         [--digest-format FE4|FE3]
+    python3 acceptance_lab.py run-full   # /3 sample, issue + verify
+    python3 acceptance_lab.py emit-full --message mail.eml
+        --bundle full.json --headers headers.json
+        --recipient reader@example.org
+        [--status delivered|non-delivered]
+
+Round 202: the same lab issues ``cronohash-bundle/3`` -- the /2
+issuance, then a server receipt over its digest and author leaf,
+anchored in a later block of the same chain through the chain's
+UTXO set (the receipt anchor spends the issuance anchor's change,
+never the same coin twice), with confirmations mined past it.  No
+mail is delivered anywhere in this lab: a lab server key signs the
+attestation, which is precisely what a receipt is and all it is,
+and the verdict says so.
 """
 
 import argparse
@@ -63,16 +77,20 @@ import copy
 import json
 import os
 import secrets
+import shlex
 import sys
 
 from mail_canonical import canonicalize_mail
 from mail_fe4 import canonicalize_mail_fe4, message_hash_fe4
 from merkle_demo import (
+    K_A_REFERENCE,
     author_sign_ed25519,
     bind_signature,
+    delivery_receipt_ed25519,
     ed25519_public_key,
     merkle_proof,
     message_hash,
+    receipt_hash,
 )
 from production_verifier import (
     lite_leaf,
@@ -80,7 +98,11 @@ from production_verifier import (
     verify_lite_bundle,
     verify_production_bundle,
 )
-from regtest_lab import issue_leaf_on_regtest, run_lab
+from regtest_lab import (
+    anchor_leaf_on_chain,
+    issue_leaf_on_regtest,
+    run_lab,
+)
 
 SAMPLE_MAIL = (
     b"Received: from mx.example.org by store.example.org\r\n"
@@ -315,6 +337,113 @@ def verify_issued_lite(out: dict, bundle=None) -> dict:
         chain_name="regtest")
 
 
+def anchor_receipt(out: dict, receipt: dict,
+                   delay_blocks: int = 0) -> dict:
+    """Anchor a signed receipt on an issuance's lab chain.
+
+    Mines ``delay_blocks`` empty blocks first (a late batch, a
+    congestion deferral -- the delay the published caps judge),
+    anchors ``receipt_hash(receipt)`` through the chain's UTXO set,
+    mines K_A confirmations past it, and rebuilds the exhibit as
+    ``cronohash-bundle/3`` with the headers file and tip the
+    verifier must now be given.  Mutates and returns ``out``: the
+    chain only grows, so the issuance anchor and window are the
+    ones already mined, and the receipt anchor's spent outpoint is
+    recorded beside the issuance anchor's for a test to compare.
+    """
+    if not isinstance(delay_blocks, int) \
+            or isinstance(delay_blocks, bool) or delay_blocks < 0:
+        raise ValueError("delay_blocks must be an integer >= 0")
+    chain = out["chain"]
+    for _ in range(delay_blocks):
+        chain.mine_block()
+    leaf = receipt_hash(receipt)
+    anchored = anchor_leaf_on_chain(chain, out["privkey"], leaf)
+    for _ in range(K_A_REFERENCE):
+        chain.mine_block()
+    out["receipt"] = receipt
+    out["receipt_leaf"] = leaf
+    out["receipt_anchor"] = anchored["anchor"]
+    out["h_r"] = anchored["height"]
+    out["receipt_anchor_txid"] = anchored["txid"]
+    out["receipt_spent_utxo"] = anchored["spent_utxo"]
+    out["tip"] = chain.tip_height
+    out["bundle"] = build_bundle_v3(out)
+    out["headers_file"] = _headers_file(out)
+    return out
+
+
+def build_bundle_v3(out: dict) -> dict:
+    """Strict cronohash-bundle/3; no trust roots, no mode field.
+
+    The /2 fields exactly as issued, plus the signed receipt, its
+    proof and its anchor (no ``confirmations`` snapshot on either
+    anchor: both delayed bounds come from the verifier's headers).
+    """
+    bundle = build_bundle_v2(out)
+    bundle["format"] = "cronohash-bundle/3"
+    bundle["receipt"] = copy.deepcopy(out["receipt"])
+    bundle["receipt_merkle_proof"] = _proof_json(out["receipt_leaf"])
+    receipt_anchor = copy.deepcopy(out["receipt_anchor"])
+    receipt_anchor.pop("confirmations", None)
+    bundle["receipt_anchor"] = receipt_anchor
+    return bundle
+
+
+def issue_mail_full(raw: bytes, recipient: str = "reader@example.org",
+                    status: str = "delivered",
+                    signer_role: str = "server",
+                    privkey=None, author_seed=None, receipt_seed=None,
+                    salt: bytes | None = None,
+                    claimed_received_at: int | None = None,
+                    receipt_delay_blocks: int = 0) -> dict:
+    """Issue raw mail as cronohash-bundle/3 on the local regtest.
+
+    The /2 issuance first, whole; then a lab server key signs the
+    FE-RECEIPT-3 attestation over the recomputed digest and the
+    signature-bound author leaf -- claimed receipt one block
+    interval after the claimed send, unless the caller states
+    another claim for a test to judge -- and the signed receipt is
+    anchored on the same chain.  Nothing was delivered: there is
+    no mail server here, only a key, which is the honest shape of
+    every receipt and why the verdict credits an attestation.
+    ``signer_role`` and the delay exist so tests can mint the
+    receipts production must refuse (a client receipt as Full, a
+    receipt anchored past its cap) on real anchors, not on paper.
+    """
+    out = issue_mail_v2(raw, privkey=privkey,
+                        author_seed=author_seed, salt=salt)
+    receipt_seed = receipt_seed or secrets.token_bytes(32)
+    if claimed_received_at is None:
+        claimed_received_at = out["claimed_send_time"] + 600
+    receipt = delivery_receipt_ed25519(
+        receipt_seed, out["digest"], recipient, out["leaf"],
+        signer_role=signer_role, status=status,
+        claimed_received_at=claimed_received_at)
+    out["receipt_public_key"] = ed25519_public_key(receipt_seed)
+    out["recipient"] = recipient
+    return anchor_receipt(out, receipt,
+                          delay_blocks=receipt_delay_blocks)
+
+
+def verify_issued_full(out: dict, bundle=None, **pins) -> dict:
+    """Production Full verdict; every pin out of band.
+
+    ``pins`` may override ``receipt_public_key``,
+    ``expected_recipient`` or ``expected_receipt_status`` -- a test
+    stating the wrong pin on purpose, never the bundle stating one.
+    """
+    parsed = parse_headers_file(out["headers_file"])
+    args = {"receipt_public_key": out["receipt_public_key"],
+            "expected_recipient": out["recipient"]}
+    args.update(pins)
+    return verify_production_bundle(
+        out["bundle"] if bundle is None else bundle, parsed,
+        author_public_key=out["author_public_key"],
+        checkpoint=(out["tip"], parsed[-1]["hash"]),
+        chain_name="regtest", **args)
+
+
 def _emit(command: str, rest: list) -> int:
     """Write one lab bundle + headers file for the verifier CLI."""
     parser = argparse.ArgumentParser(prog=f"acceptance_lab.py {command}")
@@ -325,6 +454,12 @@ def _emit(command: str, rest: list) -> int:
     if command == "emit-lite":
         parser.add_argument("--digest-format", default="FE4",
                             choices=("FE4", "FE3"))
+    if command == "emit-full":
+        parser.add_argument(
+            "--recipient", default="reader@example.org",
+            help="recipient the lab server receipt names")
+        parser.add_argument("--status", default="delivered",
+                            choices=("delivered", "non-delivered"))
     args = parser.parse_args(rest)
     for path in (args.bundle, args.headers):
         if os.path.exists(path):
@@ -336,8 +471,14 @@ def _emit(command: str, rest: list) -> int:
         if args.message:
             with open(args.message, "rb") as handle:
                 raw = handle.read()
-        out = (issue_mail_lite(raw, digest_format=args.digest_format)
-               if command == "emit-lite" else issue_mail_v2(raw))
+        if command == "emit-lite":
+            out = issue_mail_lite(raw,
+                                  digest_format=args.digest_format)
+        elif command == "emit-full":
+            out = issue_mail_full(raw, recipient=args.recipient,
+                                  status=args.status)
+        else:
+            out = issue_mail_v2(raw)
         # "x": a lab run never silently overwrites an exhibit.
         with open(args.bundle, "x", encoding="utf-8") as handle:
             json.dump(out["bundle"], handle, indent=2, sort_keys=True)
@@ -363,6 +504,21 @@ def _emit(command: str, rest: list) -> int:
               f"--bundle {args.bundle} --headers {args.headers} "
               f"--author-key {out['author_public_key'].hex()} "
               f"--checkpoint {checkpoint} --chain regtest")
+    elif command == "emit-full":
+        print(f"receipt anchor h_R={out['h_r']}; no mail was "
+              "delivered -- a lab server key signed the "
+              "attestation, which is all a receipt ever is")
+        print("author public key (lab key, generated for this run "
+              f"and discarded): {out['author_public_key'].hex()}")
+        print("server receipt public key (lab key, likewise): "
+              f"{out['receipt_public_key'].hex()}")
+        print("verify it yourself:")
+        print(f"  python3 production_verifier.py verify "
+              f"--bundle {args.bundle} --headers {args.headers} "
+              f"--author-key {out['author_public_key'].hex()} "
+              f"--receipt-key {out['receipt_public_key'].hex()} "
+              f"--recipient {shlex.quote(out['recipient'])} "
+              f"--checkpoint {checkpoint} --chain regtest")
     else:
         print("no key and no signature: Lite claims existence only")
         print("verify it yourself:")
@@ -376,9 +532,11 @@ def main(argv) -> int:
     if argv[1:] in (["--help"], ["-h"]):
         print(__doc__)
         print("usage: python3 acceptance_lab.py "
-              "[run|run-v2|run-lite|emit-v2|emit-lite]")
+              "[run|run-v2|run-lite|run-full|emit-v2|emit-lite|"
+              "emit-full]")
         return 0
-    if len(argv) > 1 and argv[1] in ("emit-v2", "emit-lite"):
+    if len(argv) > 1 and argv[1] in ("emit-v2", "emit-lite",
+                                     "emit-full"):
         return _emit(argv[1], argv[2:])
     if argv[1:] == ["run-v2"]:
         out = issue_mail_v2(SAMPLE_MAIL_V2)
@@ -399,6 +557,23 @@ def main(argv) -> int:
         print(f"production verdict ok={result['ok']} "
               f"mode={result.get('mode')} "
               f"digest={result.get('digest_format')} "
+              f"window={result.get('window')} "
+              f"reason={result.get('reason')}")
+        return 0 if result["ok"] else 1
+    if argv[1:] == ["run-full"]:
+        out = issue_mail_full(SAMPLE_MAIL_V2)
+        result = verify_issued_full(out)
+        print(f"acceptance /3: h_F={out['h_f']} h_A={out['h_a']} "
+              f"h_R={out['h_r']} tip={out['tip']} "
+              f"issuance spent {out['anchor_spent_utxo'][0][:12]}:"
+              f"{out['anchor_spent_utxo'][1]}, receipt spent "
+              f"{out['receipt_spent_utxo'][0][:12]}:"
+              f"{out['receipt_spent_utxo'][1]}")
+        print(f"production verdict ok={result['ok']} "
+              f"mode={result.get('mode')} "
+              f"status={result.get('receipt_status')} "
+              f"delay={result.get('receipt_anchor_delay_seconds')}s "
+              f"cap={result.get('receipt_anchor_delay_cap_seconds')}s "
               f"window={result.get('window')} "
               f"reason={result.get('reason')}")
         return 0 if result["ok"] else 1

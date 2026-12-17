@@ -11319,6 +11319,11 @@ def verify_issued_bundle(body, headers, attachments, salt,
               "receipt_anchor_delay_seconds": None,
               "receipt_anchor_delay_cap_checked": False,
               "receipt_anchor_delay_cap_seconds": None,
+              "receipt_status": None, "receipt_signer_role": None,
+              "receipt_leaf": None,
+              "receipt_anchor_real_tx_checked": False,
+              "receipt_checkpoint_checked": False,
+              "receipt_anchor_time_bound": None,
               "message_hash": None, "author_leaf": None}
     malformed = None
     if not isinstance(body, str):
@@ -11380,8 +11385,128 @@ def verify_issued_bundle(body, headers, attachments, salt,
                     "receipt_anchor_delay_seconds",
                     "receipt_anchor_delay_cap_checked",
                     "receipt_anchor_delay_cap_seconds",
+                    "receipt_status", "receipt_signer_role",
+                    "receipt_leaf", "receipt_anchor_real_tx_checked",
+                    "receipt_checkpoint_checked",
+                    "receipt_anchor_time_bound",
                     "message_hash", "author_leaf")})
     if not issued["ok"] or receipt is None:
+        return issued
+    # Round 202: the receipt composition below used to live here,
+    # coupled to the FE3 triple this function recomputes, so the
+    # FE4 production bundle could have no receipt without a second
+    # copy of rounds 29-32 waiting to drift.  It is one function
+    # now, over the digest and author leaf the caller recomputed --
+    # FE3 here, FE4 in production_verifier -- because the
+    # FE-RECEIPT-3 payload binds exactly those 32 bytes each, and
+    # the digest tag is already inside the digest.
+    return verify_receipt_against_issued(
+        issued, digest=digest, author_leaf=leaf,
+        claimed_send_time=claimed_send_time, freshness=freshness,
+        issuance_anchor=anchor, chain=chain, receipt=receipt,
+        recipient_public_key=recipient_public_key,
+        expected_recipient=expected_recipient,
+        expected_receipt_status=expected_receipt_status,
+        expected_signer_role=expected_signer_role,
+        receipt_proof=receipt_proof, receipt_anchor=receipt_anchor,
+        max_receipt_anchor_delay_seconds=(
+            max_receipt_anchor_delay_seconds),
+        max_server_receipt_anchor_delay_seconds=(
+            max_server_receipt_anchor_delay_seconds),
+        k_a=k_a, pow_max_target=pow_max_target,
+        require_real_anchor_tx=require_real_anchor_tx,
+        checkpoint=checkpoint, expected_chain=expected_chain,
+        require_difficulty_schedule=require_difficulty_schedule,
+        pow_limit_bits=pow_limit_bits)
+
+
+def verify_receipt_against_issued(
+        issued, *, digest, author_leaf, claimed_send_time, freshness,
+        issuance_anchor, chain, receipt, recipient_public_key=None,
+        expected_recipient: str | None = None,
+        expected_receipt_status: str | None = "delivered",
+        expected_signer_role: str | None = None,
+        receipt_proof=None, receipt_anchor=None,
+        max_receipt_anchor_delay_seconds: int = (
+            RECEIPT_ANCHOR_DELAY_MAX_REFERENCE),
+        max_server_receipt_anchor_delay_seconds: int = (
+            SERVER_RECEIPT_ANCHOR_DELAY_MAX_REFERENCE),
+        k_a: int = K_A_REFERENCE,
+        pow_max_target: int | None = None,
+        require_real_anchor_tx: bool = False,
+        checkpoint=None,
+        expected_chain: str | None = None,
+        require_difficulty_schedule: bool = False,
+        pow_limit_bits: int = BITCOIN_POW_LIMIT_BITS) -> dict:
+    """Rounds 29-32 receipt composition, over a recomputed digest.
+
+    ``issued`` is a passing issuance result (``verify_issued_message``
+    or the bundle verifier around it); a failing one returns
+    unchanged, because a receipt over an issuance that did not
+    verify attests to nothing this function may credit.  ``digest``
+    and ``author_leaf`` are the caller's recomputation, never read
+    from the receipt: that is what binds the attestation to this
+    message in this authored form, in whichever digest format
+    recomputed it -- the FE3/FE4 tag is inside the digest, so a
+    receipt over one format's digest is a receipt over no other
+    format's message.  The rules are the rounds', unchanged: the
+    receipt is pinned whole (key, recipient, signer role, all from
+    the verifier's own source; an unpinned receipt rejects), a
+    claimed receipt time must be anchored on the issuance chain
+    after h_F, with linkage, proof of work and the difficulty
+    schedule checked through the receipt anchor's delayed bound,
+    and the anchor delay must fit the published caps -- 7 days
+    generic, 24 hours for a server, the smaller governing a server
+    receipt.  Round 202 adds only what a production caller needs
+    stated: a configured ``checkpoint`` is checked over the whole
+    span from it through the receipt bound, not only through the
+    issuance range, and the result names the signed status and
+    role, the receipt leaf, whether the receipt anchor was a real
+    transaction, and the delayed time bound itself.
+
+    ``expected_receipt_status`` may be None, and only then is the
+    status derived from the signed receipt instead of pinned: the
+    status byte is inside the signature, so a non-delivery cannot
+    be relabelled a delivery, and a caller that will credit only
+    one status pins it.  What no setting here proves: that delivery
+    happened.  A receipt is the pinned key holder's signed
+    attestation, bounded in time by its anchor; a dishonest or
+    compromised key holder attests falsely and every check here
+    passes, which is why the verdicts built on this say attestation
+    and never reading, identity or fact.
+    """
+    if expected_receipt_status is not None \
+            and expected_receipt_status not in RECEIPT_STATUSES:
+        raise ValueError(
+            f"unknown expected receipt status: "
+            f"{expected_receipt_status!r}")
+    if expected_signer_role is not None \
+            and expected_signer_role not in RECEIPT_SIGNER_ROLES:
+        raise ValueError(
+            f"unknown expected signer role: {expected_signer_role!r}")
+    for cap, label in (
+            (max_receipt_anchor_delay_seconds, "receipt-anchor"),
+            (max_server_receipt_anchor_delay_seconds,
+             "server receipt-anchor")):
+        if not _is_int(cap) or cap < 0:
+            raise ValueError(
+                f"published {label} delay cap must be an integer "
+                "number of seconds >= 0")
+    for field, default in (
+            ("receipt_checked", False),
+            ("receipt_anchor_checked", False),
+            ("receipt_claimed_time_checked", False),
+            ("receipt_anchor_height", None),
+            ("receipt_anchor_delay_seconds", None),
+            ("receipt_anchor_delay_cap_checked", False),
+            ("receipt_anchor_delay_cap_seconds", None),
+            ("receipt_status", None), ("receipt_signer_role", None),
+            ("receipt_leaf", None),
+            ("receipt_anchor_real_tx_checked", False),
+            ("receipt_checkpoint_checked", False),
+            ("receipt_anchor_time_bound", None)):
+        issued.setdefault(field, default)
+    if not issued.get("ok"):
         return issued
     if recipient_public_key is None or expected_recipient is None \
             or expected_signer_role is None:
@@ -11393,7 +11518,7 @@ def verify_issued_bundle(body, headers, attachments, salt,
         return issued
     if not verify_delivery_receipt(
             receipt, recipient_public_key, expected_digest=digest,
-            expected_author_leaf=leaf,
+            expected_author_leaf=author_leaf,
             expected_recipient=expected_recipient,
             expected_status=expected_receipt_status,
             expected_signer_role=expected_signer_role):
@@ -11403,6 +11528,12 @@ def verify_issued_bundle(body, headers, attachments, salt,
                             "status and signer role under the "
                             "verifier-pinned recipient key")
         return issued
+    # The signature verified, so these are the signed words, safe
+    # to name in the verdict: status and role are allowlisted
+    # bytes in the payload, never presenter prose.
+    issued["receipt_status"] = receipt["status"]
+    issued["receipt_signer_role"] = receipt["signer_role"]
+    issued["receipt_leaf"] = receipt_hash(receipt).hex()
     # Round 30: the signed claimed_received_at is a clock
     # assertion, not a fact. A receipt claiming a receipt time
     # must anchor the signed receipt; without that, a receipt
@@ -11424,8 +11555,16 @@ def verify_issued_bundle(body, headers, attachments, salt,
                             "was actually signed")
         return issued
     if receipt_anchor is not None:
+        if not isinstance(freshness, dict) \
+                or not _is_int(freshness.get("height")) \
+                or not isinstance(issuance_anchor, dict):
+            issued["ok"] = False
+            issued["reason"] = ("the issuance records the receipt "
+                                "anchor must follow are malformed")
+            return issued
         if not isinstance(receipt_anchor, dict) \
-                or receipt_anchor.get("chain") != anchor.get("chain") \
+                or receipt_anchor.get("chain") \
+                != issuance_anchor.get("chain") \
                 or (expected_chain is not None
                     and receipt_anchor.get("chain") != expected_chain):
             issued["ok"] = False
@@ -11453,9 +11592,20 @@ def verify_issued_bundle(body, headers, attachments, salt,
         # relied-on range (round 20), and for proof-of-work when
         # the verifier configured a ceiling (round 22). Headers
         # past the issuance range were previously unchecked tail.
+        # Round 202: a configured checkpoint widens that span to
+        # cover it too, exactly as round 36 widened the issuance
+        # work checks -- chain identity through the issuance and a
+        # tail nobody tied to the checkpoint would be two chains
+        # sharing a verdict.
+        work_from, work_through = freshness["height"] - 10, h_r + k_a
+        checkpoint_pair = (_normalize_checkpoint(checkpoint)
+                           if checkpoint is not None else None)
+        if checkpoint_pair is not None:
+            work_from = min(checkpoint_pair[0], work_from)
+            work_through = max(checkpoint_pair[0], work_through)
         chain_ok, chain_why = verify_header_chain(
-            chain, from_height=freshness["height"] - 10,
-            through_height=h_r + k_a)
+            chain, from_height=work_from,
+            through_height=work_through)
         if not chain_ok:
             issued["ok"] = False
             issued["reason"] = ("supplied headers are not one valid "
@@ -11465,8 +11615,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
         if pow_max_target is not None:
             pow_ok, pow_why = verify_header_pow(
                 chain, pow_max_target,
-                from_height=freshness["height"] - 10,
-                through_height=h_r + k_a)
+                from_height=work_from,
+                through_height=work_through)
             if not pow_ok:
                 issued["ok"] = False
                 issued["reason"] = ("proof-of-work check failed "
@@ -11478,8 +11628,8 @@ def verify_issued_bundle(body, headers, attachments, salt,
             # evidence too, so the schedule is checked through
             # h_R + K_A, not only through the issuance range.
             sched_ok, sched_why = verify_difficulty_schedule(
-                chain, from_height=freshness["height"] - 10,
-                through_height=h_r + k_a,
+                chain, from_height=work_from,
+                through_height=work_through,
                 pow_limit_bits=pow_limit_bits)
             if not sched_ok:
                 issued["ok"] = False
@@ -11487,7 +11637,20 @@ def verify_issued_bundle(body, headers, attachments, salt,
                                     f"through the receipt anchor: "
                                     f"{sched_why}")
                 return issued
-        included, why, _real = _verify_anchor_inclusion_detail(
+        if checkpoint_pair is not None:
+            cp_header = header_at(chain, checkpoint_pair[0])
+            if cp_header is None or not hmac.compare_digest(
+                    cp_header["hash"], checkpoint_pair[1]):
+                issued["ok"] = False
+                issued["reason"] = (
+                    "header at the verifier checkpoint height "
+                    f"{checkpoint_pair[0]} does not hash to the "
+                    "checkpoint hash; the headers through the "
+                    "receipt anchor are not the chain the verifier "
+                    "meant to check")
+                return issued
+            issued["receipt_checkpoint_checked"] = True
+        included, why, real_tx = _verify_anchor_inclusion_detail(
             receipt_anchor, chain,
             require_real_tx=require_real_anchor_tx,
             expected_chain=expected_chain)
@@ -11496,11 +11659,15 @@ def verify_issued_bundle(body, headers, attachments, salt,
             issued["reason"] = f"receipt anchor: {why}"
             return issued
         issued["receipt_anchor_checked"] = True
+        issued["receipt_anchor_real_tx_checked"] = bool(real_tx)
         issued["receipt_anchor_height"] = h_r
+        try:
+            bound = anchor_time(chain, h_r, k_a)
+        except ValueError:
+            bound = None
+        issued["receipt_anchor_time_bound"] = bound
         if claimed_at is not None:
-            try:
-                bound = anchor_time(chain, h_r, k_a)
-            except ValueError:
+            if bound is None:
                 issued["ok"] = False
                 issued["reason"] = ("chain headers do not reach the "
                                     "receipt anchor + K_A; the "
@@ -11548,21 +11715,22 @@ def verify_issued_bundle(body, headers, attachments, salt,
                 return issued
             issued["receipt_claimed_time_checked"] = True
     issued["receipt_checked"] = True
+    noun = ("delivery receipt" if receipt["status"] == "delivered"
+            else "non-delivery receipt")
     if issued["receipt_claimed_time_checked"]:
         issued["reason"] = ("issuance verified inside [F, A]; "
-                            "delivery receipt anchored, claimed "
+                            f"{noun} anchored, claimed "
                             "receipt time bounded by its anchor")
     elif issued["receipt_anchor_checked"]:
         issued["reason"] = ("issuance verified inside [F, A]; "
-                            "delivery receipt anchored (no claimed "
+                            f"{noun} anchored (no claimed "
                             "receipt time)")
     else:
         issued["reason"] = ("issuance verified inside [F, A]; "
-                            "delivery receipt verified as a signed "
+                            f"{noun} verified as a signed "
                             "statement (unanchored, no claimed "
                             "receipt time)")
     return issued
-
 
 # ---------------------------------------------------------------------------
 # Demo

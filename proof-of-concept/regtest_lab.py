@@ -18,6 +18,21 @@ mined here, stdlib only:
   maturity modelled: issuance starts only after it) into exactly one
   canonical OP_RETURN(root) output, built and Schnorr-signed by the
   same builder the Signet lab uses (`signet_lab.build_anchor_tx_taproot`).
+- A UTXO set (round 202), so a chain can carry more than one anchor
+  honestly.  Every block is applied to the set before it is mined:
+  coinbase and change outputs enter it (OP_RETURN outputs are
+  unspendable and never do), each non-coinbase input must name an
+  unspent output, no output may be spent twice in one transaction,
+  one block or the chain, a coinbase output is spendable only 100
+  blocks after its block, and outputs may not exceed inputs.  A
+  block that breaks any of those is refused whole -- chain and UTXO
+  set unchanged -- which is what makes a receipt anchor beside an
+  issuance anchor a modeled fact instead of the same mature
+  coinbase spent twice on paper.  Script and signature validation
+  are still not modeled: the anchor builder Schnorr-signs, but this
+  chain does not check the signature, so the set proves the lab
+  chain is UTXO-consistent, never that an independent node accepted
+  it.
 - Issuance commits freshness at the current tip h_F (B_F inside the
   message hash), anchors at h_F+1, mines K_A confirmations past the
   anchor, and verifies with production settings:
@@ -35,9 +50,12 @@ in a public chain with real cost and third-party reorganization
 resistance. That remains an honest post-v1.0 limit / opportunistic
 item, not a v1.0 gate. This is a regtest-format chain implemented in
 Python, not Bitcoin Core; consensus rules beyond header PoW, Merkle
-commitment, coinbase maturity and the anchor transaction's own
-validity (as the §8 verifier reads it) are modelled, not enforced by
-an independent node -- stated here so the lab is never read as more
+commitment, the UTXO set above (existence, no double spend,
+coinbase maturity, value conservation) and the anchor
+transaction's own validity (as the §8 verifier reads it) are
+modelled, not enforced by an independent node -- scripts,
+signatures, fees beyond non-negativity, subsidy halving and block
+weight among them -- stated here so the lab is never read as more
 than it is.
 
 Usage:
@@ -139,20 +157,116 @@ def mine_header(prev_hash: bytes, merkle_root_internal: bytes,
 
 
 class RegtestChain:
-    """A local regtest-format chain: blocks of raw txs + mined headers."""
+    """A local regtest-format chain: blocks of raw txs + mined headers.
+
+    ``utxos`` is the UTXO set, outpoint ``(txid, vout)`` -- txid in
+    internal byte order, as ``parse_bitcoin_transaction`` reports
+    inputs -- to ``{"value", "script_pubkey", "height", "coinbase"}``.
+    It is the chain's own state, rebuilt by no one and trusted by no
+    verifier: a production verifier reads headers and inclusion
+    proofs, and on a real chain consensus is what makes an included
+    transaction's inputs have existed.  The set exists so the lab
+    cannot mine a chain consensus would have refused for spending
+    what was not there, or the same output twice.
+    """
 
     def __init__(self, privkey: int):
         _, output_key = taproot_output_key(privkey)
         self.script_pubkey = b"\x51\x20" + output_key
         self.blocks: list[dict] = []  # {height, header_bytes, txs}
+        self.utxos: dict[tuple[bytes, int], dict] = {}
 
     @property
     def tip_height(self) -> int:
         return len(self.blocks) - 1
 
+    def _apply_block(self, height: int, txs: list[bytes]) -> dict:
+        """The UTXO set after ``txs`` at ``height``, or ValueError.
+
+        Worked on a copy, so a refused block changes nothing.
+        Transactions apply in block order, as consensus applies
+        them: a later transaction may spend an earlier one's
+        (non-coinbase) output in the same block, and may never spend
+        an output an earlier one already took.  The coinbase is
+        first and only: a second coinbase-shaped transaction, an
+        input naming no unspent output, a duplicate input, an
+        immature coinbase spend, outputs past the inputs, and a
+        transaction recreating an outpoint already unspent all
+        refuse the block.  OP_RETURN outputs are unspendable and
+        do not enter the set.  The coinbase pays the flat lab
+        subsidy and claims no fees, which consensus allows (at most
+        subsidy plus fees); halving is not modeled at lab heights.
+        """
+        utxos = dict(self.utxos)
+        for index, raw in enumerate(txs):
+            parsed = parse_bitcoin_transaction(raw)
+            if parsed is None:
+                raise ValueError(
+                    f"transaction {index} at height {height} is not "
+                    "a well-formed Bitcoin transaction")
+            if parsed["is_coinbase"] and index != 0:
+                raise ValueError(
+                    f"transaction {index} at height {height} is "
+                    "coinbase-shaped; a block has exactly one "
+                    "coinbase, first")
+            if index == 0 and not parsed["is_coinbase"]:
+                raise ValueError(
+                    f"block {height} does not start with a coinbase")
+            if not parsed["is_coinbase"]:
+                seen = set()
+                total_in = 0
+                for txin in parsed["inputs"]:
+                    outpoint = (txin["prev_txid"], txin["vout"])
+                    if outpoint in seen:
+                        raise ValueError(
+                            f"transaction {index} at height {height} "
+                            "spends one output twice")
+                    seen.add(outpoint)
+                    coin = utxos.get(outpoint)
+                    if coin is None:
+                        raise ValueError(
+                            f"transaction {index} at height {height} "
+                            f"spends {outpoint[0][::-1].hex()}:"
+                            f"{outpoint[1]}, which is not an unspent "
+                            "output -- never created, or already spent")
+                    if coin["coinbase"] and (
+                            height - coin["height"]
+                            < COINBASE_MATURITY):
+                        raise ValueError(
+                            f"transaction {index} at height {height} "
+                            f"spends a coinbase from height "
+                            f"{coin['height']} before its "
+                            f"{COINBASE_MATURITY}-block maturity")
+                    total_in += coin["value"]
+                    del utxos[outpoint]
+                total_out = sum(o["value"] for o in parsed["outputs"])
+                if total_out > total_in:
+                    raise ValueError(
+                        f"transaction {index} at height {height} "
+                        f"creates {total_out - total_in} sats from "
+                        "nothing: outputs exceed inputs")
+            for vout, output in enumerate(parsed["outputs"]):
+                if output["script_pubkey"][:1] == b"\x6a":
+                    continue  # OP_RETURN: unspendable, never a coin
+                outpoint = (parsed["txid"], vout)
+                if outpoint in utxos:
+                    raise ValueError(
+                        f"transaction {index} at height {height} "
+                        "recreates an outpoint already unspent")
+                utxos[outpoint] = {
+                    "value": output["value"],
+                    "script_pubkey": output["script_pubkey"],
+                    "height": height,
+                    "coinbase": parsed["is_coinbase"]}
+        return utxos
+
     def mine_block(self, extra_txs: list[bytes] | None = None) -> dict:
         height = len(self.blocks)
         txs = [coinbase_tx(height, self.script_pubkey)] + list(extra_txs or [])
+        # The UTXO rules run before any header is mined, on a copy:
+        # a double spend is a refused block, not a mined one a
+        # verifier is later asked to overlook.
+        utxos = self._apply_block(height, txs)
         # Txids commit to the stripped serialization (never the
         # wtxid): the anchor tx is SegWit, the coinbase is not.
         txids = [parse_bitcoin_transaction(tx)["txid"] for tx in txs]
@@ -164,6 +278,7 @@ class RegtestChain:
         block = {"height": height, "header_bytes": raw, "txs": txs,
                  "txids": txids}
         self.blocks.append(block)
+        self.utxos = utxos
         return block
 
     def headers(self) -> list[dict]:
@@ -178,13 +293,93 @@ class RegtestChain:
                         "header_bytes": block["header_bytes"]})
         return out
 
+    def spendable_utxos(self, at_height: int | None = None) -> list:
+        """Unspent lab outputs spendable at ``at_height`` (default:
+        the next block), oldest first, as ``(outpoint, coin)``.
+
+        Only outputs paying the lab key: the set may hold others a
+        test created, and the lab wallet cannot sign for those.
+        Immature coinbases are in the set and not in this list.
+        """
+        if at_height is None:
+            at_height = self.tip_height + 1
+        return sorted(
+            ((outpoint, coin) for outpoint, coin in self.utxos.items()
+             if coin["script_pubkey"] == self.script_pubkey
+             and not (coin["coinbase"]
+                      and at_height - coin["height"]
+                      < COINBASE_MATURITY)),
+            key=lambda item: (item[1]["height"], item[0][1],
+                              item[0][0]))
+
     def mature_coinbase_utxo(self):
-        """Oldest coinbase output spendable at the next block, or None."""
-        for block in self.blocks:
-            if self.tip_height + 1 - block["height"] >= COINBASE_MATURITY:
-                txid_display = _dsha256(block["txs"][0])[::-1].hex()
-                return (txid_display, 0, COINBASE_SATS)
+        """Oldest unspent coinbase output spendable at the next
+        block, as (display txid, vout, sats), or None.  Unspent is
+        the round-202 word: before the UTXO set this returned the
+        oldest mature coinbase whether or not an anchor had already
+        spent it, which is exactly how a second anchor would have
+        double-spent it on paper."""
+        for (txid, vout), coin in self.spendable_utxos():
+            if coin["coinbase"]:
+                return (txid[::-1].hex(), vout, coin["value"])
         return None
+
+    def anchor_funding_utxo(self, fee_sat: int = 500):
+        """One unspent output to fund an anchor, or None.
+
+        The smallest spendable output that still leaves non-dust
+        change, oldest first among equals -- so the first anchor
+        spends the oldest mature coinbase and the next spends its
+        change, the way a wallet that does not scatter coins would,
+        and no two anchors can be funded by one output because the
+        first spend removed it from the set.
+        """
+        candidates = [(outpoint, coin)
+                      for outpoint, coin in self.spendable_utxos()
+                      if coin["value"] - fee_sat >= 330]
+        if not candidates:
+            return None
+        (txid, vout), coin = min(
+            candidates, key=lambda item: item[1]["value"])
+        return (txid[::-1].hex(), vout, coin["value"])
+
+
+def anchor_leaf_on_chain(chain: RegtestChain, privkey: int,
+                         leaf: bytes, fee_sat: int = 500) -> dict:
+    """Anchor one leaf in the next block of an existing lab chain.
+
+    The one anchor path, for the issuance anchor and the receipt
+    anchor alike: the leaf's Merkle root in exactly one canonical
+    OP_RETURN output, funded by one unspent output of the chain's
+    UTXO set and Schnorr-signed by the Signet lab's builder, mined
+    through ``mine_block`` so the UTXO rules judge it before the
+    header exists.  Returns the anchor record with its inclusion
+    proof, plus the outpoint spent, so a test can state which coin
+    each anchor consumed instead of assuming they differed.
+    """
+    root = merkle_root([leaf])
+    utxo = chain.anchor_funding_utxo(fee_sat=fee_sat)
+    if utxo is None:
+        raise RuntimeError(
+            "no unspent mature output to fund the anchor")
+    raw_tx, txid_display, _change = build_anchor_tx_taproot(
+        privkey, [utxo], root, fee_sat=fee_sat)
+    block = chain.mine_block([raw_tx])
+    height = block["height"]
+    anchor = anchor_root(
+        root, block_time=chain.headers()[height]["time"],
+        block_height=height, chain="regtest", external=True)
+    anchor["inclusion"] = {
+        "tx": raw_tx.hex(),
+        "txid": bytes.fromhex(txid_display)[::-1].hex(),
+        "index": 1,
+        "branch": [{"sibling": s["sibling"].hex(),
+                    "is_left": s["is_left"]}
+                   for s in tx_merkle_branch(block["txids"], 1)],
+    }
+    return {"anchor": anchor, "height": height,
+            "txid": txid_display, "spent_utxo": utxo,
+            "root": root}
 
 
 def issue_leaf_on_regtest(make_leaf, privkey: int | None = None) -> dict:
@@ -198,12 +393,14 @@ def issue_leaf_on_regtest(make_leaf, privkey: int | None = None) -> dict:
     anchor spending a mature coinbase at h_F+1, K_A confirmations
     -- shared by the FE3 lab below and by the bundle/2 and Lite
     issuance in acceptance_lab.py, so no format gets its own,
-    slightly different chain.  One anchor per chain: the lab
-    models coinbase maturity but not a UTXO set, and a second
-    anchor transaction here would re-spend the same mature
-    coinbase, so anything needing two anchors (a receipt anchor
-    beside an issuance anchor) is not modeled by this lab and
-    must not be faked by calling this twice on one chain.
+    slightly different chain.  One issuance per chain, but no
+    longer one anchor (round 202): the chain carries a UTXO set,
+    so a caller needing a second anchor on the same chain -- a
+    receipt anchor beside this issuance anchor -- calls
+    ``anchor_leaf_on_chain`` on the returned chain and the set,
+    not a convention, keeps the two from spending one coin.  The
+    lab private key rides the result for exactly that; it is a
+    worthless local key and belongs in no bundle.
     """
     privkey = privkey or int.from_bytes(secrets.token_bytes(32), "big") % (
         0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 - 1) + 1
@@ -215,31 +412,17 @@ def issue_leaf_on_regtest(make_leaf, privkey: int | None = None) -> dict:
     h_f = chain.tip_height
     freshness = freshness_record(chain.headers(), h_f, chain_name="regtest")
     leaf, fields = make_leaf(freshness)
-    root = merkle_root([leaf])
-    utxo = chain.mature_coinbase_utxo()
-    if utxo is None:
-        raise RuntimeError("no mature coinbase output to fund the anchor")
-    raw_tx, txid_display, _change = build_anchor_tx_taproot(
-        privkey, [utxo], root, fee_sat=500)
-    anchor_block = chain.mine_block([raw_tx])
-    h_a = anchor_block["height"]
+    anchored = anchor_leaf_on_chain(chain, privkey, leaf)
+    h_a = anchored["height"]
     for _ in range(K_A_REFERENCE):
         chain.mine_block()
-    chain_headers = chain.headers()
-    anchor = anchor_root(root, block_time=chain_headers[h_a]["time"],
-                         block_height=h_a, chain="regtest", external=True)
-    anchor["inclusion"] = {
-        "tx": raw_tx.hex(),
-        "txid": bytes.fromhex(txid_display)[::-1].hex(),
-        "index": 1,
-        "branch": [{"sibling": s["sibling"].hex(), "is_left": s["is_left"]}
-                   for s in tx_merkle_branch(anchor_block["txids"], 1)],
-    }
     out = {"h_f": h_f, "h_a": h_a, "gap_blocks": h_a - h_f,
-           "tip": chain.tip_height, "anchor_txid": txid_display,
-           "freshness": freshness, "anchor": anchor, "leaf": leaf,
+           "tip": chain.tip_height, "anchor_txid": anchored["txid"],
+           "anchor_spent_utxo": anchored["spent_utxo"],
+           "freshness": freshness, "anchor": anchored["anchor"],
+           "leaf": leaf,
            "claimed_send_time": GENESIS_TIME + h_a * BLOCK_INTERVAL,
-           "chain": chain}
+           "chain": chain, "privkey": privkey}
     out.update(fields)
     return out
 
