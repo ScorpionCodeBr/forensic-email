@@ -289,13 +289,26 @@ def _apply_op(tag: int, argument, msg: bytes) -> bytes:
         out = argument + msg
     elif tag == _OP_SHA256:
         out = hashlib.sha256(msg).digest()
-    elif tag == _OP_SHA1:
-        out = hashlib.sha1(msg).digest()
-    elif tag == _OP_RIPEMD160:
-        try:
-            out = hashlib.new("ripemd160", msg).digest()
-        except (ValueError, TypeError) as exc:
-            raise OtsError("ripemd160 unavailable in this hashlib") from exc
+    elif tag in (_OP_SHA1, _OP_RIPEMD160):
+        # Adversarial code audit (2026-12-17): a 160-bit hash in
+        # the path is the weakest link of the whole anchor, and
+        # SHA-1 chosen-prefix collisions are demonstrated, not
+        # theoretical.  Whoever prepares two messages in advance
+        # -- both outcomes of a contract, say -- can collide
+        # their leaves through a SHA-1 step, anchor one path in a
+        # transaction of their own, and later present the other
+        # message under the same checked block: equivocation the
+        # SHA-256 leaf exists to prevent, reopened by an operation
+        # no public calendar needs (calendars aggregate with
+        # append/prepend/SHA-256).  Reproduced before fixing: a
+        # hand-built SHA-1 path replayed to a Bitcoin attestation
+        # the strict verifier would check like any other.  The
+        # operations are recognised and refused, like Keccak.
+        raise OtsError(
+            "sha1/ripemd160 operation refused: a 160-bit hash in "
+            "an anchor path is collision-weak (SHA-1 chosen-prefix "
+            "collisions are demonstrated), and no calendar "
+            "aggregation needs one")
     elif tag == _OP_REVERSE:
         out = msg[::-1]
     elif tag == _OP_HEXLIFY:
@@ -452,12 +465,34 @@ def parse_timestamp(data: bytes, digest: bytes) -> dict:
 # Transport (the only network code; injectable for offline tests)
 # --------------------------------------------------------------------------
 
+class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Redirects stay on the host the caller named, over HTTPS.
+
+    The default opener follows a redirect anywhere, so the
+    allowed-host check in upgrade() was one 302 away from a
+    request to an internal or attacker address (adversarial code
+    audit, 2026-12-17).  A calendar that moves must be named at
+    its new address by the caller, like a custom calendar.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if new.scheme != "https" or new.hostname != old.hostname:
+            raise OtsError(
+                f"calendar redirect to {new.scheme}://{new.hostname} "
+                "refused: redirects stay on the named host")
+        return super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+
+
 def _urllib_transport(method: str, url: str, body, timeout: float):
     request = urllib.request.Request(
         url, data=body, method=method,
         headers={"Accept": ACCEPT, "User-Agent": USER_AGENT})
+    opener = urllib.request.build_opener(_SameHostRedirects)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.status, response.read(MAX_PROOF_BYTES + 1)
     except urllib.error.HTTPError as exc:  # 404 = not ready yet, etc.
         return exc.code, exc.read(1024)
@@ -579,20 +614,24 @@ def upgrade(receipt: dict, *, calendars=DEFAULT_CALENDARS,
     predictable number of requests.
 
     Pending URIs come out of proof bytes, so they are fetched only if
-    their host is one of ``calendars`` or of the receipt's own calendar
-    entries, over plain HTTPS. A receipt rewritten to point elsewhere
-    gets a recorded refusal, not a request.
+    their host is one of ``calendars`` -- the caller's list, never a
+    host the receipt itself names -- over plain HTTPS. A receipt
+    rewritten to point elsewhere gets a recorded refusal, not a
+    request.
     """
     digest = _receipt_digest(receipt)
     transport = transport or _urllib_transport
+    # Only the calendars the CALLER named (adversarial code
+    # audit, 2026-12-17).  The receipt's own calendar entries
+    # used to add their hosts here, so a rewritten receipt that
+    # relabelled an entry to an attacker host AND pointed its
+    # pending URI there authorised itself: upgrade fetched the
+    # attacker address, reproduced with an injected transport.
+    # A receipt is presenter text; it cannot extend the list of
+    # hosts this machine will talk to.  A custom calendar must
+    # be named again by the caller to be upgraded.
     allowed_hosts = {urllib.parse.urlsplit(_check_calendar_url(c)).hostname
                      for c in calendars}
-    for entry in receipt.get("calendars", []):
-        try:
-            allowed_hosts.add(
-                urllib.parse.urlsplit(_check_calendar_url(entry["calendar"])).hostname)
-        except Exception:
-            pass  # status() will report the broken entry; do not fetch it
 
     upgraded = dict(receipt)
     upgraded["calendars"] = []
@@ -689,9 +728,19 @@ def status(receipt: dict, expected_digest: bytes = None) -> dict:
         "digest_hex": digest.hex(),
         "state": overall,
         "anchored": False,  # only the production verifier may say otherwise
+        # Known operator groups only (adversarial code audit,
+        # 2026-12-17): the calendar field is a label in a
+        # presenter-held file, and counting every distinct label
+        # let one proof copied under ten invented hosts report
+        # ten independent groups.  Even a known label is only a
+        # label -- nothing offline proves that operator answered
+        # -- so this counts recognised names, never corroboration.
         "independent_groups_answered": len({
-            _operator_group(c["calendar"]) for c in per_calendar
-            if c["state"] != "invalid" and isinstance(c.get("calendar"), str)}),
+            _OPERATOR_GROUPS[host] for c in per_calendar
+            if c["state"] != "invalid"
+            and isinstance(c["calendar"], str)
+            for host in [urllib.parse.urlsplit(c["calendar"]).hostname]
+            if host in _OPERATOR_GROUPS}),
         "calendars": per_calendar,
         "note": ("pending = calendar promise, not proof; "
                  "bitcoin_attested_unverified = replayed path ends at a "

@@ -369,8 +369,15 @@ def load_bundle(path):
     if not isinstance(data, dict) or data.get("format") != BUNDLE_FORMAT:
         raise CliError(f"{path} is not a {BUNDLE_FORMAT} bundle")
     if set(data) != _BUNDLE_KEYS:
+        # repr, not raw (adversarial code audit, 2026-12-17): a
+        # field NAME is presenter text too, and one carrying a
+        # newline, a false OK line, a terminal escape and a bidi
+        # override printed all four raw inside the FAILED line --
+        # the clock-claim defect of round 199, arriving through
+        # the key set instead of a value.
         raise CliError("bundle has unexpected or missing fields: "
-                       + ", ".join(sorted(set(data) ^ _BUNDLE_KEYS)))
+                       + ", ".join(repr(name) for name in
+                                   sorted(set(data) ^ _BUNDLE_KEYS)))
     if data["hash_format"] not in ("FE4", "FE3"):
         raise CliError(f"bundle hash format "
                        f"{data['hash_format']!r} is not FE4 or FE3")

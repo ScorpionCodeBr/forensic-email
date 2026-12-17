@@ -289,6 +289,23 @@ def parse_strict_json(text):
     ``NaN``/``Infinity`` are not JSON (RFC 8259 grammar) and
     reject instead of entering numeric fields as floats no other
     parser produces. Raises ValueError.
+
+    Adversarial code audit (2026-12-17): four more presenter
+    spellings crashed or split the verifier, each reproduced
+    first.  Nesting past the parser's recursion raised
+    RecursionError, which no caller catches, so a hostile bundle
+    got a traceback instead of a verdict.  ``1e999`` is valid JSON
+    grammar that Python reads as ``inf``, a float the NaN/Infinity
+    rule meant to keep out.  An integer of 4300 digits parses, and
+    a negative freshness height of that size crashed the verifier
+    when a rejection reason formatted ``height - 10`` past
+    Python's integer-string limit; no field in any format here
+    (heights, times, sizes, counts) needs more than a signed
+    64-bit integer, so wider integers reject at the door.  A lone
+    surrogate escape (``"\\ud800"``) is not Unicode text: printing
+    it crashes a UTF-8 terminal and re-emitting it gives other
+    JSON readers a replacement character or an error, two
+    readings of one exhibit again.
     """
     def no_duplicates(pairs):
         obj = {}
@@ -301,8 +318,43 @@ def parse_strict_json(text):
     def no_constants(name):
         raise ValueError(f"non-JSON constant {name!r}")
 
-    return json.loads(text, object_pairs_hook=no_duplicates,
-                      parse_constant=no_constants)
+    def bounded_int(digits):
+        value = int(digits) if len(digits) <= 20 else None
+        if value is None or not -(2 ** 63) <= value < 2 ** 63:
+            raise ValueError(
+                "JSON integer outside the signed 64-bit range "
+                "every field in these formats fits in")
+        return value
+
+    def finite_float(digits):
+        value = float(digits)
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(
+                "JSON number overflows to a non-finite float")
+        return value
+
+    try:
+        value = json.loads(text, object_pairs_hook=no_duplicates,
+                           parse_constant=no_constants,
+                           parse_int=bounded_int,
+                           parse_float=finite_float)
+    except RecursionError:
+        raise ValueError("JSON nesting is too deep") from None
+    # Iterative, so the scan itself cannot be the recursion crash.
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in item):
+                raise ValueError(
+                    "JSON string carries a lone surrogate, which "
+                    "is not Unicode text")
+        elif isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return value
 
 
 def _canonical_hex_bytes(value, nbytes=None):
@@ -401,7 +453,11 @@ def _shape_reason(bundle, allowed_keys):
               "presenter")
     unknown = sorted(set(bundle) - allowed_keys)
     if unknown:
-        return "bundle carries unknown field(s): " + ", ".join(unknown)
+        # repr, not raw: a field name is presenter text, and a
+        # newline or terminal escape in it must not speak in the
+        # verdict's voice for a caller that prints the reason.
+        return ("bundle carries unknown field(s): "
+                + ", ".join(repr(name) for name in unknown))
     missing = sorted(allowed_keys - set(bundle))
     if missing:
         return "bundle is missing field(s): " + ", ".join(missing)

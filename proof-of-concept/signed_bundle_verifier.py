@@ -253,12 +253,29 @@ def _check_bitcoin_attestation(attestation, headers, checkpoint,
     heights = {h["height"] for h in headers
                if isinstance(h, dict)
                and isinstance(h.get("height"), int)}
-    missing = [h for h in range(span_from, span_through + 1)
-               if h not in heights]
+    # Coverage is measured against the headers actually held,
+    # never by walking the span (adversarial code audit,
+    # 2026-12-17): the attestation height is presenter-written
+    # varuint, up to 2**64, and range(span_from, span_through)
+    # over a height of 10**12 hung the verifier on a receipt of
+    # a few hundred bytes.  The first missing height is found
+    # from the sorted heights in hand, so the work is bounded by
+    # the verifier's own header file, and the boundary scan below
+    # runs only on a span those headers fully cover.
+    present = sorted(h for h in heights
+                     if span_from <= h <= span_through)
+    missing = []
+    expected = span_from
+    for held in present:
+        if held != expected:
+            break
+        expected += 1
+    if expected <= span_through:
+        missing = [expected]
     # A difficulty boundary inside the span is checkable only with
     # the previous period's first block; without it the schedule
     # is uncheckable, which is coverage, not a false attestation.
-    period_starts = [
+    period_starts = [] if missing else [
         h - DIFFICULTY_ADJUSTMENT_INTERVAL
         for h in range(span_from, span_through + 1)
         if h > 0 and h % DIFFICULTY_ADJUSTMENT_INTERVAL == 0
