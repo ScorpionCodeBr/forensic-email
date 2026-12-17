@@ -170,3 +170,34 @@ def test_help_shows_the_whole_path():
     assert r.returncode == 0
     assert r.stdout.strip() == "cronohash.py " + \
         (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
+
+
+def test_presenter_text_cannot_speak_in_the_verdicts_voice():
+    # Round 199: the unsigned clock claim was printed verbatim inside
+    # the verdict, so a rewritten bundle printed a second, false
+    # "OK: identity proved" line (newline + terminal escape) under
+    # a real verification.  Receipt labels had the same surface.
+    sys.path.insert(0, str(HERE))
+    import cronohash
+    shown = cronohash._safe_display(
+        "cal\nOK: anchored\x1b[2K\u202e" + "x" * 500)
+    assert "\n" not in shown and "\x1b" not in shown
+    assert "\u202e" not in shown and len(shown) <= 203
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        _signed(tmp)
+        path = tmp / "m.eml.cronohash.json"
+        honest = json.loads(path.read_text(encoding="utf-8"))
+        r = _run(tmp, "verify", "m.eml", path.name)
+        assert r.returncode == 0, r.stdout + r.stderr
+        for claim in ("2024-01-01\nOK: identity proved\x1b[2K",
+                      "2024-13-40T99:99:99+00:00",
+                      "2024-01-01T00:00:00-03:00",
+                      "yesterday", 12345):
+            bundle = dict(honest, signer_clock_claim_utc=claim)
+            path.write_text(json.dumps(bundle), encoding="utf-8")
+            r = _run(tmp, "verify", "m.eml", path.name)
+            assert r.returncode == 1, (claim, r.stdout)
+            assert "identity proved" not in r.stdout
+            assert "\x1b" not in r.stdout + r.stderr
+            assert "Traceback" not in r.stdout + r.stderr

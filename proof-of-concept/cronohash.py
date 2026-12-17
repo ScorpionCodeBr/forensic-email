@@ -64,8 +64,10 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
+import unicodedata
 from pathlib import Path
 
 import ots_anchor
@@ -109,6 +111,52 @@ _BUNDLE_KEYS = {
 
 class CliError(Exception):
     """An input problem to report in one human sentence."""
+
+
+_CLOCK_CLAIM = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+
+
+def _check_clock_claim(value) -> str:
+    """The one clock-claim form this tool writes, and no other.
+
+    The claim is unsigned, presenter-controlled text printed inside
+    the verdict.  Accepted as any string, a rewritten bundle could
+    carry newlines and terminal escapes that print a second, false
+    verdict line ("OK: identity proved...") under a real one, or
+    erase the line that says the clock proves nothing.  The claim
+    stays worth exactly what a signer's clock is worth; it just
+    cannot speak in the verdict's voice.  Bundles this tool wrote
+    always carry this exact UTC form, so nothing honest breaks.
+    """
+    if not isinstance(value, str) or not _CLOCK_CLAIM.fullmatch(value):
+        raise CliError("bundle clock claim is not the UTC timestamp "
+                       "form this tool writes "
+                       "(YYYY-MM-DDTHH:MM:SS+00:00)")
+    try:
+        datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S+00:00")
+    except ValueError:
+        raise CliError("bundle clock claim is not a real date and "
+                       "time") from None
+    return value
+
+
+def _safe_display(value, limit=200) -> str:
+    """Receipt-supplied labels, printable on one line or replaced.
+
+    Calendar names and error strings in a sidecar are written by
+    whoever presents the receipt, and they are printed beside the
+    verdict: controls, newlines, bidi/invisible format characters
+    and unbounded length would let a label forge or erase verdict
+    lines.  Sanitising for display (rather than rejecting) keeps
+    old honest receipts readable; the proof bytes, never these
+    labels, carry the evidence.
+    """
+    text = value if isinstance(value, str) else repr(value)
+    cleaned = "".join(
+        ch if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp")
+        else "\ufffd" for ch in text)
+    return cleaned if len(cleaned) <= limit else cleaned[:limit] + "..."
 
 
 def _fingerprint(public_key: bytes) -> str:
@@ -326,9 +374,9 @@ def load_bundle(path):
     if data["hash_format"] not in ("FE4", "FE3"):
         raise CliError(f"bundle hash format "
                        f"{data['hash_format']!r} is not FE4 or FE3")
-    if not isinstance(data["summary"], dict) or not isinstance(
-            data["signer_clock_claim_utc"], str):
-        raise CliError("bundle summary or clock claim is malformed")
+    if not isinstance(data["summary"], dict):
+        raise CliError("bundle summary is malformed")
+    _check_clock_claim(data["signer_clock_claim_utc"])
     return data
 
 
@@ -458,10 +506,10 @@ def _print_anchor(path, receipt, verdict) -> None:
     else:
         print(f"  {state}: the proof bytes carry no usable attestation.")
     for calendar in verdict["calendars"]:
-        print(f"  - {calendar['calendar']}: {calendar['state']}")
+        print(f"  - {_safe_display(calendar['calendar'])}: {calendar['state']}")
     for failure in receipt.get("failures", []):
-        print(f"  - {failure.get('calendar')}: no answer "
-              f"({failure.get('error')})")
+        print(f"  - {_safe_display(failure.get('calendar'))}: "
+              f"no answer ({_safe_display(failure.get('error'))})")
 
 
 def _confirm_network(args) -> None:
@@ -567,7 +615,7 @@ def command_anchor_upgrade(args) -> int:
           "address and the time you asked.")
     print("\nCalendars in this receipt:")
     for calendar in verdict["calendars"]:
-        print(f"  - {calendar['calendar']}: {calendar['state']}")
+        print(f"  - {_safe_display(calendar['calendar'])}: {calendar['state']}")
     print("\nA calendar whose batch is not mined yet answers 404 and "
           "the promise is kept untouched; that is the expected "
           "answer for the first hours, not a failure of the message.")
@@ -588,7 +636,8 @@ def command_anchor_upgrade(args) -> int:
     _print_anchor(path, upgraded, verdict)
     for entry in upgraded.get("calendars", []):
         for error in entry.get("upgrade_errors", []):
-            print(f"  not yet ({entry.get('calendar')}): {error}")
+            print(f"  not yet ({_safe_display(entry.get('calendar'))}): "
+                  f"{_safe_display(error)}")
     if verdict["state"] == "pending":
         print("\nStill pending. Try again in some hours; nothing about "
               "the message is proved or disproved by waiting.")
