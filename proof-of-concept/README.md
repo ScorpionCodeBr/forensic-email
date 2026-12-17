@@ -69,3 +69,7 @@ third-party reorganization resistance) and any form for HTML-only
 mail. Neither gates v1.0, and neither weakens the legacy-mail
 claim: mail issued outside the protocol still carries nothing in
 its artifacts showing the operator did not fabricate it.
+
+## FE4 and signing your own e-mail
+
+`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes re-labelled `invoice.pdf.exe` no longer verify. `cronohash.py` is the command a person uses on a real `.eml` (`keygen`, `sign`, `verify`; no network), and its verdict states what a signature does not prove: which person held the key, and, without an anchor, anything about when. Format, decisions, costs and the honest unbound list: `FE4.md`.
