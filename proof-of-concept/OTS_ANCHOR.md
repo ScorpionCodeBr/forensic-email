@@ -1,0 +1,137 @@
+# OpenTimestamps public anchor — opt-in client (`ots_anchor.py`)
+
+The reference-implementation half of ARCHITECTURE.md §5.4 (Bitcoin via
+OpenTimestamps) and IMPLEMENTATION.md §4.1 point 5 (at least two
+independent calendars), as a standalone standard-library module. It is
+**not wired into any existing flow**: importing, parsing and status do no
+network I/O, and the network is touched only when a caller explicitly
+calls `submit()` or `upgrade()`.
+
+```python
+import ots_anchor
+receipt = ots_anchor.submit(root_32_bytes)          # network, explicit
+receipt = ots_anchor.upgrade(receipt)                # network, hours later
+verdict = ots_anchor.status(receipt, root_32_bytes)  # offline, always
+checks  = ots_anchor.bitcoin_commitments(receipt, root_32_bytes)
+```
+
+Receipts and verdicts are plain JSON-serialisable dicts
+(`cronohash-ots-receipt/1`): digest, local submission time, and per
+calendar the URL, operator group, HTTP status and the verbatim proof
+bytes in base64 with a corruption checksum.
+
+## What it proves — and what it does not
+
+| Claim | Verdict |
+|---|---|
+| The committed bytes existed **no later than** the anchoring block | **Yes** — once, and only once, the production verifier matches the replayed commitment to a header it proof-of-work-checked itself (ARCHITECTURE.md §5.7; block time is accurate to hours, median-time-past is the conservative bound) |
+| An exact sending time | **No.** The message may have existed any time before the batch. Report the window, never a "sent at" instant |
+| Which person sent anything | **No.** A hash has no author. At most, the signature-bound leaf (§5.1) shows those signature bytes existed by then; key possession is not personal authorship |
+| Delivery, reading, truth, intent | **No** |
+| A pending attestation is an anchor | **No.** It is a calendar's promise (§4.1 point 3). This module has no `anchored` state at all: `pending` → `bitcoin_attested_unverified` is as far as it goes |
+
+## Where verification honestly stops
+
+The public OpenTimestamps format has no standalone spec; the reference
+implementation is authoritative (`calendar.py` for POST `/digest` and
+GET `/timestamp/<hex commitment>` with `Accept:
+application/vnd.opentimestamps.v1`
+<https://sources.debian.org/src/python-opentimestamps/0.4.2-1/opentimestamps/calendar.py/>;
+`core/op.py`, `core/notary.py`, `core/timestamp.py`, `core/serialize.py`
+for operation tags, 8-byte attestation tags, varuint/varbytes and the
+0xff-fork grammar, summarised at
+<https://zatona.dev/blog/rfc-3161-vs-opentimestamps>). A Bitcoin
+attestation deliberately carries **only a block height**, so that no
+client can cheat by trusting supplied header data.
+
+This client therefore proves, alone and offline: the proof bytes parse
+strictly (no trailing bytes, no non-minimal varuints, capped sizes),
+and replaying every operation from the submitted digest ends at exact
+32 bytes per Bitcoin attestation. It does **not** fetch headers, check
+proof of work, the difficulty schedule, median-time-past or continuity
+with a checkpoint. That is `production_verifier.py`'s job, with the
+verifier's own pinned checkpoint and SPV headers — never a header
+supplied with the bundle or by a calendar. Integration trap, already
+handled in `bitcoin_commitments()`: the commitment is in raw header
+byte order (bytes 36:68), while `merkle_demo.parse_block_header`
+returns `merkle_root` reversed; both spellings are returned, named.
+
+Also not implemented, deliberately: detached `.ots` file read/write
+(interoperability with the reference `ots` CLI), Litecoin verification
+(parsed and reported as `litecoin_attested_unverified`, matching
+ARCHITECTURE.md §5.4's candidate status), Keccak-256 operations
+(`hashlib.sha3_256` is FIPS SHA-3, not Keccak; refused rather than
+guessed — public Bitcoin calendar paths do not use it), and any
+automatic retry or scheduling.
+
+## Trust in the calendars
+
+Liveness only: that they submit the batch promptly and return the path.
+They cannot backdate (the chain will not contain it) or alter an
+anchored root (the replayed path would stop matching the header). They
+can omit or delay, which is why submission requires answers from at
+least two **independent operator groups** by default — alice and bob
+are both run by the OpenTimestamps project, so alice+bob alone is
+refused; the default set adds finney (eternitywall.com) and
+btc.calendar.catallaxy.com
+(<https://deepwiki.com/lacrypta/typescript-opentimestamps/3.1-creating-timestamps>).
+One calendar timing out or answering garbage is recorded and never
+aborts the others.
+
+One correction to a natural reading of IMPLEMENTATION.md §4.1 point 3:
+in the public format the pending attestation is **unsigned** — no
+calendar key signs the submission receipt. Keeping it lets the sender
+detect omission against its own records; it is not third-party
+non-repudiation that a calendar received anything. The receipt's
+`proof_sha256` is likewise a corruption checksum, not a signature, and
+`submitted_at` is the local clock's unproven claim.
+
+Pending URIs come out of proof bytes, so `upgrade()` fetches them only
+over HTTPS and only if the host is an allowed calendar: a rewritten
+receipt pointing at an internal address gets a recorded refusal, not a
+request.
+
+## Cost and privacy
+
+Zero marginal cost to the submitter: calendars batch thousands of
+digests into one Bitcoin transaction they pay for. That subsidy is a
+liveness assumption about volunteers, not a law of nature — the fee
+policy discussion in IMPLEMENTATION.md §4.1 still applies to any
+deployment that needs guarantees, and a calendar that stops paying
+shows up here as proofs that stay `pending`.
+
+Only the raw 32 bytes are sent (plus, on upgrade, the commitment the
+calendar itself produced). The calendar still learns the digest, the
+source IP and the timing. Submit the Merkle root `R` — a commitment to
+salted, signature-bound leaves (§5.1), from which no message can be
+recovered or guessed — never content, never an unsalted hash of
+guessable content, and never a per-message hash when a batch root will
+do (a lone hash also leaks that *something* was anchored at that
+moment from that address). The reference client additionally fudges
+file digests with a random nonce before submission; this client anchors
+the root directly so the bundle's `H → proof → R → block` chain stays
+literal, which is safe exactly because `R` is already a salted batch
+commitment. Do not reuse this module to anchor raw document hashes
+without reconsidering that trade-off.
+
+## Live measurement, 2026-12-17
+
+Test content only: SHA-256 of an obvious test string
+(`29753d6f…b2a269`, spelled out in `test_ots_anchor.py`), submitted
+2026-12-17T17:17:11+00:00. All four calendars answered HTTP 200 with a
+single pending attestation each — alice 137 bytes, bob 240, finney 261,
+catallaxy 185 — three independent operator groups, every proof parsing
+strictly and round-tripping byte-identically through the serializer.
+Real calendar tips commit to 44 bytes (4 prepended + 32 + 8 appended),
+not 32. An immediate upgrade round, and another minutes later, got
+HTTP 404 from all four (batch not yet mined): state stayed `pending`,
+promises kept untouched, errors recorded. First contact also measured
+why the default timeout is 30 s: all four initially held `POST /digest`
+past 15 s, then answered in about 1–2 s on retry.
+
+Honest limit of this measurement: the Bitcoin branch has **not yet been
+observed live** — calendars anchor on their own schedule and
+confirmations take hours. It is covered offline by independently built
+synthetic proofs, and alice's verbatim test proof is kept as a labelled
+fixture in `test_ots_anchor.py` precisely so anyone can upgrade that
+same pending leaf later and observe the real continuation.
