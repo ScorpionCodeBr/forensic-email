@@ -24,33 +24,33 @@ Não pedimos que todo e-mail mude. Não pedimos que ninguém publique suas mensa
 
 Pedimos quatro coisas, todas já possíveis, todas baratas:
 
-1. **Que o autor assine a mensagem no próprio dispositivo**, com uma chave que o servidor nunca possui — para que um servidor não possa forjar autoria.
-2. **Que a mensagem seja hashed com um sal aleatório novo** — para que qualquer alteração seja detectável e o hash não revele nada a observador sem o sal (quem detém o sal pode atacar uma mensagem curta por dicionário — rodada 14).
-3. **Que a entrega seja provada por um recibo assinado** — para que existência não seja confundida com transmissão.
+1. **Que o autor assine a mensagem no próprio dispositivo**, com uma chave que o servidor nunca possui — para que um servidor sozinho não possa forjar a assinatura. Uma assinatura prova que quem detinha a chave assinou, nunca, por si só, qual pessoa era: chave compartilhada, vazada ou roubada assina de forma idêntica.
+2. **Que a mensagem seja hashed com um sal aleatório novo** — para que qualquer alteração de campo coberto seja detectável e o hash não dê a observador sem o sal meio prático de testar palpites sobre o conteúdo (quem detém o sal pode atacar uma mensagem curta por dicionário — rodada 14).
+3. **Que a entrega seja atestada por um recibo assinado** — quem detinha a chave do recibo assinando aquele hash e aquele status exatos, para que existência não seja confundida com transmissão, e a própria atestação ancorada, em vez de o horário alegado ser aceito por fé.
 4. **Que o hash seja ancorado numa timechain pública, por meio de uma árvore de Merkle** — para que o próprio tempo seja testemunhado pelo mundo, e não pelo suspeito.
 
-Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de dezenas de dólares por dia com as taxas atuais — e pode multiplicar por cem quando a rede congestiona, e é por isso que a política de taxas faz parte do padrão, não é um detalhe operacional (IMPLEMENTATION.md §4.1). A matemática tem cinquenta anos. A única coisa que falta é a decisão de fazê-lo.
+Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de dezenas de dólares por dia com as taxas atuais — e pode multiplicar por cem quando a rede congestiona, e é por isso que a política de taxas faz parte do padrão, não é um detalhe operacional (IMPLEMENTATION.md §4.1). As primitivas têm décadas. O que falta é mais difícil que uma decisão: canonicalização que sobreviva ao e-mail real, custódia de chaves que pessoas comuns consigam manter, e adoção. Este repositório faz a primeira em aberto e diz com clareza onde estão as outras duas.
 
 ## Aos maiores provedores, e a todos os provedores
 
 Vocês carregam a correspondência oficial do mundo. Isso não é apenas um negócio. É uma confiança pública.
 
-Liderem. Construam o Modo Forense opcional. Publiquem-no como padrão aberto. Convidem seus concorrentes a adotar o mesmo formato, para que um e-mail forense do Servidor X se verifique no Servidor Y, e vice-versa. O provedor que tornar a falsificação matematicamente inviável não perderá a confiança — ele se tornará o lugar onde a confiança vive.
+Liderem. Construam o Modo Forense opcional. Publiquem-no como padrão aberto. Convidem seus concorrentes a adotar o mesmo formato, para que um e-mail forense do Servidor X se verifique no Servidor Y, e vice-versa. O provedor que tornar a falsificação *sem a chave do autor* inviável — inclusive a falsificação por ele mesmo — não perderá a confiança. Ele se tornará o lugar onde a confiança pode ser conferida.
 
 ## Aos governos e aos tribunais
 
 Exijam e-mail forense para atos oficiais. E quando o Estado oferecer um e-mail como prova num caso criminal, exijam o pacote de verificação: a assinatura, o hash, o recibo, a prova de Merkle, a âncora.
 
-Se ele se verificar, admitam-no. Se não se verificar, não o admitam com base na palavra de um log de servidor.
+Se ele se verificar, vocês sabem exatamente o que ele mostra: quem detinha a chave assinou aquele conteúdo coberto, e ele existia dentro de uma janela pública declarada — custódia e verdade ainda a julgar. Se não se verificar, não deixem um log de servidor carregar o peso sozinho.
 
 Um sistema jurídico que aceita "confie em nós" como prova já decidiu quem ganha.
 
 ## A todos que leem isto
 
-Um e-mail que pode ser forjado pelos poderosos é uma arma. Um e-mail que não pode ser forjado é um escudo — para o inocente, para o denunciante, para o jornalista, para o agente público que nada fez de errado e precisa prová-lo.
+Um e-mail que pode ser forjado pelos poderosos é uma arma. Um e-mail que um servidor sozinho não pode forjar é um escudo — para o inocente, para o denunciante, para o jornalista, para o agente público que nada fez de errado e precisa prová-lo.
 
 Publicamos esta proposta em aberto, em português e em inglês, para que possa ser atacada, melhorada, traduzida e implementada por qualquer pessoa. Não é preciso permissão. Ninguém é dono dela.
 
-**Não confie no servidor. Verifique a matemática.**
+**Não confie no servidor. Verifique a matemática — e pergunte quem detinha a chave.**
 
 *Leia o argumento completo: [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md)*

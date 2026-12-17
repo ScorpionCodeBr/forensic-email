@@ -42,7 +42,7 @@ A verifier needs no account, no provider cooperation, and no network access to t
 
 ## 2. Canonicalization
 
-Two implementations MUST produce the same hash for the same message. That requires a canonical form *before* hashing.
+Two implementations MUST produce the same hash for the same message. That requires a canonical form *before* hashing. §2.1–§2.3 are the draft sketch; where they differ from the FE3 freeze in §2.5 and `proof-of-concept/mail_canonical.py`, the freeze and its golden vector govern — and the freeze is narrower than the sketch (HTML-only mail rejects, part metadata is unbound, and much ambiguous mail is rejected rather than normalized).
 
 ### 2.1 Canonical body
 
@@ -88,7 +88,7 @@ Real-mail canonicalization is frozen as implemented in `proof-of-concept/mail_ca
 
 ### 3.1 What is signed
 
-The author signs `H` — not the body directly. Signing `H` binds the signature to the body, the headers, the attachments, and the salt in one operation.
+The author key signs a domain-separated payload naming this protocol, the author role and the intended public key alongside `H` (proof-of-concept `FE-AUTHOR-1`, WHITEPAPER.md §3.1) — not the body directly, and not the bare digest, so a signature over the same 32 bytes in another context does not verify here. That binds the signature to the canonical body, the covered headers, the attachment bytes, and the salt in one operation. It binds them to *whoever held the key*: custody is a deployment premise the verifier cannot observe, and a shared, leaked or stolen key signs identically.
 
 ### 3.2 Algorithms
 
@@ -108,7 +108,7 @@ A forensic signature MUST be verifiable long after the signing certificate expir
 - An OCSP response or CRL covering the signing certificate at signing time (embedded, not fetched later);
 - A trusted timestamp (RFC 3161) over the signature, OR the timechain anchor itself as the timestamp (the anchor is the stronger proof, and is always present in Forensic-Full mode).
 
-A verifier MUST accept a signature whose certificate has expired, provided the embedded revocation status shows it was valid at signing time and the anchor proves the signature existed before expiry. That last clause is true only because the anchored leaf binds the signature (§5.1): the Merkle leaf for a message is `SHA-256(H || sig)`, so the anchor proves the *signature bytes* existed no later than the anchor time. Under raw-`H` leaves it would be false — a key obtained later could sign any old anchored hash — which is why raw-`H` leaves are not permitted.
+A verifier may accept a signature whose certificate has since expired, provided the embedded status evidence and the anchor bound are consistent with the signature existing before expiry — noting that the anchor gives a no-later-than bound with block-stamp slop (§5.7), that revocation evidence is itself an issuer's signed statement, and that none of it shows who held the key. A verifier MUST report which of these it actually checked. That last clause is true only because the anchored leaf binds the signature (§5.1): the Merkle leaf for a message is `SHA-256(H || sig)`, so the anchor proves the *signature bytes* existed no later than the anchor time. Under raw-`H` leaves it would be false — a key obtained later could sign any old anchored hash — which is why raw-`H` leaves are not permitted.
 
 ### 3.4 Key identifiers and headers
 
@@ -145,12 +145,12 @@ A receipt is a signed JSON object (JWS) or CMS object containing:
 }
 ```
 
-The recipient signs `H`, not the message content — so the recipient does not need to retain the content to prove receipt, and the receipt can be stored and anchored independently.
+The format above is the draft sketch; the implemented form (proof-of-concept `FE-RECEIPT-3`, rounds 26–27) signs, domain-separated, the status (`delivered` / `non-delivered`), the signer role (server / client, required, no default), `H`, the signature-bound author leaf, the recipient, the receipt public key and an optional `claimed_received_at` — the last being exactly what its name says, a claim by the signer, true only as far as the signer is. The receipt key signs `H`, not the message content, so the content need not be retained to keep the attestation, and the receipt can be stored and anchored independently. An attestation is not an observation: a dishonest or compromised receipt key holder can sign a false one, and the verifier must pin the (key, role) pair from its own source.
 
 ### 4.2 Who signs
 
-- **Level 1 (server receipt):** The recipient's mail server signs on receipt. This proves the message reached the recipient's provider.
-- **Level 2 (client receipt):** The recipient's mail client signs when the message is opened or explicitly acknowledged. This proves the message reached the recipient's device. Level 2 is optional and privacy-sensitive (it reveals read behavior); it MUST be opt-in by the recipient.
+- **Level 1 (server receipt):** The recipient's mail server signs on receipt. This is the server key holder attesting that the message reached the provider — worth what that key holder's honesty and custody are worth, and, intra-tenant, signed by the same operator that sent it.
+- **Level 2 (client receipt):** The recipient's mail client signs when the message is opened or explicitly acknowledged. This is the client key holder attesting arrival on the device; it does not prove a human read, understood or was even present, and malware holding the key attests just as cleanly. Level 2 is optional and privacy-sensitive (it reveals read behavior); it MUST be opt-in by the recipient.
 
 Forensic-Full mode requires Level 1. Level 2 is an additional assurance for high-value mail.
 
@@ -176,7 +176,7 @@ The list is sorted (by hash value) to make the tree deterministic and to prevent
 ### 5.2 Tree construction
 
 - Leaves are `SHA-256(0x00 || H)`; internal nodes are `SHA-256(0x01 || left || right)` (the RFC 6962 / Certificate Transparency domain separation, preventing second-preimage attacks between leaves and nodes).
-- Odd nodes are duplicated (standard Merkle construction).
+- Odd nodes are duplicated. That is the Bitcoin-style shape, *not* RFC 6962's, from which only the leaf/node domain separation is borrowed; duplication means the root alone does not pin the leaf count, so a verifier should be given the batch size and must not read more into a proof than inclusion of that leaf under that root.
 - The root `R` is 32 bytes.
 
 ### 5.3 Transparency log (recommended intermediate layer)
@@ -187,17 +187,17 @@ Before (or alongside) timechain anchoring, the anchorer SHOULD publish `R` and t
 - A signed tree head that can be monitored for forks or omissions;
 - A place where independent monitors can check that a given hash was included.
 
-The log is *not* the ultimate trust anchor — a log operator could, in principle, fork the log — but the timechain anchor of the log's signed tree head makes a fork detectable and, for practical purposes, infeasible to hide.
+The log is *not* the ultimate trust anchor — a log operator could, in principle, fork the log — and the timechain anchor of the log's signed tree head makes a fork detectable *by monitors who compare heads* — an unmonitored log can show different views to different readers, and anchoring one head does not by itself reveal the other.
 
 ### 5.4 Timechain anchoring — on an external public blockchain (mandatory)
 
-The root `R` MUST be anchored by embedding it in a transaction on an **external public blockchain** — a blockchain that is public, permissionless, append-only, independent of the sender, the recipient, and every mail provider involved, and durable enough that rewriting its history is infeasible and publicly visible. Reference implementation: Bitcoin, via OpenTimestamps (an `OP_RETURN` output containing `R`, or an OTS proof).
+The root `R` MUST be anchored by embedding it in a transaction on an **external public blockchain** — a blockchain that is public, permissionless, append-only, independent of the sender, the recipient, and every mail provider involved, and durable enough that rewriting its history at depth is prohibitively costly and publicly visible — "infeasible" is not a property anyone has proved of a live chain, and shallow reorganizations are normal. Reference implementation: Bitcoin, via OpenTimestamps (an `OP_RETURN` output containing `R`, or an OTS proof).
 
-This is a mandatory requirement, not a deployment option, and it is the point of the whole design: the hash and the time must be stored *outside* the parties that could forge the email. A chain or log operated by the mail provider itself — a private or permissioned chain, a provider-run ledger, a provider database with a "blockchain" label — does **not** satisfy this section. Neither does the transparency log of §5.3 on its own: the log is an intermediate layer, and only its anchor in an external public blockchain makes it trustworthy. If the only witness to the time is infrastructure the accused operator controls, the design has failed and the anchor proves nothing.
+This is a mandatory requirement, not a deployment option, and it is the point of the whole design: the hash and the time must be stored *outside* the parties that could forge the email. A chain or log operated by the mail provider itself — a private or permissioned chain, a provider-run ledger, a provider database with a "blockchain" label — does **not** satisfy this section. Neither does the transparency log of §5.3 on its own: the log is an intermediate layer, and only its anchor in an external public blockchain, plus monitors who compare heads, makes its history hard to rewrite quietly. If the only witness to the time is infrastructure the accused operator controls, the design has failed and the anchor proves nothing.
 
-**What "storing the hash" means here.** The hash of every message is stored on the blockchain in committed form: the Merkle root `R` is a cryptographic commitment to the full set of hashes in the batch, so no hash in the batch can be changed, added, or removed without changing `R`. A deployment MAY anchor each hash directly on-chain instead, but it is not required: direct storage costs roughly once per message instead of once per batch and adds no security — the Merkle proof already binds a given hash to the anchored root with the same collision resistance. What is mandatory is that the commitment to the hash lives on the external public blockchain, and that anyone can verify `H → proof → R → block` without an account, a subscription, or any cooperation from a provider.
+**What "storing the hash" means here.** The hash of every message is stored on the blockchain in committed form: the Merkle root `R` is a cryptographic commitment to the full set of hashes in the batch, so no committed hash can be changed, added, or removed without changing `R`, short of a SHA-256 collision — while the root alone tells a later reader neither how many hashes there were nor which ones, which is what the inclusion proof and the batch record are for. A deployment MAY anchor each hash directly on-chain instead, but it is not required: direct storage costs roughly once per message instead of once per batch and adds no security — the Merkle proof already binds a given hash to the anchored root with the same collision resistance. What is mandatory is that the commitment to the hash lives on the external public blockchain, and that anyone can verify `H → proof → R → block` without an account, a subscription, or any cooperation from a provider.
 
-**Acceptable-chain criteria.** A chain qualifies as an anchor chain only if it meets all of these: (1) public — anyone can read the chain and verify the anchor without permission; (2) permissionless — no gatekeeper decides who may write or read; (3) append-only in practice — history is secured by work or stake at a scale where rewriting it is economically infeasible and would be publicly visible; (4) independent — no mail provider, sender, or recipient controls it; (5) durable — it has a long public history and a realistic expectation of surviving for the decades an archive must last. "Public" alone is not enough: a small public chain that one party could cheaply rewrite does not qualify. Bitcoin is the reference because it is the chain that most clearly meets all five today; the standard names criteria, not a single chain, so that a second qualifying chain can serve as the redundant anchor of §5.5.
+**Acceptable-chain criteria.** A chain qualifies as an anchor chain only if it meets all of these: (1) public — anyone can read the chain and verify the anchor without permission; (2) permissionless — no gatekeeper decides who may write or read; (3) append-only in practice — history is secured by work or stake at a scale where rewriting it at depth would cost enormously and be publicly visible, with confirmations and a checkpoint handling the shallow end; (4) independent — no mail provider, sender, or recipient controls it; (5) durable — it has a long public history and a realistic expectation of surviving for the decades an archive must last. "Public" alone is not enough: a small public chain that one party could cheaply rewrite does not qualify. Bitcoin is the reference because it is the chain that most clearly meets all five today; the standard names criteria, not a single chain, so that a second qualifying chain can serve as the redundant anchor of §5.5.
 
 **Named second-chain candidate: Litecoin.** Litecoin is the candidate second chain for §5.5: same UTXO and proof-of-work model as Bitcoin, public since 2011, permissionless, with materially lower fees per anchor transaction. It is a *candidate*, not yet a supported anchor: the OpenTimestamps reference client supports Litecoin timestamping but not Litecoin *verification* (as of the 0.8.0 client, October 2026), so no verifier can check a Litecoin anchor end-to-end today. A second chain becomes supported only when a verifier exists for it and it has been measured against the five criteria above — named first, measured second, deployed third. Ethereum is in the same position (timestamping supported in the OTS format, verification not), and a per-root Ethereum transaction costs more than a batched Bitcoin anchor at typical gas prices.
 
@@ -217,11 +217,11 @@ The anchor record is:
 }
 ```
 
-The anchorer SHOULD publish the anchor record publicly and return it to the sender and recipient with the Merkle proof. The `submitted_at`, `fee_paid_sats`, and `anchor_period_T` fields are the audit trail for the fee policy of IMPLEMENTATION.md §4.1: they let anyone check whether the anchorer anchored promptly, paid what its policy said it would pay, and kept the period it published.
+The anchorer SHOULD publish the anchor record publicly and return it to the sender and recipient with the Merkle proof. The `submitted_at`, `fee_paid_sats`, and `anchor_period_T` fields are the audit trail for the fee policy of IMPLEMENTATION.md §4.1: the fee and the block are checkable on-chain, while `submitted_at` is the anchorer's own claim — so promptness is auditable only against a submission receipt the sender kept, not from the anchorer's record alone.
 
 ### 5.5 Multi-chain anchoring
 
-The standard MUST permit the same root to be anchored in more than one chain. At least one anchor MUST be on an external public blockchain meeting §5.4; an anchor on a provider-operated chain never counts toward that requirement. High-value deployments SHOULD anchor in at least two independent external public chains — Bitcoin as the reference and Litecoin as the named candidate second chain once a verifier supports it (§5.4). The verification bundle lists all anchors; verification succeeds if *any* listed anchor verifies (the earliest anchor gives the tightest "no later than" bound).
+The standard MUST permit the same root to be anchored in more than one chain. At least one anchor MUST be on an external public blockchain meeting §5.4; an anchor on a provider-operated chain never counts toward that requirement. High-value deployments SHOULD anchor in at least two independent external public chains — Bitcoin as the reference and Litecoin as the named candidate second chain once a verifier supports it (§5.4). The verification bundle lists all anchors; a verifier MUST report each anchor's result separately. Accepting *any* one is the weakest reading and gives a multi-chain bundle no more strength than its weakest chain; a deployment that anchors twice for redundancy should say whether it requires both, and a verdict that silently ignores a failed second anchor is over-claiming. The earliest *valid* anchor gives the tightest no-later-than bound, subject to each chain's stamp slop.
 
 ### 5.6 Inclusion proof
 
@@ -244,10 +244,10 @@ Proof size is `O(log n)`. For `n = 1,000,000`, about 20 hashes (~640 bytes).
 
 The anchor proves existence **no later than** its block time `A`, not creation *at* `A`. Formally, for a message with claimed send time `S` (the covered `Date:` header) and anchor period `T`:
 
-- The claim is consistent iff `S ≤ A`; it is refuted iff `S > A`.
-- The provable bound is: the message existed no later than `A`, and delivery (via the anchored receipt) had occurred no later than the receipt anchor time `A_r`.
+- `S ≤ A` means *not contradicted*, nothing more: every earlier date passes, so the basic form does not refute a new fabrication claiming an old date. `S > A` against a raw block stamp does not cleanly refute either, since stamps are miner-chosen (below) and a low stamp can false-reject an honest claim; HASH_TIME_BINDING.md §8.5 records the corner. Dated claims belong in the issuance form, whose two-sided window `[F, A]` is what a claim outside it actually fails.
+- The provable bound is: the committed hash existed no later than its block's inclusion, and the signed receipt attestation existed no later than the receipt's anchor `A_r`. Neither bounds when delivery in fact happened, and the time claimed inside the receipt is the signer's claim until — and even after — anchoring, which bounds the attestation, not the event.
 - Because the message leaf is signature-bound (§5.1), the same bound covers the signature: the signature bytes existed no later than `A`. A key obtained after `A` cannot produce a verifying bundle for this batch, because its signature binds to a leaf that is not in the anchored tree.
-- The window is `T` plus block-confirmation delay plus block-time slop, and it is **unbounded under congestion unless the anchorer's fee policy pays** (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6, which adds about an hour). Block timestamps are miner-chosen — a Bitcoin block is valid if its timestamp is greater than the median of the previous 11 blocks and less than network time + 2 hours — so the anchor time `A` is accurate only to hours, not minutes: verifiers SHOULD use the block's median-time-past (which lags real time by roughly an hour) as the conservative bound rather than the raw block timestamp. In fair weather the window is therefore on the order of **one to three hours**, not "tens of minutes". Under congestion, if the anchorer's fee policy defers rather than pays, the window grows by the deferral — days, in the worst case — and the verifier MUST report the widened window, not the reference one. Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
+- The window is `T` plus block-confirmation delay plus block-time slop, and it is **unbounded under congestion unless the anchorer's fee policy pays** (reference: `T` = 10 minutes; verifiers SHOULD require at least 1 confirmation, and high-value verifications SHOULD wait for 6, which adds about an hour). Block timestamps are miner-chosen — a Bitcoin block is valid if its timestamp is greater than the median of the previous 11 blocks and less than network time + 2 hours — so no raw stamp should be read as the real time of inclusion: the issuance form therefore uses confirmation-delayed median-time-past bounds (HASH_TIME_BINDING.md §8.3) and reports a window, and a verifier using a raw stamp MUST say that is what it did. In fair weather the window is therefore on the order of **one to three hours**, not "tens of minutes". Under congestion, if the anchorer's fee policy defers rather than pays, the window grows by the deferral — days, in the worst case — and the verifier MUST report the widened window, not the reference one. Shortening `T` tightens the window; it cannot make the anchor prove the exact minute of sending, because the message may have been created at any time before it entered the batch.
 - `T` is bounded: for Tier 3 mail, `T` MUST NOT exceed 60 minutes. A longer period MUST be disclosed in the anchor record and in the verification verdict.
 - With multiple anchors (§5.5), the earliest anchor gives the tightest bound: use `min(A_1, A_2, …)`.
 - A verifier MUST report the window (`S`, `A`, `T`, confirmations, congestion delay if any) rather than a single "sent at" time, so that a judge does not mistake a bounded proof for an exact timestamp.
@@ -255,15 +255,15 @@ The anchor proves existence **no later than** its block time `A`, not creation *
 
 ## 6. Post-quantum readiness
 
-Classical signatures (Ed25519, ECDSA) are secure today against classical adversaries, but a cryptographically relevant quantum computer would break them retroactively: an attacker who records a signature today could forge one tomorrow, and — more importantly for an archive — could claim that a *genuine* signature from the past was forged by a quantum computer, casting doubt on the whole archive.
+Classical signatures (Ed25519, ECDSA) are believed secure today against classical adversaries — believed, on the usual unproven assumptions — and a cryptographically relevant quantum computer would break them: an attacker who records a signature today could forge one tomorrow, and — more importantly for an archive — could claim that a *genuine* signature from the past was forged by a quantum computer, casting doubt on the whole archive.
 
 Mitigations:
 
 - The verification-bundle format reserves a `pq_signature` field for a second signature using ML-DSA (FIPS 204). Deployments SHOULD add a post-quantum signature alongside the classical one as soon as hardware and library support permits.
-- The hash (SHA-256) is quantum-resistant in the relevant sense (Grover's algorithm gives only a quadratic speedup; SHA-256 remains secure at 128-bit post-quantum security). No change is needed to the hash.
-- The Merkle-tree / timechain layer is hash-based and therefore quantum-resistant by construction. Even if all signatures were broken, the *time* proof survives: the hash existed no later than the anchor, regardless of who signed it.
+- SHA-256 is comparatively comfortable (Grover gives a quadratic speedup in the idealized model, often quoted as ~128-bit post-quantum preimage security, with large constant-factor caveats). That is a reason not to panic about the hash, not a proof no change will ever be needed.
+- The Merkle layer is hash-based, but the *chain* it anchors in is not only hashes: a quantum adversary who can forge signatures can also attack the chain's own signature scheme and its economics. So the honest statement is narrower — the commitment does not depend on the mail signatures, and if the chain's history survives, the time bound survives with it.
 
-This is a deliberate design property: **time is proven by hashes, not by signatures.** Signatures prove key possession at signing (not personal authorship); hashes prove time. The two fail independently.
+This is a deliberate design property: **time is proven by hashes, not by signatures.** Signatures show key possession at signing (not personal authorship); hashes in a public chain bound time. They fail for different reasons, which is worth having, and neither is absolute.
 
 ---
 
@@ -272,10 +272,10 @@ This is a deliberate design property: **time is proven by hashes, not by signatu
 A verifier (open-source, offline-capable) takes a verification bundle and:
 
 1. Recomputes `H` from the message + salt + covered headers + attachment hashes, and checks it matches the bundle's hash.
-2. Verifies the author signature over `H` against the author's public key / certificate chain, including LTV status.
-3. Verifies the delivery receipt signature over `H`.
+2. Verifies the domain-separated author signature over `H` against a public key / certificate chain the *verifier* pinned from its own source — never one the bundle nominates — including whatever LTV status it can actually check.
+3. Verifies the receipt attestation over `H`, its status and role, against a pinned (key, role) pair.
 4. Recomputes the signature-bound leaf `SHA-256(H || sig)` from the bundle's hash and author signature, then the Merkle root from that leaf and the inclusion proof, and checks it matches the bundle's root.
-5. Checks that the root is anchored in the stated block (by consulting a local copy of the chain, a trusted block explorer, or an OTS proof).
+5. Checks that the root is anchored in the stated block, by SPV inclusion against headers from the verifier's own source and a pinned checkpoint. A block explorer is a trusted third party and an OTS proof still ends at headers someone must supply; either may be convenient, neither should be described as trust-free.
 6. Outputs a human-readable verdict: **VERIFIED** (all checks pass), **PARTIAL** (e.g., anchor verifies but receipt is missing), or **FAILED** (with the specific check that failed).
 
 The bundle is parsed as strict JSON before any of this (round 139): a duplicate object key at any nesting level rejects the bundle, and the non-JSON constants `NaN`/`Infinity` reject. RFC 8259 section 4 makes duplicate names unpredictable — a lenient parser keeps the last `body` while a first-occurrence reader of the same exhibit sees a different, unverified body under an `ok` verdict, which is presenter shopping inside a single artifact. Keys compare after JSON string decoding, so an escaped spelling (`"bod\u0079"`) duplicates `"body"`. The verifier's own SPV headers file is parsed the same way, as a verifier-configuration error rather than a bundle verdict. Unknown or trust-root bundle fields likewise reject instead of being ignored (round 132): nothing presenter-supplied may sit in the artifact unread, waiting for a downstream reader to pick it up.
@@ -290,9 +290,9 @@ The verifier MUST NOT require an account with any provider, and MUST NOT contact
 |------|-----------|------|---------|--------|----------|
 | **Forensic-Lite** | — | ✓ | — | ✓ | Low-friction timestamping; proves existence by a time |
 | **Forensic-Standard** | ✓ | ✓ | — | ✓ | Key possession + time; no delivery proof |
-| **Forensic-Full** | ✓ | ✓ | ✓ | ✓ | Key possession + delivery + time; the recommended mode for official acts |
+| **Forensic-Full** | ✓ | ✓ | ✓ | ✓ | Key possession + signed receipt attestation + time bound; the recommended mode for official acts |
 
-A message MUST declare its mode in its headers, and a verifier MUST report the mode. A Lite message MUST NOT be presented as if it proved authorship or delivery.
+A message MUST declare its mode in its headers, and a verifier MUST report the mode. A Lite message MUST NOT be presented as if it proved authorship or delivery — and neither must a Full one: no mode proves which person held a key, and the receipt is an attestation. The mode names what artifacts exist, not what a court should conclude.
 
 ---
 
@@ -301,7 +301,7 @@ A message MUST declare its mode in its headers, and a verifier MUST report the m
 1. **Canonicalization of HTML and rich text.** Decided for v1 (round 133, §2.5): an HTML alternative is bound as an attachment over its raw transfer-decoded bytes, and HTML-only mail rejects — no DOM normalization, no rendering. A future freeze could define an HTML-only form under a new tag.
 2. **Anchorer identity and aggregation.** Should roots mix hashes from many organizations (better privacy) or be per-organization (simpler accountability)? The draft recommends mixing, with a per-organization opt-out.
 3. **Receipt clock trust.** A recipient's clock can be wrong or manipulated. Should receipts require a trusted timestamp (RFC 3161) as well as the recipient's own timestamp? The draft recommends: recipient timestamp for immediacy, plus the anchor as the authoritative "no later than" bound.
-4. **Revocation semantics.** If an author's key is reported compromised *after* a message was anchored, what should a verifier conclude? Proposed rule: the message remains verified as of the anchor time if the compromise is reported after the anchor; it is flagged if the compromise predates the anchor and the key was already revoked. This needs legal input, not just technical input.
+4. **Revocation semantics.** If an author's key is reported compromised *after* a message was anchored, what should a verifier conclude? Proposed rule: the signature remains cryptographically valid and anchored before the report — which does not show the key was uncompromised when it signed, since compromises are usually discovered late — it is flagged if the compromise predates the anchor and the key was already revoked. This needs legal input, not just technical input.
 5. **Header naming and IETF registration.** `X-Forensic-*` is provisional. The Internet-Draft should register proper header names and a media type for the verification bundle.
 
 ---

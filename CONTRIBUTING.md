@@ -22,5 +22,5 @@ This is a proposal for public debate. The best contribution is a good attack.
 ```bash
 cd proof-of-concept
 python3 merkle_demo.py
-python3 -m pytest test_merkle_demo.py -q
+python3 run_tests.py   # standard library only; pytest is not required and unittest discovers none of these
 ```

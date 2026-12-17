@@ -12,9 +12,9 @@ A system administrator, engineer, contractor, or support agent with privileged a
 
 **Capabilities:** Read, alter, delete, or create messages in any mailbox on the provider; alter logs; sign messages with the domain's DKIM key; impersonate a user via admin tooling ("send as", e-discovery export, lawful-access interfaces).
 
-**What the design defends:** Pillar A (local author signature) — the insider does not hold the author's hardware key and cannot produce a valid author signature. Pillar D (timechain anchoring) — the insider cannot backdate a message, because the anchor is outside the provider. A fabricated message will fail verification: no author signature, no Merkle proof.
+**What the design defends:** Pillar A (local author signature) — the insider does not hold the author's hardware key and cannot produce a valid author signature. Pillar D (timechain anchoring) — the insider cannot insert a hash into a *past* batch without rewriting the chain from that block. That is not the same as "cannot backdate": in the basic form a hash anchored today may claim any earlier date and pass a one-sided test, and a planner can anchor a fabrication on schedule. The issuance window is what a claimed date outside `[F, A]` fails. A fabricated message without the author key fails verification as forensic mail — no author signature under the pinned key — which is the load-bearing fact here.
 
-**What it does not defend:** Availability. The insider can still delete a message. Mitigation is replication: the recipient's copy, the receipt, and the anchor survive deletion from one mailbox. Deletion of *both* copies plus the receipts is detectable as a gap, but not preventable by cryptography alone.
+**What it does not defend:** Availability. The insider can still delete a message. Mitigation is replication: the recipient's copy, the receipt, and the anchor survive deletion from one mailbox. Deletion of *both* copies plus the receipts is detectable only by someone who kept a bundle, a proof or an expectation of one; a root on a chain does not name a message, so to everyone else the deletion is simply invisible. Cryptography does not prevent it either way.
 
 ### A1b. The worst case: same company, same provider, same tenant
 
@@ -35,7 +35,7 @@ An attacker who has gained the same privileges as A1 through a vulnerability, ph
 
 **Capabilities:** Same as A1, for as long as the compromise persists.
 
-**What the design defends:** Same as A1. The design's security does not depend on the provider's perimeter holding. That is the point: the provider is *not* a trusted party for authorship or time.
+**What the design defends:** Same as A1. The signature and the time bound do not depend on the provider's perimeter holding — provided the keys and the signing client were never inside it. Availability, metadata, delivery and a same-provider recipient's receipt key all still do.
 
 ### A3. Coerced provider
 
@@ -43,7 +43,7 @@ A provider compelled — by a state, by a court order (lawful or abusive), by ex
 
 **Capabilities:** Same as A1, plus legal authority to demand cooperation from staff, plus the ability to present a *coherent* false narrative (logs, timestamps, and DKIM signatures that all agree with each other).
 
-**What the design defends:** The same as A1, with one addition: coercion that compels the provider to *anchor* a false hash is detectable, because the anchor is public and the author signature is missing. A coerced provider can anchor a hash of a fabricated message — anchoring proves *existence*, not *authorship* — but without the author's signature the bundle fails verification as an authentic message from that author. The public nature of the anchor also means the fabrication leaves a permanent, public trace, which raises the cost of coercion.
+**What the design defends:** The same as A1, with one addition: a coerced provider can anchor a hash of a fabricated message — anchoring bounds *existence*, it says nothing about authorship — but without the author key the bundle fails verification as forensic mail under the pinned key. Do not over-read the "public trace": what is public is a 32-byte root among thousands, which identifies no message and no fabricator to anyone who does not already hold the proof. The cost coercion pays here is the missing signature, not exposure.
 
 **What it does not defend:** A provider coerced into *refusing* to anchor, or into delaying anchoring, can degrade the service. Mitigation: independent anchor services (not the provider) and multi-provider anchoring, so that no single coerced party can block anchoring entirely.
 
@@ -59,17 +59,19 @@ This is A3 in its most consequential form, stated as a scenario because it is th
 
 **Why the defense cannot stop it today:** the defense cannot prove a negative. It cannot show that a message was *not* written, when the only witness to the message's history is the infrastructure of the accuser. It can hire an expert, request the logs, and point to inconsistencies — but the logs are the forger's own product, and the absence of an inconsistency is not proof of genuineness. The burden, in practice, shifts to the accused to disprove the state's exhibit, which is the opposite of the presumption of innocence.
 
-**What forensic email changes:** it breaks step 2 and step 3. To fabricate a Tier 3 message, the Leviathan would need the author's hardware key (not just the server), the recipient's signed receipt, *and* a public anchor that predates the accusation — i.e., it would need to have fabricated the message *before* it decided to incriminate the person, and to have done so in a public ledger where the fabrication leaves a permanent trace. That does not make incrimination impossible: a state with physical power can seize a device, coerce a signature, or simply rely on other kinds of evidence. But it changes the cost from "one phone call to a provider" to "a physical operation against a person, plus a public forgery, plus a conspiracy that must hold across independent systems." And it gives the defense a question that has a verifiable answer — *"show the bundle"* — instead of a debate about whom to believe.
+**What forensic email changes:** it breaks step 2 and step 3. To fabricate a Tier 3 message, the Leviathan would need the author's hardware key (not just the server), the recipient's signed receipt, *and* a public anchor that predates the accusation — i.e., it would need to have fabricated and anchored it *inside the window it later claims* — which a state planning ahead can do, keys in hand, since no timestamp stops a planner — and the public ledger records a root, not a confession. That does not make incrimination impossible: a state with physical power can seize a device, coerce a signature, or simply rely on other kinds of evidence. But it changes the cost from "one phone call to a provider" to "a physical operation against a person, plus a public forgery, plus a conspiracy that must hold across independent systems." And it gives the defense a question that has a verifiable answer — *"show the bundle"* — instead of a debate about whom to believe.
 
 **What it does not change:** a Leviathan that refuses to adopt forensic mode can still rely on Tier 0 legacy mail, which is why the legal rule matters as much as the cryptography: Tier 0 mail alone should not ground a decisive finding without corroboration (see LEGACY_EMAIL.md §6). Technology without that rule leaves the door open; the rule without the technology leaves the judge with nothing to verify. Both are needed.
+
+### A4. Malicious sender or recipient
 
 A party to a dispute who later denies a real message, alters a message they hold, or fabricates a message to support their case.
 
 **Capabilities:** Full control of their own mailbox and device (but not the other party's, and not the provider's — unless combined with A1–A3).
 
 **What the design defends:**
-- *Denial:* A sender who denies sending a message is refuted by their own signature + the recipient's receipt + the anchor.
-- *Alteration:* A recipient who alters a message they received is refuted by the hash: the altered message does not hash to the anchored leaf.
+- *Denial:* **Not refuted.** A signature shows whoever held the key signed; "the key was shared / my laptop was unlocked / it was stolen" is consistent with every artifact in the bundle. What the bundle does is move the dispute to custody, where it belongs, and make a bare "I never sent anything and the server invented it" much harder to sustain.
+- *Alteration:* A recipient who alters a *covered* field is refuted by the hash. Altering an attachment's filename or declared type, transport headers, or the rendering a court is shown is not — the current freeze does not bind part metadata, and a presenter can mislead with a verifying bundle.
 - *Fabrication:* A party who fabricates a message purporting to be from the other party cannot produce the other party's signature.
 
 **What it does not defend:** A party who *willingly* signs a false statement. See §5.
@@ -78,12 +80,12 @@ A party to a dispute who later denies a real message, alters a message they hold
 
 An attacker who has compromised the author's phone, laptop, or hardware key (by theft, malware, or coercion of the author).
 
-**Capabilities:** Can sign messages as the author, for as long as they hold the key.
+**Capabilities:** Can sign messages that verify under the author's key, indistinguishably, for as long as they hold it — and can also make an honest client sign what the author did not see, which needs no key extraction at all.
 
 **What the design defends:** Very little, directly — this is the residual risk of any signature system. Mitigations:
 - Hardware keys with PIN / biometrics raise the cost of use after theft.
 - Revocation: once the compromise is reported, new signatures are distrusted; old signatures remain valid *as of their anchor time* if the anchor predates the revocation (see ARCHITECTURE.md §9, question 4).
-- The attack does not scale: compromising one author's device gives the attacker one author's messages, not a whole organization's.
+- The attack scales worse than a server compromise, but it does scale: mass malware, a compromised client update, or provider-served web-client code can reach many authors at once. "One device at a time" is the hardware-key case, not the general one.
 
 This is a deliberate trade-off: the design moves the attack from "compromise one server, forge for millions" to "compromise one device at a time, forge for one person." That is a qualitative improvement, not a perfect defense.
 
@@ -91,9 +93,9 @@ This is a deliberate trade-off: the design moves the attack from "compromise one
 
 An adversary who attempts to rewrite the public timechain's history to backdate a message.
 
-**Capabilities:** Depends on the chain. For Bitcoin: would require a sustained 51% attack, rewriting history at a cost of billions of dollars, in a way that is publicly visible to every node on the network.
+**Capabilities:** Depends on the chain. For Bitcoin: would require out-working the honest network for the depth rewritten — shallow reorganizations are routine and cheap, deep ones enormously costly and visible. Any dollar figure for this is a dated estimate resting on hardware, energy and rental assumptions, so this document does not quote one.
 
-**Assessment:** Out of scope for any realistic adversary except a nation-state willing to spend billions and be detected doing so. Multi-chain anchoring raises the cost further: the attacker must rewrite *two* independent chains. The design treats the timechain as the trust anchor precisely because attacking it is orders of magnitude more expensive and more visible than attacking a provider.
+**Assessment:** Out of scope for any realistic adversary except a nation-state willing to spend billions and be detected doing so. Multi-chain anchoring raises the cost only if the verifier *requires* both anchors; a verdict that accepts any one of them is as weak as the weakest chain (ARCHITECTURE.md §5.5). The design treats the timechain as the trust anchor precisely because attacking it is orders of magnitude more expensive and more visible than attacking a provider.
 
 ---
 
@@ -103,13 +105,16 @@ An adversary who attempts to rewrite the public timechain's history to backdate 
 |--------|---------------------|-----------------|--------------------|--------------------|
 | Insider fabricates a message | ✓ Blocks | — | ✓ Receipt missing | ✓ No valid anchor for a signed message |
 | Insider alters a message | ✓ Signature fails | ✓ Hash fails | ✓ Receipt hash fails | ✓ Anchor binds original hash |
-| Insider backdates a message | — | — | — | ✓ Requires rewriting the chain |
+| Insider inserts into a past batch | — | — | — | Costly at depth; shallow reorgs are normal |
+| Anyone claims an old date for a hash anchored today | — | — | — | ✗ Basic form passes it; issuance window is the answer |
+| Planner anchors a fabrication on schedule | Needs the keys | — | Needs a receipt key | ✗ No timestamp stops a planner |
+| Presenter renames an attachment / relabels its type | — | ✗ Not bound in the current freeze | — | — |
 | Insider deletes a message | — | — | Partial (recipient copy survives) | Partial (anchor + receipt survive) |
-| Sender denies a real message | ✓ Signature | ✓ Hash | ✓ Receipt | ✓ Anchor |
+| Sender denies a real message | Partial — key possession, custody still disputed | ✓ Covered fields | Partial — attestation | ✓ Bound / window |
 | Recipient alters a received message | ✓ Signature fails | ✓ Hash fails | — | ✓ Anchor binds original |
-| Provider coerced to fabricate | ✓ No author key | — | ✓ No valid receipt | Partial (public trace) |
+| Provider coerced to fabricate | ✓ No author key, if custody held | — | Partial — it may hold the recipient's server receipt key | Partial — a root, naming nobody |
 | Author device compromised | ✗ | — | — | — (time proof survives) |
-| Timechain rewritten | — | — | — | ✗ (assumed infeasible) |
+| Timechain rewritten at depth | — | — | — | ✗ Assumed prohibitively costly, never proved infeasible |
 
 ---
 
@@ -117,9 +122,9 @@ An adversary who attempts to rewrite the public timechain's history to backdate 
 
 Stated explicitly, so that no one over-claims:
 
-1. **False content, willingly signed.** A person can sign a lie. The system proves *who* said it, not *whether it is true*.
+1. **False content, willingly signed.** A person can sign a lie. The system shows a key holder signed it inside a bound, not *who* that was and not *whether it is true*.
 2. **Coerced signing.** A person threatened into signing produces a valid signature. Legal systems address coercion through duress, not cryptography.
-3. **Deletion.** A message can be deleted from a mailbox. The anchor and the other party's copy survive, but the deleted copy is gone.
+3. **Deletion.** A message can be deleted from a mailbox. The root survives and the other party's copy may; if nobody kept the bundle, the content is unrecoverable and the root does not even show a message existed.
 4. **Endpoint compromise.** See A5.
 5. **Metadata inference from anchoring volume.** If a single organization's hashes are anchored in a separate, identifiable batch, an observer can infer the *volume* of that organization's forensic mail. Mitigation: mix batches across organizations (see ARCHITECTURE.md §9).
 6. **A future break of the signature algorithm.** A cryptographically relevant quantum computer would break Ed25519/ECDSA. Mitigation: post-quantum second signature (ARCHITECTURE.md §6) and the fact that the *time* proof is hash-based and survives.
@@ -129,7 +134,7 @@ Stated explicitly, so that no one over-claims:
 ## 4. Key compromise and revocation — proposed rules
 
 1. Keys MUST be revocable, with revocation published in a public, timestamped revocation list.
-2. A signature is evaluated **as of its anchor time**, not as of verification time. If the anchor predates the revocation, and the revocation does not state that the key was compromised *before* the anchor, the signature is treated as valid at that time.
+2. A signature is evaluated **as of its anchor time**, not as of verification time. If the anchor predates the revocation, and the revocation does not state that the key was compromised *before* the anchor, the signature is cryptographically valid and was anchored before the report. That is not evidence the key was uncompromised when it signed — compromise is usually discovered late, and the reported date is itself a claim — so a verifier should report the sequence, not bless it.
 3. If a revocation states a compromise date *before* the anchor, the verifier MUST flag the message as "signature validity uncertain — key reported compromised before anchor" and MUST NOT report it as cleanly verified.
 4. Key loss (as opposed to compromise) does not invalidate past signatures: loss prevents *future* signing, not verification of the past.
 
@@ -145,9 +150,9 @@ The hardest case is not a hacker. It is a state or an organization that compels 
 
 No cryptographic design solves this. What the design *does* do is:
 
-- Make the coercion *visible* in the sense that a signature produced under coercion is indistinguishable from a willing signature — which is why legal systems must retain duress doctrines and require corroboration for high-stakes claims, rather than treating a verified signature as conclusive proof of willing authorship.
+- Admit that coercion is *invisible* here: a signature produced under coercion is indistinguishable from a willing one — which is why legal systems must retain duress doctrines and require corroboration for high-stakes claims, rather than treating a verified signature as conclusive proof of willing authorship.
 - Make *server-side* coercion (compel the provider, not the person) ineffective, by removing the provider's ability to sign as the author.
-- Create a *public* trace for any anchoring act, so that mass fabrication leaves mass evidence.
+- Leave anchored roots that a holder of the bundles can later check in bulk. Mass fabrication by a party holding the keys leaves roots that look exactly like honest ones.
 
 The proposal's claim is deliberately narrow: **it removes the server as a single point of forgery. It does not remove the human as a point of failure.** Anyone who claims otherwise is overselling it.
 
@@ -157,8 +162,8 @@ The proposal's claim is deliberately narrow: **it removes the server as a single
 
 1. SHA-256 is collision-resistant and preimage-resistant for the relevant time horizon.
 2. At least one public timechain used for anchoring remains append-only and publicly verifiable.
-3. Authors can keep a hardware key (or equivalent) under their exclusive control, at least for high-value mail.
+3. Authors can keep a hardware key (or equivalent) under their exclusive control, at least for high-value mail, and sign with a client the provider does not serve. This is the assumption most likely to fail in practice, and the protocol cannot detect its failure.
 4. Verifiers have access to a copy of, or a trusted view of, the timechain and to the author's public key / certificate chain.
 5. The legal system is willing to treat a verification bundle as evidence — a matter for LEGAL.md, not for this file.
 
-If any assumption fails, the corresponding guarantee degrades gracefully (see §3) rather than failing silently. That graceful degradation is itself a design requirement.
+Some failures are loud (a missing anchor, a hash mismatch) and some are silent by nature: a stolen key, a dishonest receipt key holder, a compromised signing client and a planned fabrication all produce bundles that verify cleanly. Any document promising graceful degradation across the board is selling something; the verifier's job is to state what it checked and what it cannot see.

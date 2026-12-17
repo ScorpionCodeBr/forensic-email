@@ -4,7 +4,7 @@
 >
 > Hoje, um e-mail pode ser fabricado, alterado ou retrodatado com a conivência — ou o comprometimento — dos servidores centrais que o transportam. DKIM, SPF e DMARC provam que *um servidor* enviou algo. Não provam que *uma pessoa* o escreveu, que ele foi efetivamente entregue, nem que existia na data alegada.
 >
-> Este projeto propõe um modo opcional, aberto e interoperável de **E-mail Forense / Auditável** que elimina a confiança cega no servidor — sem publicar nenhum conteúdo.
+> Este projeto propõe um modo opcional, aberto e interoperável de **E-mail Forense / Auditável** que elimina a confiança cega no servidor quanto ao conteúdo coberto e ao seu limite de tempo — sem publicar o conteúdo em si (os limites de metadados e de quem detém o sal estão declarados abaixo).
 
 **English:** [README.md](README.md) · **Whitepaper (PT-BR):** [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) · **Whitepaper (EN):** [WHITEPAPER.md](WHITEPAPER.md) · **Manifesto (PT-BR):** [MANIFESTO.pt-BR.md](MANIFESTO.pt-BR.md) · **Manifesto (EN):** [MANIFESTO.md](MANIFESTO.md)
 
@@ -12,14 +12,15 @@
 
 ## Estado: v1.0 completa — e o que isso significa, com honestidade
 
-A versão 1.0 desta proposta está completa e publicada: especificação, arquitetura, modelo de ameaças, análise jurídica (Brasil, EUA, UE) e uma prova de conceito executável, sem dependências, com mais de 290 testes — incluindo os ataques de exibição (texto que parece uma coisa na tela e é outra no hash) que uma prova forense precisa rejeitar.
+A versão 1.0 desta proposta está completa e publicada: especificação, arquitetura, modelo de ameaças, análise jurídica (Brasil, EUA, UE) e uma prova de conceito executável, sem dependências, com 333 testes (contagem verificada em 2026-12-17 sobre a base `ad57f97`; rode `proof-of-concept/run_tests.py` para a contagem atual) — incluindo os ataques de exibição (texto que parece uma coisa na tela e é outra no hash) que uma prova forense precisa rejeitar.
 
 "100%" aqui significa o pacote em código, especificação e emulação rotulada completo. **Não** significa que o mundo adotou. Limites honestos pós-v1.0:
 
 - **Sem ancoragem ao vivo em rede pública ainda** — a ancoragem está desenhada e emulada, não rodando em produção contra uma rede pública.
 - **Sem revisão independente** — nenhum criptógrafo externo auditou este desenho.
 - **Sem teste com a diversidade real de e-mails** — clientes, codificações e provedores do mundo real vão encontrar coisas que uma suíte de testes não encontra.
-- **Sem uso por pessoa não técnica ainda** — ninguém fora da área verificou um e-mail forense.
+- **Sem uso por pessoa não técnica ainda** — ninguém fora da área verificou um e-mail forense. Não existe botão de assinar o próprio e-mail: a demonstração assina mensagens de exemplo fixas no código, e o verificador estrito é ferramenta de especialista, que exige chave do autor, checkpoint e arquivo de cabeçalhos fixados por fora do pacote.
+- **Nomes e tipos de anexos não são vinculados** — o hash vincula os bytes do anexo, não o nome em `Content-Disposition` nem o tipo declarado, então quem apresenta pode renomear `fatura.pdf` para `fatura.pdf.exe` (ou trocar o rótulo do tipo) sob uma mensagem verificada. Vincular os metadados da parte pertence a um congelamento futuro, sob nova etiqueta (ARCHITECTURE.md, rodada 136).
 
 **Isto é uma mensagem numa garrafa.** Se você constrói clientes de e-mail, trabalha com prova digital ou faz criptografia: pegue, ataque, melhore, construa a próxima etapa — um cliente, um serviço de ancoragem, um verificador público. Abra uma issue; o desenho fica mais forte com crítica. Sem precisar de permissão (MIT).
 
@@ -46,19 +47,19 @@ Acrescentar ao e-mail um **modo forense opcional, aberto e interoperável** — 
 
 | Nº | Pilar | O que prova | O que elimina |
 |----|-------|-------------|----------------|
-| 1 | **Assinatura local do autor** | Quem detinha a chave do autor assinou este conteúdo exato, num dispositivo que o servidor não controla, com uma chave que o servidor nunca possui — posse da chave, não autoria pessoal: chave compartilhada, vazada ou roubada produz assinatura idêntica, e a autoria por uma pessoa específica continua sendo inferência afastável | Falsificação por administrador de servidor ou nuvem comprometida |
+| 1 | **Assinatura local do autor** | Quem detinha a chave do autor assinou este conteúdo exato. Se a custódia funcionar como desenhada — chave no dispositivo do autor, nunca com o servidor — o servidor sozinho não a produz; o protocolo, em si, não enxerga onde a chave realmente estava — posse da chave, não autoria pessoal: chave compartilhada, vazada ou roubada produz assinatura idêntica, e a autoria por uma pessoa específica continua sendo inferência afastável | Falsificação por administrador de servidor ou nuvem comprometida |
 | 2 | **Hash criptográfico com sal** | Este corpo, anexos e cabeçalhos críticos exatos existiram, byte a byte | Alteração silenciosa; pré-computação / adivinhação de mensagens curtas por observador sem o sal (quem detém o sal ainda pode atacar por dicionário — rodada 14) |
-| 3 | **Recibo criptográfico de entrega** | O destinatário (ou seu servidor) recebeu *este* hash, *nesta* data | "Prova de gaveta" — um carimbo que prova existência, mas não transmissão nem recebimento |
-| 4 | **Ancoragem em timechain pública via árvores de Merkle** | Este hash existia, no mais tardar, num ponto público, imutável e independentemente verificável no tempo | Retrodatação, fabricação retroativa e amnésia por rotação de chaves |
+| 3 | **Recibo criptográfico de entrega** | Quem detinha a chave do recibo atestou, sobre *este* hash, um status e um papel declarados; o horário dentro do recibo é alegação de quem assinou até o recibo ser ancorado, e mesmo então a âncora limita quando a atestação existia, não quando a entrega ocorreu | "Prova de gaveta" — um carimbo que prova existência, mas não transmissão nem recebimento |
+| 4 | **Ancoragem em timechain pública via árvores de Merkle** | Este hash foi comprometido numa cadeia pública, append-only na prática (reorganizações e custo de reescrita são reais), dando um limite de não-depois-de — janela, não instante | Retrodatação, fabricação retroativa e amnésia por rotação de chaves |
 
-Nenhum conteúdo de mensagem vai para a cadeia pública. Apenas um hash de 32 bytes — e, periodicamente, apenas a raiz de 32 bytes de uma árvore de Merkle que agrega milhares de mensagens — é ancorado. O conteúdo em si nunca vai para a cadeia, mas a privacidade não é 100%: quem detém o sal e os cabeçalhos cobertos (ambos viajam com a mensagem) pode atacar um corpo curto por dicionário, e o volume dos lotes pode vazar metadados — ver a rodada de pesquisa 14. O custo é desprezível: uma âncora pode cobrir uma organização inteira, ou o mundo inteiro, por um período.
+Nenhum conteúdo de mensagem vai para a cadeia pública. Apenas um hash de 32 bytes — e, periodicamente, apenas a raiz de 32 bytes de uma árvore de Merkle que agrega milhares de mensagens — é ancorado. O conteúdo em si nunca vai para a cadeia, mas a privacidade não é 100%: quem detém o sal e os cabeçalhos cobertos (ambos viajam com a mensagem) pode atacar um corpo curto por dicionário, e o volume dos lotes pode vazar metadados — ver a rodada de pesquisa 14. Uma raiz pode comprometer quantos hashes forem, então o custo em cadeia por mensagem cai com o lote — mas agrupar, distribuir provas, guardar pacotes e dar suporte não são de graça, e as taxas da cadeia disparam (IMPLEMENTATION.md §4.1).
 
 ## As duas provas, enunciadas com precisão
 
 Tudo neste projeto repousa sobre duas provas, e as duas ideias são tecnicamente corretas — com uma precisão cada:
 
-- **O hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem e compara-se com o `H` assinado: um único byte alterado em qualquer lugar (corpo, anexo, cabeçalho coberto) faz falharem o hash, a assinatura e a prova de Merkle. O limite: um hash detecta alteração *depois* do cálculo; não detecta conteúdo já alterado *antes* do hash, e nada diz sobre quem escreveu ou quando — isso é o que a assinatura e a âncora acrescentam.
-- **A timechain prova a data e a hora reais, dentro de uma janela declarada — e precisa viver numa blockchain pública externa.** O hash e o tempo são guardados fora de todas as partes que poderiam forjar o e-mail: uma cadeia ou um log operado pelo provedor não conta. A âncora prova que o hash existia **no máximo até** o momento da âncora `A`. Uma data/hora de envio alegada `S` é consistente se `S ≤ A` e falsa se `S > A`. Com o período de ancoragem de referência de 10 minutos e seis confirmações, a janela demonstrável é da ordem de uma a três horas — não o segundo exato, e não nada; sob congestionamento do mercado de taxas, ela se alarga ainda mais se o ancorador adiar em vez de pagar. Ver WHITEPAPER.pt-BR.md §3.5 e ARCHITECTURE.md §5.7.
+- **O hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem e compara-se com o `H` assinado: um único byte alterado num campo *coberto* (corpo canônico, bytes do anexo, cabeçalho coberto) faz o hash falhar, fora uma colisão de SHA-256. Bytes fora do conjunto coberto não são protegidos por ele — nomes e tipos de anexos, cabeçalhos de transporte e a renderização são os exemplos nomeados acima. O limite: um hash detecta alteração *depois* do cálculo; não detecta conteúdo já alterado *antes* do hash, e nada diz sobre quem escreveu ou quando — isso é o que a assinatura e a âncora acrescentam.
+- **A timechain limita a data e a hora — não prova o instante real** — e precisa viver numa blockchain pública externa.** O hash e o tempo são guardados fora de todas as partes que poderiam forjar o e-mail: uma cadeia ou um log operado pelo provedor não conta. A âncora prova que o hash existia **no máximo até** o momento da âncora `A`. Na forma básica, `S ≤ A` significa só *não contradita* — qualquer data anterior passa, então uma fabricação nova alegando 2010 e ancorada hoje é "consistente"; e `S > A` contra um carimbo de bloco bruto, escolhido pelo minerador, pode até rejeitar uma alegação honesta carimbada para baixo (HASH_TIME_BINDING.pt-BR.md §8.5). Só a forma de emissão (compromisso de frescor mais intervalo máximo de âncora) dá uma janela de dois lados `[F, A]` que uma data retrodatada fora dela não passa. Com o período de ancoragem de referência de 10 minutos e seis confirmações, a janela demonstrável é da ordem de uma a três horas — não o segundo exato, e não nada; sob congestionamento do mercado de taxas, ela se alarga ainda mais se o ancorador adiar em vez de pagar. Ver WHITEPAPER.pt-BR.md §3.5 e ARCHITECTURE.md §5.7.
 
 Juntas: *quem detinha esta chave assinou este conteúdo exato, e este conteúdo exato existia no máximo até este momento público*. Isso é posse da chave, não prova de autoria pessoal — um terceiro com a chave ou a senha produz assinatura idêntica. Quebre qualquer elo da cadeia — assinatura → hash → prova de Merkle → âncora — e a verificação falha.
 
@@ -66,7 +67,7 @@ Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCH
 
 ## Por que isso importa além da tecnologia
 
-- **Direito Penal:** Um e-mail forjado pode condenar o inocente ou absolver o culpado. Um e-mail comprovadamente autêntico pode fazer o oposto. O padrão de prova não deveria depender de confiar na infraestrutura do próprio acusado.
+- **Direito Penal:** Um e-mail forjado pode condenar o inocente ou absolver o culpado. Um e-mail cuja posse da chave, conteúdo coberto e janela de tempo são verificáveis de forma independente dá ao tribunal algo melhor que a palavra do servidor — sem jamais provar, por si só, qual pessoa detinha a chave. O padrão de prova não deveria depender de confiar na infraestrutura do próprio acusado.
 - **Administração pública:** Ordens, autorizações e aprovações enviadas por e-mail por agentes públicos precisam ser auditáveis anos depois, após mudanças de governo e rotação de chaves.
 - **Responsabilidade corporativa:** Aprovações internas, denúncias de whistleblowers e registros de compliance precisam sobreviver a um administrador hostil.
 - **Jornalismo e história:** E-mails vazados ou arquivados só são tão críveis quanto sua cadeia de custódia. Um hash ancorado no tempo transforma "confie em nós" em "verifique você mesmo".
@@ -90,7 +91,7 @@ Veja [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) para o argumento completo, [ARCH
 
 ### 1. Assinatura local do autor — posse da chave, não sessão, e não autoria pessoal
 
-A mensagem é assinada no dispositivo do remetente com uma chave privada sob controle exclusivo do autor: S/MIME, PGP ou certificados oficiais (ex.: ICP-Brasil, certificados qualificados eIDAS). O servidor nunca possui a chave e não pode assinar em nome do autor. Um servidor que queira forjar uma mensagem precisaria do dispositivo ou da chave de hardware do autor — não apenas de acesso de administrador.
+A mensagem é assinada no dispositivo do remetente com uma chave privada que *deveria* estar sob controle exclusivo do autor — custódia exclusiva é premissa de implantação e objetivo, nunca garantia do protocolo, e o verificador não consegue observá-la: S/MIME, PGP ou certificados oficiais (ex.: ICP-Brasil, certificados qualificados eIDAS). Sob essa premissa, o servidor nunca possui a chave e não assina em nome do autor; para forjar, precisaria da chave, do dispositivo ou de um cliente de assinatura que ele controle — por isso um cliente web cujo código o provedor serve a cada sessão é uma história de custódia mais fraca que um cliente instalado de forma independente ou uma chave de hardware. Se a chave foi compartilhada, vazada ou roubada, a assinatura é idêntica e indistinguível.
 
 FIDO2 / passkeys **não** são um mecanismo de assinatura aqui: o WebAuthn assina somente `authenticatorData || SHA-256(clientDataJSON)` e não tem operação padrão que assine bytes de documento. Uma passkey pode autenticar o usuário no cliente de e-mail e autorizar a liberação da chave S/MIME, mas a assinatura do documento vem da chave S/MIME / PGP (ver `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 
@@ -100,24 +101,24 @@ FIDO2 / passkeys **não** são um mecanismo de assinatura aqui: o WebAuthn assin
 
 `H = SHA-256(corpo canônico || anexos || cabeçalhos críticos || sal)`
 
-Um sal aleatório novo de 256 bits por mensagem impede a *pré-computação* e ataques de dicionário por observador que **não** detém o sal — por exemplo, quem lê só a âncora ou o log público — e torna mensagens idênticas não vinculáveis pelo hash. Ele **não** impede o ataque de dicionário de quem detém o sal: o sal não é secreto (viaja num cabeçalho e em todo pacote de verificação), então quem detém o sal e os cabeçalhos cobertos testa corpos candidatos ("Aprovado.", "Sim.") a um SHA-256 por candidato; o sal conhecido não acrescenta trabalho (medido no PoC, rodada 14). Corpos curtos e previsíveis devem ser tratados como recuperáveis por detentores do sal, e o pacote como confidencial. O hash é a impressão digital da mensagem: a mudança de um único byte produz um hash completamente diferente, e o conteúdo em si nunca sai das caixas postais.
+Um sal aleatório novo de 256 bits por mensagem impede a *pré-computação* e ataques de dicionário por observador que **não** detém o sal — por exemplo, quem lê só a âncora ou o log público — e torna mensagens idênticas não vinculáveis pelo hash. Ele **não** impede o ataque de dicionário de quem detém o sal: o sal não é secreto (viaja num cabeçalho e em todo pacote de verificação), então quem detém o sal e os cabeçalhos cobertos testa corpos candidatos ("Aprovado.", "Sim.") a um SHA-256 por candidato; o sal conhecido não acrescenta trabalho (medido no PoC, rodada 14). Corpos curtos e previsíveis devem ser tratados como recuperáveis por detentores do sal, e o pacote como confidencial. O hash é a impressão digital da mensagem: qualquer mudança num campo coberto produz outro hash (fora uma colisão de SHA-256), e a âncora não carrega conteúdo — embora o pacote, o sal e a própria mensagem viajem e devam ser tratados como confidenciais.
 
 ### 3. Recibo assinado de entrega — transmissão, não só existência
 
-Um carimbo de tempo isolado prova que um arquivo existiu. Não prova que ele foi *enviado para* ou *recebido por* alguém. O protocolo exige, portanto, um recibo assinado: o servidor do destinatário (e, no modo mais forte, o cliente do destinatário) assina o hash recebido e devolve um recibo verificável. Isso fecha o circuito: envio → recebimento → recibo, cada passo assinado por uma parte diferente. O recibo é, ele próprio, hashed e ancorado (Pilar 4).
+Um carimbo de tempo isolado limita quando um hash existia. Não prova que ele foi *enviado para* ou *recebido por* alguém. O protocolo exige, portanto, um recibo assinado: o servidor do destinatário (e, no modo mais forte, o cliente do destinatário) assina o hash recebido e devolve um recibo verificável. Isso estreita a lacuna: uma atestação de quem detinha a chave do recibo, sobre aquele hash, status e papel exatos. Nem sempre é uma parte *diferente* — no mesmo provedor, o recibo do servidor é assinado pelo mesmo operador — e não prova que uma pessoa leu coisa alguma. O recibo é, ele próprio, submetido a hash e ancorado (Pilar 4), o que limita quando a atestação existia; o horário alegado dentro dele continua sendo alegação de quem assinou.
 
-*Aprimoramento:* os recibos usam os conceitos existentes de MDN / DSN (RFC 8098, RFC 3464), mas com assinatura criptográfica sobre o hash, e com um "recibo de não entrega" igualmente assinado — para que um provedor não possa suprimir silenciosamente uma mensagem e depois alegar que ela nunca foi enviada.
+*Aprimoramento:* os recibos usam os conceitos existentes de MDN / DSN (RFC 8098, RFC 3464), mas com assinatura criptográfica sobre o hash, e com um "recibo de não entrega" igualmente assinado — para que a supressão *por um servidor que coopera* deixe rastro assinado. Um servidor que simplesmente descarta a mensagem e não assina nada não pode ser obrigado pela criptografia a confessar: o que o remetente tem é uma ausência — uma lacuna onde um recibo era devido —, que é prova de uma lacuna, não do que aconteceu com a mensagem.
 
-### 4. Ancoragem em timechain pública — tempo imutável
+### 4. Ancoragem em timechain pública — tempo público, append-only na prática
 
 Periodicamente (por exemplo, a cada 10 minutos), todos os hashes de mensagens e recibos daquele período são agrupados numa árvore de Merkle. Apenas a raiz da árvore — 32 bytes — é ancorada numa timechain pública (Bitcoin, via OpenTimestamps, é a referência; ver ARCHITECTURE.md §5 para ancoragem em várias cadeias). Qualquer pessoa, anos depois, pode verificar:
 
 - a mensagem gera o hash da folha,
 - a folha está na árvore (prova de Merkle, de tamanho logarítmico),
 - a raiz está num bloco com timestamp conhecido,
-- portanto, a mensagem existia **no mais tardar** naquele bloco.
+- portanto, o hash comprometido existia **no mais tardar** na inclusão daquele bloco (o carimbo do próprio bloco é escolhido pelo minerador dentro das regras de consenso, então o limite é uma janela com folga declarada, não um instante).
 
-Retrodatá-la exigiria reescrever a cadeia pública — não apenas os logs de um provedor. Girar uma chave DKIM não apaga mais a história, porque a história está ancorada fora do provedor.
+Inserir um hash num lote *passado* exigiria reescrever a cadeia pública daquele bloco em diante — caro e visível em profundidade, embora reorganizações rasas aconteçam, e é por isso que confirmações importam. O que a ancoragem sozinha *não* impede é alegar uma data antiga para um hash ancorado hoje, nem pré-ancorar uma fabricação planejada; a janela de emissão (HASH_TIME_BINDING.pt-BR.md §8) ataca a primeira, e nada criptográfico impede um planejador paciente na segunda. Girar uma chave DKIM não apaga mais a história, porque a história está ancorada fora do provedor.
 
 ## Prova de conceito
 
@@ -135,7 +136,7 @@ python3 merkle_demo.py
 python3 run_tests.py   # suíte completa, só biblioteca padrão — sem pytest
 ```
 
-Ela prova o *mecanismo*, não a *implantação*. A implantação precisa do provedor, do cliente e do padrão — é isso que esta proposta pede.
+Ela demonstra e testa o *mecanismo*; testes são evidência, não prova de correção, e nada dizem sobre a *implantação*. A implantação precisa do provedor, do cliente e do padrão — é isso que esta proposta pede.
 
 ## Caminho sugerido de implementação
 
@@ -178,4 +179,4 @@ MIT. Esta é uma proposta pública: copie, traduza, envie ao seu provedor, ao se
 
 ---
 
-*Este repositório é uma proposta para debate público. Não alega que qualquer provedor tenha forjado qualquer e-mail. Argumenta que a arquitetura deveria tornar a falsificação matematicamente inviável — para que ninguém precise confiar numa negativa ou numa acusação apenas por fé.*
+*Este repositório é uma proposta para debate público. Não alega que qualquer provedor tenha forjado qualquer e-mail. Argumenta que a arquitetura deveria tornar a falsificação *sem a chave do autor* inviável sob as premissas criptográficas usuais — um servidor sozinho não poderia forjar uma assinatura nem inseri-la retroativamente numa âncora passada — enquanto uma chave compartilhada, vazada ou roubada continua assinando de forma idêntica, então custódia da chave e corroboração continuam parte de todo caso real — para que ninguém precise confiar numa negativa ou numa acusação apenas por fé.*

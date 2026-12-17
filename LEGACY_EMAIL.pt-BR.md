@@ -23,7 +23,7 @@ Para julgar um e-mail de 2010 com justiça, é preciso julgá-lo pelo que existi
 - **S/MIME e PGP existiam, mas eram raros.** A assinatura de ponta a ponta pelo autor estava disponível em princípio e quase nunca era usada no e-mail institucional comum. A imensa maioria do e-mail em 2010 era assinada, quando muito, apenas pelo *servidor* (DKIM), e não pelo *autor*.
 - **Não existia ancoragem em timechain pública para e-mail.** O OpenTimestamps foi criado em 2016; o próprio Bitcoin só começou em 2009. Em 2010 não havia nenhuma forma implantada e padronizada de ancorar o hash de um e-mail numa ledger pública.
 
-Portanto, um e-mail de 2010, no melhor caso, carrega uma assinatura *do servidor* sob uma chave que o provedor controlava, um cabeçalho `Date:` escolhido pelo remetente e cabeçalhos `Received:` escritos pelos servidores. No pior caso, não carrega nada disso de forma verificável hoje.
+Portanto, um e-mail comum de 2010 carrega no máximo uma assinatura *do servidor* — a mensagem rara assinada então com S/MIME ou PGP e carimbada por autoridade independente é artefato diferente e muito mais forte, e a alegação deste documento é sobre o caso comum, não sobre toda mensagem já enviada. O e-mail comum carrega uma assinatura do servidor sob uma chave que o provedor controlava, um cabeçalho `Date:` escolhido pelo remetente e cabeçalhos `Received:` escritos pelos servidores. No pior caso, não carrega nada disso de forma verificável hoje.
 
 ## 2. Cinco formas pelas quais um operador poderia fabricar um e-mail de 2010
 
@@ -69,7 +69,7 @@ Este é o núcleo do problema de 2010, e ele corta nos dois sentidos:
 | **Os logs concordam com a mensagem** | Os registros do operador são internamente consistentes. Não são prova independente: a mesma parte que produziu a mensagem produziu os registros. |
 | **Nenhum log sobrevive** | Nada. A ausência de logs é consistente tanto com limites inocentes de retenção quanto com apagamento deliberado. |
 
-**Portanto:** para o e-mail legado, a verificação DKIM é *necessária* para uma alegação forte de autenticidade (uma mensagem que falha no DKIM é mais fraca), mas *não é suficiente* (uma mensagem que passa no DKIM pode ainda assim ser fabricada). E sua falha não é prova de falsificação. O teste tem falsos positivos numa direção e falsos negativos na outra — e não há como, apenas a partir dos artefatos, dizer em qual caso se está.
+**Portanto:** para o e-mail legado, a verificação DKIM não é necessária — cópias independentes, petições contemporâneas ou uma assinatura real do autor podem sustentar uma mensagem que o DKIM já não confere — nem suficiente (uma mensagem que passa no DKIM pode ainda assim ser fabricada). E sua falha não é prova de falsificação. O teste tem falsos positivos numa direção e falsos negativos na outra — e não há como, apenas a partir dos artefatos, dizer em qual caso se está.
 
 ## 4. O princípio da assimetria temporal (adição da Rodada 1 à tese)
 
@@ -81,7 +81,7 @@ Este é o princípio que o problema de 2010 nos obriga a enunciar explicitamente
 2. **Qualquer "prova" posterior é uma nova alegação.** Um provedor que em 2026 atesta "esta mensagem é de 2010" está fazendo uma alegação de 2026 sobre 2010. Essa alegação precisa de sua própria evidência. Ela não pode tomar emprestada a autoridade da data que afirma.
 3. **A única cura é o testemunho independente e contemporâneo.** No momento do envio, a mensagem (ou seu hash) precisa ser testemunhada por uma parte que *não* seja o provedor do remetente e *não* esteja sob o mesmo controle — outro provedor, um arquivo independente, uma timechain pública. É exatamente o que os Pilares C (recibo do destinatário) e D (ancoragem pública) fazem, e por que precisam acontecer *na hora*, e não depois.
 
-**Corolário — o congelamento do arquivo:** não podemos provar retroativamente que uma mensagem de 2010 é genuína. Mas *podemos*, a partir de agora, congelar o estado atual de um arquivo para que ele não possa ser alterado *no futuro* sem detecção: calcular o hash de cada mensagem arquivada hoje, construir uma árvore de Merkle e ancorar a raiz publicamente. Isso prova o estado do arquivo na data do congelamento. Não prova que o arquivo era genuíno antes do congelamento — e qualquer arquivo honesto precisa dizer isso —, mas estanca o sangramento: a partir do congelamento, fabricar exige reescrever a âncora pública.
+**Corolário — o congelamento do arquivo:** não podemos provar retroativamente que uma mensagem de 2010 é genuína. Mas *podemos*, a partir de agora, congelar o estado atual de um arquivo para que ele não possa ser alterado *no futuro* sem detecção: calcular o hash de cada mensagem arquivada hoje, construir uma árvore de Merkle e ancorar a raiz publicamente. Isso prova o estado do arquivo na data do congelamento. Não prova que o arquivo era genuíno antes do congelamento — e qualquer arquivo honesto precisa dizer isso —, mas estanca o sangramento: a partir do congelamento, alterar uma mensagem congelada é detectável por quem detém o manifesto e a prova, e uma mensagem acrescentada depois está ausente daquele manifesto. Nada disso ajuda um leitor que nunca recebeu o manifesto, e o congelamento nada diz sobre mensagens já faltantes.
 
 ## 5. O que *pode* corroborar um e-mail legado (e o que não pode)
 
@@ -103,9 +103,9 @@ Nenhum item abaixo prova que um e-mail de 2010 é genuíno. Cada um eleva o cust
 | Nível | Definição | Tratamento probatório (proposto) |
 |-------|-----------|----------------------------------|
 | **Nível 0 — Legado** | Sem assinatura do autor, sem recibo independente, sem âncora pública. Inclui essencialmente todo o e-mail anterior ao modo forense, e todo o e-mail comum de hoje. | Admissível pelas regras existentes, mas *insuficiente por si só* para uma conclusão decisiva num caso criminal sem corroboração. Quem o apresenta precisa produzir corroboração (ver §5) ou explicar sua ausência. |
-| **Nível 1 — Forense-Leve** | Hash com sal + âncora pública (existência até certa data). | Prova que a mensagem existia no mais tardar na âncora. Não prova autoria nem entrega. |
+| **Nível 1 — Forense-Leve** | Hash com sal + âncora pública. | O hash comprometido existia no mais tardar na inclusão daquele bloco. Qualquer data anterior alegada passa; autoria e entrega não são tratadas. |
 | **Nível 2 — Forense-Padrão** | Nível 1 + assinatura local do autor. | Prova posse da chave ao assinar + integridade + tempo (autoria pessoal continua inferência afastável). |
-| **Nível 3 — Forense-Completo** | Nível 2 + recibo assinado de entrega. | Prova posse da chave ao assinar + integridade + entrega + tempo (autoria pessoal continua inferência afastável). O nível recomendado para atos oficiais. |
+| **Nível 3 — Forense-Completo** | Nível 2 + recibo assinado de entrega. | Posse da chave ao assinar + integridade dos campos cobertos + atestação assinada de recibo + limite ou janela pública. Autoria pessoal continua inferência afastável, a entrega uma atestação, e nomes de anexos não vinculados no congelamento atual. O nível recomendado para atos oficiais. |
 
 Os níveis são deliberadamente assimétricos: elevam o padrão para a parte que *pode* fabricar (o Estado, o provedor, a grande organização) sem elevá-lo para o cidadão comum que apenas recebeu uma mensagem. E *não* são retroativos: o e-mail de Nível 0 não se torna inadmissível. Ele se torna o que sempre foi — uma alegação que precisa de apoio —, dito com honestidade em vez de disfarçado de prova.
 
@@ -113,7 +113,7 @@ Os níveis são deliberadamente assimétricos: elevam o padrão para a parte que
 
 Estas são adições à tese, para debate:
 
-1. **Dever de transparência do provedor — log histórico de chaves.** Os provedores DEVERIAM publicar um log público e append-only das rotações de seletores DKIM: seletor, impressão digital da chave, data em que a chave entrou em vigor, data em que foi aposentada e data em que seu registro DNS foi removido. Isso não prova nenhuma mensagem individual, mas permite que um verificador saiba *qual* chave estava ativa em 2010 e se a chave que "verifica" uma mensagem hoje estava sequer ativa naquela data. Uma assinatura sob uma chave que não estava ativa na data alegada é uma falsificação detectável.
+1. **Dever de transparência do provedor — log histórico de chaves.** Os provedores DEVERIAM publicar um log público e append-only das rotações de seletores DKIM: seletor, impressão digital da chave, data em que a chave entrou em vigor, data em que foi aposentada e data em que seu registro DNS foi removido. Isso não prova nenhuma mensagem individual, mas permite que um verificador saiba *qual* chave estava ativa em 2010 e se a chave que "verifica" uma mensagem hoje estava sequer ativa naquela data. Uma assinatura sob uma chave que não estava ativa na data alegada é uma inconsistência detectável — prova forte contra a alegação, e ainda assim algo que um tribunal pesa, em vez de uma máquina decidir falsificação.
 2. **Protocolo de congelamento de arquivo.** Arquivos, tribunais e organizações que guardam e-mail legado DEVERIAM congelar seus arquivos agora (hash + Merkle + âncora pública, conforme §4), e DEVERIAM divulgar a data do congelamento e os limites do que o congelamento prova.
 3. **Sem alegações forenses retroativas.** Nenhum provedor, arquivo ou parte DEVERIA alegar que uma mensagem legada foi "verificada forensicamente" com base numa checagem DKIM ou numa revisão de logs feita anos depois. A afirmação honesta é: "o DKIM se verifica contra a chave publicada atualmente" ou "os logs são internamente consistentes" — nenhuma das duas é prova de autenticidade.
 4. **Agenda de pesquisa.** (a) ~~Levantar casos relatados no Brasil, nos EUA e na UE em que a autenticidade de e-mails foi contestada, e registrar como os tribunais os resolveram.~~ **Feito — Rodada 2 (2026-12-09): ver LEGAL.md §6.** A conclusão do levantamento é a lacuna do operador-adversário: os tribunais testam o artefato contra o sistema, não o sistema contra o seu operador. (b) Determinar, para os maiores provedores, a política real de retenção de chaves privadas DKIM aposentadas e a viabilidade de obter um log histórico de seletores. (c) Testar, empiricamente, se uma amostra de mensagens arquivadas de 2010–2015 ainda se verifica hoje, e por que as que falham, falham.
@@ -122,8 +122,17 @@ Estas são adições à tese, para debate:
 
 - Não afirma que algum e-mail de 2010 *foi* fabricado. Afirma que a fabricação era *possível* e *indetectável apenas a partir dos artefatos* — e que essa possibilidade é, por si só, o problema jurídico.
 - Não afirma que o e-mail legado não vale nada. A maior parte do e-mail legado é genuína, e a corroboração geralmente estará disponível. Afirma que a genuinidade precisa ser *demonstrada*, e não *presumida a partir da palavra do servidor*.
-- Não afirma que o padrão forense conserta o passado. Ele conserta o futuro, e dá ao passado um rótulo honesto (Nível 0) e um protocolo de congelamento, em vez de um certificado falso.
+- Não afirma que o padrão forense conserta o passado. Ele melhora o que se pode mostrar sobre e-mails enviados depois da adoção, para quem adotar, e dá ao passado um rótulo honesto (Nível 0) e um protocolo de congelamento, em vez de um certificado falso.
 
 ---
 
 *Ver [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) §2 e [LEGAL.md](LEGAL.md) §5 para a proposta de níveis no contexto.*
+
+## Referências (Rodada 1)
+
+- RFC 4871 (maio de 2007), especificação original do DKIM; substituída pela RFC 6376 (setembro de 2011).
+- Documentação de provedor (2011): assinatura DKIM disponível para todos os clientes empresariais; o serviço de e-mail do provedor oferece DomainKeys/DKIM desde 2004.
+- Atualizações de provedor (11 de maio de 2016): chaves DKIM de 2048 bits para clientes empresariais; DKIM para administradores lançado em 2011.
+- Rotação de seletores DKIM e validação arquivada: remover o registro DNS de um seletor antigo torna o e-mail arquivado não verificável, mesmo se ele era válido quando enviado.
+- Chaves privadas DKIM exfiltradas não têm expiração no protocolo; a rotação é a única revogação.
+- Grandes provedores recomendam girar as chaves DKIM anualmente.

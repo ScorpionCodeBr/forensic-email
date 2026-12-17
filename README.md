@@ -4,7 +4,7 @@
 >
 > Today, an email can be fabricated, altered, or backdated with the connivance — or the compromise — of the central servers that carry it. DKIM, SPF, and DMARC prove that *a server* sent something. They do not prove that *a human* wrote it, that it was actually delivered, or that it existed at the claimed time.
 >
-> This project proposes an open, optional **Forensic / Auditable Email** mode that removes blind trust in the server — without publishing any content.
+> This project proposes an open, optional **Forensic / Auditable Email** mode that removes blind trust in the server for the covered content and its time bound — without publishing the content itself (metadata and salt-holder limits are stated below).
 
 **Português:** [README.pt-BR.md](README.pt-BR.md) · **Whitepaper (EN):** [WHITEPAPER.md](WHITEPAPER.md) · **Whitepaper (PT-BR):** [WHITEPAPER.pt-BR.md](WHITEPAPER.pt-BR.md) · **Manifesto (EN):** [MANIFESTO.md](MANIFESTO.md) · **Manifesto (PT-BR):** [MANIFESTO.pt-BR.md](MANIFESTO.pt-BR.md)
 
@@ -12,7 +12,7 @@
 
 ## Status: v1.0 complete — and what that honestly means
 
-Version 1.0 of this proposal is complete and published: specification, architecture, threat model, legal analysis (Brazil, US, EU), and a working, dependency-free proof of concept with 290+ tests — including the display attacks (text that exhibits as one thing on screen and hashes as another) that a forensic exhibit must reject.
+Version 1.0 of this proposal is complete and published: specification, architecture, threat model, legal analysis (Brazil, US, EU), and a working, dependency-free proof of concept with 333 tests (count verified 2026-12-17 against base `ad57f97`; run `proof-of-concept/run_tests.py` for the current count) — including the display attacks (text that exhibits as one thing on screen and hashes as another) that a forensic exhibit must reject.
 
 "100%" here means the package in code, specification, and labelled emulation is complete. It does **not** mean the world has adopted it. Honest post-v1.0 limits:
 
@@ -47,19 +47,19 @@ Add an **optional, open, interoperable Forensic Mode** to email — first for a 
 
 | # | Pillar | What it proves | What it removes |
 |---|--------|----------------|-----------------|
-| 1 | **Local author signature** | Whoever held the author's key signed this exact content, on a device the server does not control, with a key the server never holds — key possession, not personal authorship: a shared, leaked or stolen key produces an identical signature, so authorship by a specific person remains a rebuttable inference | Forgery by a server admin or a compromised cloud |
+| 1 | **Local author signature** | Whoever held the author's key signed this exact content. If custody works as designed — key on the author's device, never held by the server — the server alone cannot produce it; the protocol itself cannot see where the key actually was — key possession, not personal authorship: a shared, leaked or stolen key produces an identical signature, so authorship by a specific person remains a rebuttable inference | Forgery by a server admin or a compromised cloud |
 | 2 | **Salted cryptographic hash** | This exact body, attachments, and critical headers existed, byte for byte | Silent alteration; precomputation / guessing of short messages by an observer who lacks the salt (a salt-holder can still dictionary-attack — round 14) |
-| 3 | **Signed delivery receipt** | The recipient (or their server) received *this* hash, at *this* time | "Drawer proof" — a timestamp that proves existence but not transmission or receipt |
-| 4 | **Public timechain anchoring via Merkle trees** | This hash existed no later than a public, immutable, independently verifiable point in time | Backdating, retroactive fabrication, and key-rotation amnesia |
+| 3 | **Signed delivery receipt** | Whoever held the receipt key attested, over *this* hash, to a stated status and role; the time inside the receipt is that signer's claim until the receipt itself is anchored, and even then the anchor bounds when the attestation existed, not when delivery happened | "Drawer proof" — a timestamp that proves existence but not transmission or receipt |
+| 4 | **Public timechain anchoring via Merkle trees** | This hash was committed in a public, append-only-in-practice chain (reorganizations and rewrite cost are real, §5.7 of ARCHITECTURE.md), giving a no-later-than bound — a window, not an instant | Backdating, retroactive fabrication, and key-rotation amnesia |
 
-No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Content itself never goes on-chain, but privacy is not 100%: a holder of the salt and the covered headers (both travel with the message) can dictionary-attack a short body, and batch volume can leak metadata — see §2 and research round 14. The cost is negligible: one anchor can cover an entire organization, or the entire world, for a period.
+No message content ever goes to the public chain. Only a 32-byte hash — and, periodically, only the 32-byte root of a Merkle tree aggregating thousands of messages — is anchored. Content itself never goes on-chain, but privacy is not 100%: a holder of the salt and the covered headers (both travel with the message) can dictionary-attack a short body, and batch volume can leak metadata — see Pillar 2 below and research round 14. One root can commit to arbitrarily many hashes, so the on-chain cost per message falls as the batch grows — but batching, proof distribution, storage and support are not free, and chain fees spike (IMPLEMENTATION.md §4.1).
 
 ## The two proofs, stated precisely
 
 Everything in this project rests on two proofs, and both ideas are technically sound — with one precision each:
 
-- **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte anywhere (body, attachment, covered header) makes the hash, the signature, and the Merkle proof all fail. The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
-- **The timechain proves the real date and time, within a stated window — and it must live on an external public blockchain.** The hash and the time are stored outside every party that could forge the email: a provider-run chain or log does not count. The anchor proves the hash existed **no later than** the anchor time `A`. A claimed send time `S` is consistent iff `S ≤ A` and false iff `S > A`. With the reference 10-minute anchor period and six confirmations, the provable window is on the order of one to three hours — not the exact second, and not nothing; under fee-market congestion it widens further if the anchorer defers rather than pays. See WHITEPAPER.md §3.5 and ARCHITECTURE.md §5.7.
+- **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte in a *covered* field (canonical body, attachment bytes, covered header) makes the hash fail, short of a SHA-256 collision. Bytes outside the covered set are not protected by it — attachment filenames and declared types, transport headers and rendering are the named examples above. The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
+- **The timechain bounds the date and time — it does not prove the real instant** — and it must live on an external public blockchain.** The hash and the time are stored outside every party that could forge the email: a provider-run chain or log does not count. The anchor proves the hash existed **no later than** the anchor time `A`. In the basic form a claimed send time `S ≤ A` is merely *not contradicted* — any earlier date passes, so a new fabrication claiming 2010 and anchored today is "consistent"; and `S > A` against a raw, miner-chosen block stamp can even false-reject an honest claim stamped low (HASH_TIME_BINDING.md §8.5). Only the issuance form (freshness commitment plus a maximum anchor gap) gives a two-sided window `[F, A]` that a backdated claim outside it fails. With the reference 10-minute anchor period and six confirmations, the provable window is on the order of one to three hours — not the exact second, and not nothing; under fee-market congestion it widens further if the anchorer defers rather than pays. See WHITEPAPER.md §3.5 and ARCHITECTURE.md §5.7.
 
 Together: *whoever held this key signed this exact content, and this exact content existed no later than this public time*. That is key possession, not proof of personal authorship — a third party with the key or its password produces an identical signature. Break any link in the chain — signature → hash → Merkle proof → anchor — and verification fails.
 
@@ -67,7 +67,7 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCH
 
 ## Why this matters beyond technology
 
-- **Criminal law:** A forged email can convict the innocent or acquit the guilty. A provably authentic email can do the opposite. The standard of proof should not depend on trusting the accused's own infrastructure.
+- **Criminal law:** A forged email can convict the innocent or acquit the guilty. An email whose key possession, covered content and time window are independently checkable gives the court something better than the server's word — without ever proving, by itself, which person held the key. The standard of proof should not depend on trusting the accused's own infrastructure.
 - **Public administration:** Orders, authorizations, and approvals sent by email by public officials must be auditable years later, after governments change and keys rotate.
 - **Corporate accountability:** Internal approvals, whistleblower reports, and compliance records must survive a hostile administrator.
 - **Journalism and history:** Leaked or archived emails are only as credible as their chain of custody. A time-anchored hash turns "trust us" into "verify it yourself."
@@ -91,7 +91,7 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the full argument, [ARCHITECTURE.md](ARCH
 
 ### 1. Local author signature — key possession, not session, and not personal authorship
 
-The message is signed on the sender's device with a private key under the author's exclusive control: S/MIME, PGP, or official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). The server never holds the key and cannot sign on the author's behalf. A server that wants to forge a message would need the author's device or hardware key — not just admin access.
+The message is signed on the sender's device with a private key that is *supposed* to be under the author's exclusive control — exclusive custody is a deployment premise and a goal, never a protocol guarantee, and the verifier cannot observe it: S/MIME, PGP, or official government certificates (e.g., ICP-Brasil, eIDAS qualified certificates). Under that premise the server never holds the key and cannot sign on the author's behalf; a server that wants to forge would need the key, the device, or a signing client it controls — which is why a web client whose code the provider serves fresh each session is a weaker custody story than an independently installed client or hardware key. If the key was shared, leaked or stolen, the resulting signature is identical and indistinguishable.
 
 FIDO2 / passkeys are **not** a signing mechanism here: WebAuthn signs only `authenticatorData || SHA-256(clientDataJSON)` and has no standard operation that signs document bytes. A passkey may authenticate the user to the mail client and authorise the release of the S/MIME key, but the document signature comes from the S/MIME / PGP key (see `docs/research/2026-12-09-round-03-signing-mechanism.md`).
 
@@ -101,24 +101,24 @@ FIDO2 / passkeys are **not** a signing mechanism here: WebAuthn signs only `auth
 
 `H = SHA-256(canonical body || attachments || critical headers || salt)`
 
-A fresh random 256-bit salt per message prevents *precomputation* and dictionary attacks by an observer who does **not** hold the salt — e.g. a reader of the public anchor or log alone — and makes identical messages unlinkable by hash. It does **not** prevent a dictionary attack by a salt-holder: the salt is not secret (it travels in a header and in every verification bundle), so anyone holding the salt and the covered headers can test candidate bodies ("Approved.", "Yes.") at one SHA-256 each; the salt adds no work because it is known (measured in the PoC, round 14). Short, predictable bodies must therefore be treated as recoverable by salt-holders, and the bundle as confidential. The hash is the message's fingerprint: any one-byte change produces a completely different hash, and the content itself never leaves the mailboxes.
+A fresh random 256-bit salt per message prevents *precomputation* and dictionary attacks by an observer who does **not** hold the salt — e.g. a reader of the public anchor or log alone — and makes identical messages unlinkable by hash. It does **not** prevent a dictionary attack by a salt-holder: the salt is not secret (it travels in a header and in every verification bundle), so anyone holding the salt and the covered headers can test candidate bodies ("Approved.", "Yes.") at one SHA-256 each; the salt adds no work because it is known (measured in the PoC, round 14). Short, predictable bodies must therefore be treated as recoverable by salt-holders, and the bundle as confidential. The hash is the message's fingerprint: any change to a covered field produces a different hash (short of a SHA-256 collision), and the anchor carries no content — though the bundle, the salt and the message itself still travel and must be handled as confidential.
 
 ### 3. Signed delivery receipt — transmission, not just existence
 
-A timestamp alone proves a file existed. It does not prove it was *sent to* or *received by* anyone. The protocol therefore requires a signed receipt: the recipient's server (and, in the strongest mode, the recipient's client) signs the hash it received and returns a verifiable receipt. This closes the loop: send → receive → receipt, each step signed by a different party. The receipt is itself hashed and anchored (Pillar 4).
+A timestamp alone bounds when a hash existed. It does not prove it was *sent to* or *received by* anyone. The protocol therefore requires a signed receipt: the recipient's server (and, in the strongest mode, the recipient's client) signs the hash it received and returns a verifiable receipt. This narrows the gap: an attestation by whoever held the receipt key, over that exact hash, status and role. It is not automatically a *different* party — in the same-provider case the server receipt is signed by the same operator — and it does not prove a human read anything. The receipt is itself hashed and anchored (Pillar 4), which bounds when the attestation existed; the time claimed inside it remains the signer's claim.
 
-*Improvement:* receipts use the existing MDN / DSN concepts (RFC 8098, RFC 3464) but with a cryptographic signature over the hash, and with a "receipt of non-delivery" that is equally signed — so a provider cannot silently suppress a message and later claim it was never sent.
+*Improvement:* receipts use the existing MDN / DSN concepts (RFC 8098, RFC 3464) but with a cryptographic signature over the hash, and with a "receipt of non-delivery" that is equally signed — so suppression *by a cooperating server* leaves a signed trace. A server that simply drops the message and signs nothing cannot be forced by cryptography to confess: what the sender then holds is an absence — a gap where a receipt was due — which is evidence of a gap, not proof of what happened to the message.
 
-### 4. Public timechain anchoring — immutable time
+### 4. Public timechain anchoring — public time, append-only in practice
 
 Periodically (e.g., every 10 minutes), all message hashes and receipts of that period are grouped into a Merkle tree. Only the tree's root — 32 bytes — is anchored in a public timechain (Bitcoin, via OpenTimestamps, is the reference; see ARCHITECTURE.md §5 for multi-chain anchoring). Anyone, years later, can verify:
 
 - the message hashes to the leaf,
 - the leaf is in the tree (Merkle proof, logarithmic size),
 - the root is in a block with a known timestamp,
-- therefore the message existed **no later than** that block.
+- therefore the committed hash existed **no later than** that block's inclusion (the block's own stamp is miner-chosen within consensus rules, so the bound is a window with stated slop, not an instant).
 
-Backdating would require rewriting the public chain — not just one provider's logs. Rotating a DKIM key no longer erases history, because history is anchored outside the provider.
+Inserting a hash into a *past* batch would require rewriting the public chain from that block forward — costly and visible at depth, though shallow reorganizations happen, which is why confirmations matter. What anchoring alone does *not* stop is claiming an old date for a hash anchored today, or pre-anchoring a planned fabrication; the issuance window (HASH_TIME_BINDING.md §8) is what attacks the first, and nothing cryptographic stops a patient planner from the second. Rotating a DKIM key no longer erases history, because history is anchored outside the provider.
 
 ## Proof of concept
 
@@ -136,7 +136,7 @@ python3 merkle_demo.py
 python3 run_tests.py   # full suite, standard library only — no pytest needed
 ```
 
-It proves the *mechanism*, not the *deployment*. Deployment needs the provider, the client, and the standard — that is what this proposal asks for.
+It demonstrates and tests the *mechanism*; tests are evidence, not a proof of correctness, and they say nothing about the *deployment*. Deployment needs the provider, the client, and the standard — that is what this proposal asks for.
 
 ## Suggested implementation path
 
@@ -179,4 +179,4 @@ MIT. This is a public proposal: copy it, translate it, send it to your provider,
 
 ---
 
-*This repository is a proposal for public debate. It does not allege that any provider has forged any email. It argues that the architecture should make forgery mathematically infeasible — so that nobody ever needs to trust a denial or an accusation on faith alone.*
+*This repository is a proposal for public debate. It does not allege that any provider has forged any email. It argues that the architecture should make forgery *without the author's key* infeasible under standard cryptographic assumptions — a server alone could then neither forge a signature nor retroactively insert one into a past anchor — while a shared, leaked or stolen key still signs identically, so key custody and corroboration remain part of every real case — so that nobody ever needs to trust a denial or an accusation on faith alone.*
