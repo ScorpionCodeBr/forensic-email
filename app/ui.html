@@ -1,0 +1,814 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CronoHash</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--ink:#101116;--deep:#0c0d10;--paper:#fff;--mist:#f4f4f6;--line:#e3e3e8;
+--muted:#5b5e6a;--brass:#a8834f;--green:#146c43;--greenbg:#edf6f0;
+--red:#a4262c;--redbg:#fbf0f0;--amber:#8a5a00;--amberbg:#fdf6e7;--radius:14px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--mist);color:var(--ink);
+font:16px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif}
+button{font:inherit;cursor:pointer}
+h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:500;margin:0}
+.shell{display:grid;grid-template-columns:272px 1fr;min-height:100vh}
+/* ---- the dark rail ---- */
+aside{background:var(--deep);color:#ececf0;padding:34px 26px;display:flex;flex-direction:column;gap:8px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:13px;margin-bottom:6px}
+.brand img{width:44px;height:44px}
+.brand .name{font-family:Georgia,serif;font-size:24px;letter-spacing:.02em;color:#fff}
+.tagline{color:#a7aab6;font-size:13.5px;line-height:1.5;margin:2px 0 22px}
+.rule{height:1px;background:linear-gradient(90deg,var(--brass),transparent);margin:0 0 20px}
+nav{display:flex;flex-direction:column;gap:4px}
+nav button{text-align:left;background:none;border:0;color:#c9cbd4;padding:12px 14px;border-radius:10px;font-size:15.5px;display:flex;gap:11px;align-items:baseline}
+nav button .n{font-family:Georgia,serif;color:var(--brass);font-size:13px;min-width:14px}
+nav button:hover{background:#171920;color:#fff}
+nav button[aria-selected=true]{background:#1c1e26;color:#fff;box-shadow:inset 2px 0 0 var(--brass)}
+.rail-foot{margin-top:auto;font-size:12.5px;color:#83868f;line-height:1.55}
+.lang{display:flex;gap:6px;margin:16px 0 14px}
+.lang button{flex:1;background:none;border:1px solid #2b2e38;color:#a7aab6;border-radius:8px;padding:7px 0;font-size:13px}
+.lang button[aria-pressed=true]{color:#fff;border-color:var(--brass)}
+/* ---- main ---- */
+main{padding:44px 52px 80px;max-width:980px;width:100%}
+.eyebrow{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:10px}
+h1{font-size:36px;line-height:1.15;letter-spacing:-.01em}
+.lede{color:var(--muted);font-size:17px;max-width:660px;margin:14px 0 34px}
+section[hidden]{display:none}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:26px 28px;margin-bottom:18px}
+.card h2{font-size:21px;display:flex;gap:12px;align-items:baseline}
+.step{font-size:13px;color:var(--brass);font-family:Georgia,serif;border:1px solid var(--brass);border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;flex:none;transform:translateY(4px)}
+.card p{color:var(--muted);margin:10px 0 0}
+.card p strong,.card li strong{color:var(--ink)}
+.drop{margin-top:18px;border:1.5px dashed #c9cbd4;border-radius:12px;padding:26px;text-align:center;background:#fbfbfc;transition:.15s}
+.drop:hover,.drop.over{border-color:var(--brass);background:#fff}
+.drop .big{font-size:16px}
+.drop .small{color:var(--muted);font-size:13.5px;margin-top:4px}
+.drop.done{border-style:solid;border-color:#bcd8c6;background:var(--greenbg);text-align:left;padding:16px 20px}
+.drop input{display:none}
+.file-name{font-weight:600;word-break:break-all}
+.file-meta{color:var(--muted);font-size:13.5px}
+.link{background:none;border:0;color:var(--brass);text-decoration:underline;padding:0;font-size:14px}
+.btn{background:var(--deep);color:#fff;border:1px solid var(--deep);border-radius:10px;padding:13px 24px;font-size:16px;font-weight:600}
+.btn:hover:not(:disabled){background:#23252e}
+.btn:disabled{opacity:.38;cursor:not-allowed}
+.btn.ghost{background:#fff;color:var(--ink);border-color:#c9cbd4}
+.btn.ghost:hover:not(:disabled){border-color:var(--ink)}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:20px}
+.note{border-left:3px solid var(--brass);background:var(--mist);padding:14px 18px;border-radius:0 10px 10px 0;margin-top:18px;font-size:15px}
+.note p{margin:0;color:#33353f}
+.note p+p{margin-top:8px}
+.alert{border-radius:12px;padding:16px 20px;margin-top:18px;font-size:15.5px}
+.alert.bad{background:var(--redbg);color:#6d171c;border:1px solid #ecc9cb}
+.alert.warn{background:var(--amberbg);color:#664400;border:1px solid #ecdcb4}
+.alert.good{background:var(--greenbg);color:#0d4d2f;border:1px solid #bcd8c6}
+.alert .title{font-weight:700}
+details{margin-top:10px;font-size:13.5px}
+summary{cursor:pointer;color:var(--muted)}
+code,.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:13px;word-break:break-all}
+dl.summary{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:18px 0 0;font-size:15px}
+dl.summary dt{color:var(--muted)}
+dl.summary dd{margin:0;word-break:break-word}
+.parts{margin:14px 0 0;padding:0;list-style:none}
+.parts li{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line);font-size:14.5px}
+.parts .meta{color:var(--muted);white-space:nowrap}
+label.check{display:flex;gap:11px;align-items:flex-start;margin-top:18px;font-size:15px;cursor:pointer}
+label.check input{width:19px;height:19px;margin-top:2px;accent-color:var(--deep);flex:none}
+input[type=text]{width:100%;padding:12px 14px;border:1px solid #c9cbd4;border-radius:10px;font:14px ui-monospace,Consolas,monospace;margin-top:8px}
+.verdict{border-radius:var(--radius);padding:28px;margin-bottom:18px;border:1px solid}
+.verdict.ok{background:var(--greenbg);border-color:#bcd8c6}
+.verdict.no{background:var(--redbg);border-color:#ecc9cb}
+.verdict h2{font-size:27px;line-height:1.2}
+.verdict .sub{margin-top:8px;color:#33353f;max-width:680px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.columns .card{margin:0}
+.columns h3{font-size:18px;margin-bottom:12px}
+.columns ul{margin:0;padding-left:20px}
+.columns li{margin-bottom:10px;font-size:15px}
+.proves{border-top:3px solid var(--green)}
+.notproves{border-top:3px solid var(--ink)}
+.diff{background:#fff;border:1px solid #ecc9cb;border-radius:10px;padding:14px 18px;margin-top:14px;font-size:15px}
+.diff li{margin-bottom:6px}
+.fingerprint{background:var(--deep);color:#ececf0;border-radius:12px;padding:18px 20px;margin-top:18px}
+.fingerprint .label{font-size:11.5px;letter-spacing:.16em;text-transform:uppercase;color:#a7aab6}
+.fingerprint .value{font-family:ui-monospace,Consolas,monospace;font-size:14.5px;margin-top:7px;word-break:break-all;line-height:1.7}
+.bytes{background:var(--deep);color:#ececf0;border-radius:12px;padding:18px 20px;margin-top:16px;font-family:ui-monospace,Consolas,monospace;font-size:14px;word-break:break-all;line-height:1.7}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid #555;border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite;vertical-align:-3px;margin-right:9px}
+@keyframes r{to{transform:rotate(360deg)}}
+.manual h2{font-size:22px;margin:30px 0 8px}
+.manual p,.manual li{color:#33353f}
+.manual ul{padding-left:22px}
+.manual li{margin-bottom:7px}
+.hint{font-size:13.5px;color:var(--muted);margin-top:8px}
+:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
+@media(max-width:820px){.shell{grid-template-columns:1fr}aside{position:static;height:auto}
+main{padding:28px 20px 60px}.columns{grid-template-columns:1fr}h1{font-size:29px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <div class="brand"><img src="/favicon.svg" alt=""><span class="name">CronoHash</span></div>
+  <p class="tagline" data-i="tagline"></p>
+  <div class="rule"></div>
+  <nav id="nav"></nav>
+  <div class="lang" role="group" aria-label="Idioma / Language">
+    <button id="lang-pt" aria-pressed="true">Português</button>
+    <button id="lang-en" aria-pressed="false">English</button>
+  </div>
+  <p class="rail-foot" data-i="rail_foot"></p>
+</aside>
+<main id="main"></main>
+</div>
+<script>
+"use strict";
+const TOKEN="__CRONOHASH_TOKEN__";
+const T={
+pt:{
+tagline:"A prova do e-mail, sem depender da palavra do servidor.",
+rail_foot:"Tudo acontece nesta máquina. Sem conta, sem cadastro e, por padrão, sem rede. A única exceção é a prova de tempo, que só acontece se você mandar — e a tela mostra antes exatamente o que sai.",
+nav_sign:"Assinar um e-mail",nav_verify:"Verificar",nav_time:"Prova de tempo",nav_manual:"Manual",
+choose:"Escolher arquivo",or_drop:"ou arraste o arquivo para cá",swap:"trocar de arquivo",
+technical:"Detalhe técnico (em inglês, como o programa registrou)",
+working:"Trabalhando…",download:"Baixar",
+from:"De",to:"Para",date:"Data no e-mail",subject:"Assunto",body:"Texto da mensagem",
+attachment:"Anexo",inline_part:"Parte incorporada",no_name:"(sem nome de arquivo)",
+bytes:"bytes",fingerprint:"Impressão digital da chave pública",
+
+sign_eyebrow:"Assinar",sign_title:"Assine um e-mail seu",
+sign_lede:"Você fica com um pacote de prova que qualquer pessoa pode conferir depois — sem pedir nada ao servidor. São três passos, e nada sai desta máquina.",
+s1:"O e-mail",s1p:"Escolha o arquivo <strong>.eml</strong> da mensagem. É o arquivo que o seu programa de e-mail gera em “salvar como” ou “baixar mensagem” — não é uma foto da tela nem um PDF.",
+s1_drop:"Arquivo .eml da mensagem",
+s1_ok:"Este e-mail pode ser assinado. Confira se é ele mesmo:",
+s1_bound:"A assinatura vai cobrir o texto, os cabeçalhos principais e cada anexo — <strong>conteúdo, nome, tipo e ordem</strong>. Renomear um anexo depois quebra a verificação.",
+s2:"A sua chave",s2p:"A chave é um arquivo pequeno que só você deve ter. <strong>Quem tiver esse arquivo assina como essa chave</strong> — por isso ele não se compartilha, não se manda por e-mail e não se guarda em pasta pública.",
+key_what:"<p><strong>O que a chave é.</strong> Um segredo guardado num arquivo, sem senha e sem cadastro. A assinatura prova que <em>quem tinha a chave</em> assinou — nunca prova, sozinha, qual pessoa era.</p><p><strong>Se você perder</strong>, não há recuperação: ninguém pode devolvê-la, e você deixa de assinar como essa chave (o que já foi assinado continua verificável). <strong>Se alguém copiar</strong>, essa pessoa assina igual a você, e a assinatura não denuncia nada. Guarde uma cópia de segurança em lugar só seu.</p>",
+key_new:"Criar a minha chave",key_have:"Já tenho a minha chave",
+key_drop:"Arquivo da sua chave (cronohash-key.json)",
+key_created:"Chave criada. Agora guarde o arquivo — esta é a única vez que ele existe aqui.",
+key_download:"Baixar e guardar a chave",
+key_saved:"Guardei o arquivo da chave num lugar só meu, e sei que perdê-lo não tem recuperação.",
+key_public:"A impressão digital acima pode ser compartilhada à vontade: é com ela que os outros reconhecem a sua chave. O arquivo da chave, nunca.",
+key_ready:"Chave reconhecida.",
+s3:"Assinar",s3p:"O programa calcula a impressão digital do e-mail e assina com a sua chave. O e-mail não é alterado e não é enviado a lugar nenhum.",
+sign_btn:"Assinar este e-mail",
+sign_done:"Assinado.",
+sign_done_p:"Baixe o pacote de prova e guarde junto do e-mail. Quem tiver os dois arquivos confere a assinatura — sem a sua chave, sem conta e sem o servidor.",
+bundle_download:"Baixar o pacote de prova",
+sign_honest:"<p><strong>O que você tem agora:</strong> prova de que quem tinha a chave assinou exatamente este conteúdo.</p><p><strong>O que ainda não tem:</strong> prova de <em>quando</em>. A data gravada no pacote é só o relógio desta máquina, e relógio se acerta para trás. Para limitar o tempo, existe a prova de tempo — opcional, e a tela explica o que sai da máquina antes.</p>",
+go_time:"Ver a prova de tempo",go_verify:"Testar a verificação agora",
+
+verify_eyebrow:"Verificar",verify_title:"Confira um e-mail e o pacote dele",
+verify_lede:"O programa refaz todas as contas a partir do e-mail que você entregar. Ele não acredita no pacote, não consulta servidor nenhum e diz, em duas colunas, o que ficou provado e o que não ficou.",
+v1:"O e-mail apresentado",v1_drop:"Arquivo .eml",
+v2:"O pacote de prova",v2_drop:"Arquivo .cronohash.json que acompanha o e-mail",
+v3:"Se você tiver (opcional)",
+v3_receipt:"Recibo da prova de tempo (.ots.json)",
+v3_pinned:"Chave pública que você espera",
+v3_pinned_p:"Se você recebeu a chave pública por outro caminho — pessoalmente, num site, num documento — cole aqui. Sem isto, a verificação mostra apenas que o pacote é coerente com a chave que está dentro dele, e a tela avisa.",
+v3_placeholder:"64 caracteres, se você os tiver",
+verify_btn:"Verificar",
+ok_title:"A assinatura confere.",
+ok_sub:"Quem tinha a chave privada assinou exatamente este conteúdo — texto, cabeçalhos principais e cada anexo com nome, tipo e ordem.",
+ok_sub_fe3:"Quem tinha a chave privada assinou este texto, estes cabeçalhos e os bytes dos anexos. Este pacote é do formato antigo (FE3), que não amarra nome nem tipo de anexo.",
+no_title:"Não confere.",
+proves:"O que isto prova",notproves:"O que isto NÃO prova",
+p_content:"<strong>O conteúdo é o assinado.</strong> Texto, cabeçalhos principais e cada parte — conteúdo, nome, tipo, disposição e ordem — são exatamente os que foram assinados. Um byte diferente e esta tela diria que não confere.",
+p_content_fe3:"<strong>O conteúdo coberto é o assinado:</strong> texto, cabeçalhos principais e os bytes dos anexos. No formato antigo (FE3), nome e tipo de anexo <strong>não</strong> estão cobertos: os mesmos bytes renomeados para <code>nota.pdf.exe</code> passariam.",
+p_key:"<strong>Quem assinou tinha a chave</strong> cuja impressão digital está nesta tela.",
+p_pinned:"<strong>É a chave que você esperava</strong>, a que você colou antes de verificar.",
+p_pending:"<strong>Um calendário público recebeu o compromisso</strong> e prometeu incluí-lo. É uma promessa registrada, útil para notar omissão ou atraso — ainda não é prova de tempo.",
+p_attested:"<strong>Existe um caminho até um bloco</strong> no recibo. Este programa não conferiu o cabeçalho desse bloco, então ainda não declara tempo provado.",
+n_person:"<strong>Qual pessoa tinha a chave.</strong> Posse não é identidade: chave copiada, emprestada ou roubada assina igual. Autoria continua sendo inferência, que outra prova pode afastar.",
+n_sent:"<strong>Que o e-mail foi enviado ou recebido</strong>, nem que o campo “De” diga a verdade.",
+n_truth:"<strong>Que o conteúdo é verdadeiro.</strong> Uma mentira assinada continua mentira — só que assinada.",
+n_time_none:"<strong>Quando foi assinado.</strong> O pacote alega {clock}, mas isso é só o relógio de quem assinou. Sem âncora pública, não há prova de tempo nenhuma.",
+n_time_pending:"<strong>Quando foi assinado.</strong> Promessa pendente de calendário não é prova de tempo, e {clock} continua sendo só o relógio de quem assinou.",
+n_time_attested:"<strong>Ainda não, quando foi assinado.</strong> Falta conferir o bloco contra cabeçalhos obtidos pelo próprio verificador. Mesmo depois disso, o resultado é “existia no máximo até aquele bloco” — uma janela com folga, nunca o instante da assinatura.",
+n_unpinned:"<strong>De quem é esta chave.</strong> Você não fixou uma chave pública, então o pacote só foi mostrado coerente com a chave dentro dele. Compare a impressão digital desta tela com uma que você tenha obtido por outro caminho.",
+n_fail_person:"<strong>Quem alterou, quando, ou por quê.</strong> A verificação constata a diferença; ela não aponta um autor nem uma intenção.",
+n_fail_fraud:"<strong>Que houve fraude.</strong> Arquivo trocado, cópia antiga, pacote de outra mensagem e edição inocente produzem a mesma tela. O que está provado é só que estes dois arquivos não combinam.",
+fail_content:"Este e-mail não é o e-mail que foi assinado com este pacote.",
+fail_content_sub:"Alguma coisa coberta pela assinatura — o texto, um cabeçalho principal, ou o conteúdo, o nome, o tipo ou a ordem de um anexo — está diferente. Também pode ser simplesmente o pacote de outra mensagem.",
+diff_title:"Diferenças visíveis entre a descrição do pacote e o e-mail apresentado:",
+diff_caveat:"A descrição dentro do pacote não é assinada, então esta lista é só ajuda de leitura. Quem decidiu foi a conta refeita a partir do e-mail.",
+diff_header:"{field}: o pacote descreve “{a}”; o e-mail apresentado mostra “{b}”.",
+diff_part:"Anexo {n}, {field}: o pacote descreve “{a}”; o e-mail apresentado mostra “{b}”.",
+diff_count:"Número de partes: o pacote descreve {a}; o e-mail apresentado tem {b}.",
+diff_none:"Nenhuma diferença visível na descrição — a diferença está no texto, num cabeçalho coberto ou nos bytes de um anexo.",
+f_filename:"nome do arquivo",f_content_type:"tipo",f_disposition:"disposição",f_size_bytes:"tamanho",
+fail_signature:"O conteúdo combina com o pacote, mas a assinatura não confere com a chave pública do pacote. O pacote foi mexido depois de assinado, ou montado à mão.",
+fail_summary:"A assinatura confere, mas a descrição legível dentro do pacote não é a descrição deste e-mail. Alguém editou a descrição depois da assinatura — não confie neste pacote para dizer o que a mensagem é.",
+fail_key:"Este pacote foi assinado com outra chave, não com a que você fixou.",
+fail_canonical:"Este e-mail não tem forma assinável, então nada do pacote pode combinar com ele.",
+fail_anchor:"A assinatura em si confere, mas o recibo de tempo apresentado com ela não: ele não é deste pacote, ou foi mexido. Não leia nenhuma alegação de tempo desse recibo. Verifique de novo sem o recibo para julgar só a assinatura.",
+fail_anchor_broken:"A assinatura em si confere, mas o recibo de tempo está quebrado ou vazio, então ele não é exibido ao lado de um “confere”. Verifique de novo sem o recibo para julgar só a assinatura.",
+anchor_pending:"Prova de tempo: pendente — promessa de calendário, não prova de tempo.",
+anchor_attested:"Prova de tempo: há atestação de bloco no recibo, ainda não conferida contra cabeçalhos.",
+anchor_none_state:"Prova de tempo: o recibo não carrega atestação utilizável.",
+clock_claim:"Data alegada no pacote (relógio de quem assinou)",
+
+time_eyebrow:"Prova de tempo",time_title:"Limite o quando, em público",
+time_lede:"Assinatura prova conteúdo; tempo é outra coisa. Aqui, e só aqui, alguma coisa sai da máquina — 32 bytes, depois de você ver exatamente quais são e para onde vão.",
+t1:"O pacote de prova",t1_drop:"Arquivo .cronohash.json já assinado",
+t_leaves:"O que sai desta máquina, exatamente:",
+t_leaves_p:"32 bytes: a impressão digital do e-mail combinada com a assinatura. Não é o e-mail, não permite reconstruí-lo e não é a impressão digital pura — assim, ninguém ancora hoje um hash para assiná-lo depois com uma chave obtida depois.",
+t_stays:"<p><strong>O que não sai:</strong> a mensagem, os cabeçalhos, nomes ou conteúdo de anexos, o sal, a assinatura em si e chave nenhuma.</p><p><strong>O que os calendários ainda aprendem:</strong> esses 32 bytes, o seu endereço de internet e a hora do envio. Ou seja: que alguma coisa foi ancorada então, daquele endereço. Quem depois receber o pacote recalcula os mesmos 32 bytes.</p>",
+t_to:"Para estes calendários públicos:",
+t_pending_warn:"<p><strong>A resposta será uma promessa pendente.</strong> Os calendários juntam muitos compromissos e mineram no ritmo deles, em geral horas. Pendente <strong>não</strong> é prova de tempo. Você guarda o recibo e volta aqui depois para avançá-lo.</p>",
+t_consent:"Entendi o que sai, para onde vai e que a resposta é uma promessa pendente. Pode enviar.",
+t_btn:"Enviar os 32 bytes",
+t_sending:"Falando com os calendários… pode levar um minuto.",
+t_done:"Recibo recebido — pendente.",
+t_done_p:"Baixe o recibo e guarde junto do e-mail e do pacote. Em algumas horas, volte a esta tela com os dois arquivos para avançar o recibo.",
+t_partial:"Poucos calendários responderam: este recibo não cumpre a regra de dois grupos independentes. Guarde mesmo assim e tente de novo mais tarde.",
+receipt_download:"Baixar o recibo",
+t2:"Já tenho um recibo",t2p:"Veja em que estado ele está — isso é offline — e, se quiser, peça aos calendários a continuação da promessa.",
+t2_drop:"Recibo (.ots.json)",
+t_status_btn:"Ver o estado do recibo",
+t_upgrade_p:"Avançar usa a rede: para cada promessa, sai só o compromisso que o próprio calendário produziu, num pedido da continuação da prova dele. Nada do e-mail sai. Se o lote ainda não foi minerado, o calendário responde “ainda não” e a promessa fica intacta — é a resposta esperada nas primeiras horas, não um defeito da mensagem.",
+t_upgrade_consent:"Entendi. Pode pedir a continuação aos calendários.",
+t_upgrade_btn:"Avançar o recibo",
+t_upgraded:"Recibo atualizado. Baixe e substitua o arquivo antigo.",
+t_checked_note:"<p><strong>Um limite dito na tela:</strong> mesmo quando o recibo chega a um bloco, este programa não confere o cabeçalho desse bloco. Essa conferência existe no verificador técnico do projeto, com cabeçalhos obtidos pelo próprio verificador, e o resultado dela é “existia no máximo até aquele bloco” — uma janela com folga do carimbo do bloco, nunca o instante da assinatura e nunca uma pessoa.</p>",
+
+err_empty_file:"Este arquivo está vazio.",
+err_too_big:"Este arquivo passa de 25 MB, o limite deste programa.",
+err_that_is_json:"Isto é um arquivo JSON — provavelmente o pacote de prova ou a chave. Aqui vai o e-mail, o arquivo .eml.",
+err_that_is_pdf:"Isto é um PDF, não o e-mail. O programa precisa do arquivo .eml original: um PDF da mensagem já perdeu os cabeçalhos e os anexos como foram enviados.",
+err_that_is_zip:"Isto é um arquivo compactado (ZIP ou parecido). Descompacte e escolha o .eml de dentro.",
+err_not_an_email:"Isto não parece um arquivo de e-mail (.eml). No seu programa de e-mail, procure “salvar como”, “baixar mensagem” ou “mostrar original” e salve a mensagem como arquivo.",
+err_bundle_not_json:"O pacote de prova é um arquivo .cronohash.json. Este arquivo não é isso — talvez você tenha trocado os dois arquivos de lugar.",
+err_that_is_a_key:"Isto é um arquivo de chave privada. Não o mande para ninguém e não o use aqui: aqui vai o pacote de prova (.cronohash.json).",
+err_that_is_a_receipt:"Isto é o recibo da prova de tempo. Aqui vai o pacote de prova (.cronohash.json); o recibo tem o campo dele.",
+err_that_is_a_bundle:"Isto é um pacote de prova, não uma chave. A chave é o arquivo que você guardou ao criá-la (cronohash-key.json).",
+err_bundle_invalid:"Este pacote de prova não está íntegro: falta campo, sobra campo ou alguma coisa foi editada à mão. Um pacote que este programa gerou não fica assim sozinho.",
+err_key_invalid:"Este arquivo não é uma chave válida deste programa, ou foi editado. Se a sua chave se perdeu, não há recuperação — crie outra para as próximas assinaturas; o que já foi assinado continua verificável.",
+err_key_not_json:"A chave é um arquivo .json pequeno. Este arquivo não é isso.",
+err_missing_file:"Falta escolher um arquivo.",
+err_upload_broken:"O arquivo não chegou inteiro ao programa. Tente de novo.",
+err_pinned_key_malformed:"A chave pública colada não tem a forma certa: são 64 caracteres de 0–9 e a–f. Se você não a tiver, deixe o campo vazio.",
+err_nothing_to_anchor:"A assinatura deste pacote não confere com a chave dele, então não há nada aqui que valha ancorar. Verifique o e-mail primeiro.",
+err_anchor_not_this_bundle:"Este recibo não é deste pacote, ou foi mexido depois. Um recibo não prova nada sobre uma mensagem para a qual não foi feito.",
+err_anchor_refused_by_calendars:"Os calendários não responderam de forma utilizável agora. Nada sobre a mensagem ficou provado ou desprovado por isso; tente mais tarde.",
+err_consent_required:"Falta marcar que você entendeu o que sai da máquina.",
+err_unexpected:"Alguma coisa inesperada aconteceu no programa. Nada foi assinado nem enviado por causa disso.",
+err_forbidden:"Esta janela perdeu a autorização da sessão. Feche e abra o programa de novo.",
+rejected_title:"Este e-mail não pode ser assinado neste formato.",
+rejected_why:"O formato recusa o que programas diferentes mostrariam de jeitos diferentes, em vez de adivinhar. Recusar é o comportamento certo: assinar uma ambiguidade produziria uma prova que cada leitor leria de um jeito.",
+r_html_only:"A mensagem só tem versão em HTML, sem a parte em texto puro. Quase todo programa de e-mail tem a opção de enviar em texto e HTML; uma mensagem só-HTML não tem um corpo inequívoco para assinar.",
+r_attachment_name_encoding:"O nome de um anexo veio codificado de um jeito que os leitores decodificam em desacordo (acento cru ou palavra codificada no nome). Reenviar a mensagem por um programa atual costuma resolver.",
+r_attachment_name_disagrees:"O nome de um anexo aparece em dois lugares da mensagem, e os dois não concordam. Leitores diferentes mostrariam nomes diferentes.",
+r_attachment_name_unsafe:"O nome de um anexo é inseguro ou ambíguo num sistema de arquivos — espaço ou ponto no fim, barra, nome reservado ou comprimento demais.",
+r_bad_date:"A data nos cabeçalhos não é uma data real e legível no formato do e-mail.",
+r_malformed_headers:"Os cabeçalhos da mensagem estão malformados — linha quebrada, caractere de controle ou falta a linha em branco que separa cabeçalho e corpo.",
+r_broken_structure:"A estrutura da mensagem (as partes e as fronteiras entre elas) está quebrada ou é de um tipo que não tem uma leitura única.",
+r_broken_encoding:"Uma parte da mensagem declara uma codificação e o conteúdo não obedece a ela.",
+r_unknown_charset:"A mensagem usa um conjunto de caracteres fora da lista congelada do formato.",
+r_duplicated_field:"Um campo que deveria aparecer uma vez aparece mais de uma, e leitores diferentes escolheriam cópias diferentes.",
+r_encoded_word:"Um trecho codificado de cabeçalho está num lugar onde a norma o proíbe, ou malformado.",
+r_raw_accents:"Há acentos crus onde a norma do e-mail exige codificação, e cada leitor os interpretaria de um jeito.",
+r_header_problem:"Um cabeçalho coberto pela assinatura tem um problema de forma.",
+r_rejected_other:"O motivo exato está no detalhe técnico abaixo.",
+manual_title:"Manual curto",manual_eyebrow:"Manual",
+public_key:"Chave pública (pode compartilhar)",copy:"Copiar",copied:"Copiado",
+bundle_description:"Descrição dentro do pacote — legível, mas não assinada. A prova de tempo amarra a assinatura, não esta descrição.",
+next_steps:"O que fazer agora",
+ns1:"Confira se o pacote é <strong>desta</strong> mensagem, e se o .eml é o original — não uma cópia reenviada ou exportada de novo.",
+ns2:"Peça os arquivos originais a quem apresentou a prova. Quem afirma é quem deve apresentar arquivos que combinam.",
+ns3:"Guarde esta tela e os arquivos como estão. “Não confere” também é um resultado, e ele se perde se os arquivos forem mexidos.",
+key_dl_first:"Baixe a chave primeiro; a caixa abaixo abre depois.",
+},
+en:{
+tagline:"Proof of an e-mail, without depending on the server's word.",
+rail_foot:"Everything happens on this machine. No account, no sign-up and, by default, no network. The one exception is the proof of time, which happens only if you send it — and the screen shows first exactly what leaves.",
+nav_sign:"Sign an e-mail",nav_verify:"Verify",nav_time:"Proof of time",nav_manual:"Manual",
+choose:"Choose a file",or_drop:"or drag the file here",swap:"use a different file",
+technical:"Technical detail (as the program recorded it)",
+working:"Working…",download:"Download",
+from:"From",to:"To",date:"Date in the e-mail",subject:"Subject",body:"Message text",
+attachment:"Attachment",inline_part:"Inline part",no_name:"(no file name)",
+bytes:"bytes",fingerprint:"Public key fingerprint",
+sign_eyebrow:"Sign",sign_title:"Sign an e-mail of yours",
+sign_lede:"You end up with a proof bundle anyone can check later — asking the server for nothing. Three steps, and nothing leaves this machine.",
+s1:"The e-mail",s1p:"Choose the message's <strong>.eml</strong> file — the file your mail program makes under “save as” or “download message”, not a screenshot and not a PDF.",
+s1_drop:"The message's .eml file",
+s1_ok:"This e-mail can be signed. Check that it is the right one:",
+s1_bound:"The signature will cover the text, the main headers and every attachment — <strong>content, name, type and order</strong>. Renaming an attachment afterwards breaks verification.",
+s2:"Your key",s2p:"The key is a small file only you should hold. <strong>Whoever holds that file signs as that key</strong> — so it is never shared, e-mailed or kept in a public folder.",
+key_what:"<p><strong>What the key is.</strong> A secret in a file, with no password and no account. A signature proves that <em>whoever held the key</em> signed — never, by itself, which person that was.</p><p><strong>If you lose it</strong>, there is no recovery: nobody can give it back, and you stop signing as that key (what was already signed stays verifiable). <strong>If someone copies it</strong>, that person signs exactly as you do, and the signature gives nothing away. Keep a backup somewhere only yours.</p>",
+key_new:"Create my key",key_have:"I already have my key",
+key_drop:"Your key file (cronohash-key.json)",
+key_created:"Key created. Save the file now — this is the only time it exists here.",
+key_download:"Download and keep the key",
+key_saved:"I saved the key file somewhere only mine, and I know losing it has no recovery.",
+key_public:"The fingerprint above can be shared freely: it is how others recognize your key. The key file, never.",
+key_ready:"Key recognized.",
+s3:"Sign",s3p:"The program computes the e-mail's fingerprint and signs it with your key. The e-mail is not changed and not sent anywhere.",
+sign_btn:"Sign this e-mail",
+sign_done:"Signed.",
+sign_done_p:"Download the proof bundle and keep it with the e-mail. Whoever holds both files can check the signature — without your key, without an account and without the server.",
+bundle_download:"Download the proof bundle",
+sign_honest:"<p><strong>What you have now:</strong> proof that whoever held the key signed exactly this content.</p><p><strong>What you do not have yet:</strong> proof of <em>when</em>. The date in the bundle is only this machine's clock, and clocks can be set back. Bounding the time is the proof of time — optional, and the screen explains what leaves the machine first.</p>",
+go_time:"See the proof of time",go_verify:"Test verification now",
+verify_eyebrow:"Verify",verify_title:"Check an e-mail and its bundle",
+verify_lede:"The program redoes every computation from the e-mail you hand it. It does not trust the bundle, consults no server, and says in two columns what was proved and what was not.",
+v1:"The e-mail as presented",v1_drop:".eml file",
+v2:"The proof bundle",v2_drop:"The .cronohash.json file that travels with the e-mail",
+v3:"If you have them (optional)",
+v3_receipt:"Proof-of-time receipt (.ots.json)",
+v3_pinned:"The public key you expect",
+v3_pinned_p:"If you got the public key another way — in person, on a site, in a document — paste it here. Without it, verification only shows the bundle is consistent with the key inside it, and the screen says so.",
+v3_placeholder:"64 characters, if you have them",
+verify_btn:"Verify",
+ok_title:"The signature checks out.",
+ok_sub:"Whoever held the private key signed exactly this content — text, main headers and every attachment with its name, type and order.",
+ok_sub_fe3:"Whoever held the private key signed this text, these headers and the attachments' bytes. This bundle is the older format (FE3), which does not bind attachment names or types.",
+no_title:"It does not check out.",
+proves:"What this proves",notproves:"What this does NOT prove",
+p_content:"<strong>The content is the signed content.</strong> Text, main headers and every part — content, name, type, disposition and order — are exactly what was signed. One different byte and this screen would say it does not check out.",
+p_content_fe3:"<strong>The covered content is the signed content:</strong> text, main headers and attachment bytes. In the older format (FE3), attachment names and types are <strong>not</strong> covered: the same bytes renamed <code>invoice.pdf.exe</code> would pass.",
+p_key:"<strong>Whoever signed held the key</strong> whose fingerprint is on this screen.",
+p_pinned:"<strong>It is the key you expected</strong>, the one you pasted before verifying.",
+p_pending:"<strong>A public calendar received the commitment</strong> and promised to include it. A recorded promise, useful for noticing omission or delay — not yet proof of time.",
+p_attested:"<strong>The receipt carries a path to a block.</strong> This program has not checked that block's header, so it does not yet declare time proved.",
+n_person:"<strong>Which person held the key.</strong> Possession is not identity: a copied, lent or stolen key signs just as well. Authorship stays an inference other evidence can defeat.",
+n_sent:"<strong>That the e-mail was sent or received</strong>, or that the From field tells the truth.",
+n_truth:"<strong>That the content is true.</strong> A signed lie is still a lie — only signed.",
+n_time_none:"<strong>When it was signed.</strong> The bundle claims {clock}, but that is only the signer's clock. Without a public anchor there is no proof of time at all.",
+n_time_pending:"<strong>When it was signed.</strong> A pending calendar promise is not proof of time, and {clock} is still only the signer's clock.",
+n_time_attested:"<strong>Not yet, when it was signed.</strong> The block still has to be checked against headers the verifier obtained itself. Even then the result is existence no later than that block — a window with slop, never the instant of signing.",
+n_unpinned:"<strong>Whose key this is.</strong> You did not pin a public key, so the bundle was only shown consistent with the key inside it. Compare this screen's fingerprint with one you obtained another way.",
+n_fail_person:"<strong>Who changed anything, when, or why.</strong> Verification finds the difference; it does not point at an author or an intention.",
+n_fail_fraud:"<strong>That there was fraud.</strong> A swapped file, an old copy, another message's bundle and an innocent edit all produce this same screen. What is proved is only that these two files do not match.",
+fail_content:"This e-mail is not the e-mail that was signed with this bundle.",
+fail_content_sub:"Something the signature covers — the text, a main header, or an attachment's content, name, type or order — is different. It may also simply be another message's bundle.",
+diff_title:"Visible differences between the bundle's description and the e-mail as presented:",
+diff_caveat:"The description inside the bundle is not signed, so this list is only a reading aid. What decided was the computation redone from the e-mail.",
+diff_header:"{field}: the bundle describes “{a}”; the e-mail as presented shows “{b}”.",
+diff_part:"Attachment {n}, {field}: the bundle describes “{a}”; the e-mail as presented shows “{b}”.",
+diff_count:"Number of parts: the bundle describes {a}; the e-mail as presented has {b}.",
+diff_none:"No visible difference in the description — the difference is in the text, a covered header or an attachment's bytes.",
+f_filename:"file name",f_content_type:"type",f_disposition:"disposition",f_size_bytes:"size",
+fail_signature:"The content matches the bundle, but the signature does not verify under the bundle's public key. The bundle was altered after signing, or assembled by hand.",
+fail_summary:"The signature verifies, but the readable description inside the bundle is not this e-mail's description. Someone edited the description after signing — do not trust this bundle to say what the message is.",
+fail_key:"This bundle was signed with a different key than the one you pinned.",
+fail_canonical:"This e-mail has no signable form, so nothing in the bundle can match it.",
+fail_anchor:"The signature itself verifies, but the time receipt presented with it does not: it is not this bundle's, or it was altered. Read no time claim from that receipt. Verify again without the receipt to judge the signature alone.",
+fail_anchor_broken:"The signature itself verifies, but the time receipt is broken or empty, so it is not displayed beside a pass. Verify again without the receipt to judge the signature alone.",
+anchor_pending:"Proof of time: pending — a calendar promise, not proof of time.",
+anchor_attested:"Proof of time: the receipt carries a block attestation, not yet checked against headers.",
+anchor_none_state:"Proof of time: the receipt carries no usable attestation.",
+clock_claim:"Date claimed in the bundle (the signer's clock)",
+time_eyebrow:"Proof of time",time_title:"Bound the when, in public",
+time_lede:"A signature proves content; time is something else. Here, and only here, something leaves the machine — 32 bytes, after you see exactly which ones and where they go.",
+t1:"The proof bundle",t1_drop:"An already signed .cronohash.json file",
+t_leaves:"What leaves this machine, exactly:",
+t_leaves_p:"32 bytes: the e-mail's fingerprint combined with the signature. It is not the e-mail, it cannot rebuild it, and it is not the raw fingerprint — so nobody anchors a hash today to sign it later with a key obtained later.",
+t_stays:"<p><strong>What does not leave:</strong> the message, its headers, attachment names or content, the salt, the signature itself, or any key.</p><p><strong>What the calendars still learn:</strong> those 32 bytes, your internet address and the time of submission — that something was anchored then, from that address. Anyone later given the bundle recomputes the same 32 bytes.</p>",
+t_to:"To these public calendars:",
+t_pending_warn:"<p><strong>The answer will be a pending promise.</strong> Calendars batch commitments and mine on their own schedule, usually hours. Pending is <strong>not</strong> proof of time. You keep the receipt and come back here later to advance it.</p>",
+t_consent:"I understand what leaves, where it goes, and that the answer is a pending promise. Send it.",
+t_btn:"Send the 32 bytes",
+t_sending:"Talking to the calendars… this can take a minute.",
+t_done:"Receipt received — pending.",
+t_done_p:"Download the receipt and keep it with the e-mail and the bundle. In some hours, come back to this screen with both files to advance it.",
+t_partial:"Too few calendars answered: this receipt does not meet the two-independent-groups rule. Keep it anyway and try again later.",
+receipt_download:"Download the receipt",
+t2:"I already have a receipt",t2p:"See what state it is in — that is offline — and, if you want, ask the calendars for the continuation of the promise.",
+t2_drop:"Receipt (.ots.json)",
+t_status_btn:"See the receipt's state",
+t_upgrade_p:"Advancing uses the network: for each promise, only the commitment that calendar itself produced leaves, in a request for the continuation of its own proof. Nothing of the e-mail leaves. If the batch is not mined yet, the calendar answers “not yet” and the promise stays intact — the expected answer for the first hours, not a defect of the message.",
+t_upgrade_consent:"I understand. Ask the calendars for the continuation.",
+t_upgrade_btn:"Advance the receipt",
+t_upgraded:"Receipt updated. Download it and replace the old file.",
+t_checked_note:"<p><strong>A limit stated on the screen:</strong> even when the receipt reaches a block, this program does not check that block's header. That check exists in the project's technical verifier, with headers the verifier obtained itself, and its result is existence no later than that block — a window with block-stamp slop, never the instant of signing and never a person.</p>",
+err_empty_file:"This file is empty.",
+err_too_big:"This file is over 25 MB, this program's limit.",
+err_that_is_json:"This is a JSON file — probably the proof bundle or the key. The e-mail, the .eml file, goes here.",
+err_that_is_pdf:"This is a PDF, not the e-mail. The program needs the original .eml file: a PDF of the message has already lost the headers and the attachments as sent.",
+err_that_is_zip:"This is a compressed file (ZIP or similar). Unpack it and choose the .eml inside.",
+err_not_an_email:"This does not look like an e-mail file (.eml). In your mail program, look for “save as”, “download message” or “show original”, and save the message as a file.",
+err_bundle_not_json:"The proof bundle is a .cronohash.json file. This is not that — the two files may have been swapped.",
+err_that_is_a_key:"This is a private key file. Send it to nobody and do not use it here: the proof bundle (.cronohash.json) goes here.",
+err_that_is_a_receipt:"This is the proof-of-time receipt. The proof bundle (.cronohash.json) goes here; the receipt has its own field.",
+err_that_is_a_bundle:"This is a proof bundle, not a key. The key is the file you saved when you created it (cronohash-key.json).",
+err_bundle_invalid:"This proof bundle is not intact: a field is missing, a field is extra, or something was edited by hand. A bundle this program made does not get this way by itself.",
+err_key_invalid:"This file is not a valid key of this program, or it was edited. If your key is lost there is no recovery — create another for future signatures; what was already signed stays verifiable.",
+err_key_not_json:"The key is a small .json file. This is not that.",
+err_missing_file:"A file still needs choosing.",
+err_upload_broken:"The file did not reach the program whole. Try again.",
+err_pinned_key_malformed:"The pasted public key is not the right shape: 64 characters of 0–9 and a–f. If you do not have it, leave the field empty.",
+err_nothing_to_anchor:"This bundle's signature does not verify under its key, so there is nothing here worth anchoring. Verify the e-mail first.",
+err_anchor_not_this_bundle:"This receipt is not this bundle's, or it was altered afterwards. A receipt proves nothing about a message it was not made for.",
+err_anchor_refused_by_calendars:"The calendars did not answer usefully just now. Nothing about the message was proved or disproved by that; try later.",
+err_consent_required:"The box saying you understood what leaves the machine is not marked.",
+err_unexpected:"Something unexpected happened in the program. Nothing was signed or sent because of it.",
+err_forbidden:"This window lost the session's authorization. Close the program and open it again.",
+rejected_title:"This e-mail cannot be signed in this format.",
+rejected_why:"The format refuses what different programs would exhibit differently, rather than guessing. Refusing is the right behavior: signing an ambiguity would produce proof each reader reads its own way.",
+r_html_only:"The message has only an HTML version, with no plain-text part. Almost every mail program can send text and HTML; an HTML-only message has no unambiguous body to sign.",
+r_attachment_name_encoding:"An attachment's name is encoded in a way readers decode in disagreement (raw accents or an encoded-word in the name). Resending through a current program usually fixes it.",
+r_attachment_name_disagrees:"An attachment's name appears in two places in the message, and they do not agree. Different readers would show different names.",
+r_attachment_name_unsafe:"An attachment's name is unsafe or ambiguous on a filesystem — a trailing space or dot, a slash, a reserved name, or too long.",
+r_bad_date:"The date in the headers is not a real, readable e-mail date.",
+r_malformed_headers:"The message's headers are malformed — a broken line, a control character, or the blank line between headers and body is missing.",
+r_broken_structure:"The message's structure (its parts and the boundaries between them) is broken, or of a kind with no single reading.",
+r_broken_encoding:"A part of the message declares an encoding its content does not obey.",
+r_unknown_charset:"The message uses a character set outside the format's frozen list.",
+r_duplicated_field:"A field that should appear once appears more than once, and different readers would choose different copies.",
+r_encoded_word:"An encoded header fragment sits where the standard forbids it, or is malformed.",
+r_raw_accents:"There are raw accents where the e-mail standard requires encoding, and each reader would interpret them its own way.",
+r_header_problem:"A header the signature covers has a shape problem.",
+r_rejected_other:"The exact reason is in the technical detail below.",
+manual_title:"Short manual",manual_eyebrow:"Manual",
+public_key:"Public key (safe to share)",copy:"Copy",copied:"Copied",
+bundle_description:"The description inside the bundle — readable, but not signed. The proof of time binds the signature, not this description.",
+next_steps:"What to do now",
+ns1:"Check that the bundle is <strong>this</strong> message's, and that the .eml is the original — not a resent or re-exported copy.",
+ns2:"Ask whoever presented the proof for the original files. Whoever claims is who must present files that match.",
+ns3:"Keep this screen and the files as they are. “It does not check out” is also a result, and it is lost if the files are touched.",
+key_dl_first:"Download the key first; the box below opens afterwards.",
+}};
+
+const S={lang:"pt",tab:"sign",busy:"",
+ sign:{},verify:{pinned:""},time:{}};
+const t=(k,v)=>{let s=T[S.lang][k]||T.pt[k]||k;
+ for(const n in (v||{})) s=s.replaceAll("{"+n+"}",esc(v[n])); return s};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+
+async function api(name,payload){
+ const r=await fetch("/api/"+name,{method:"POST",
+  headers:{"Content-Type":"application/json","X-CronoHash-Token":TOKEN},
+  body:JSON.stringify(payload||{})});
+ return r.json();
+}
+function readFile(f){return new Promise((res,rej)=>{
+ const rd=new FileReader();
+ rd.onload=()=>{const b=new Uint8Array(rd.result);let s="";
+  for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode(...b.subarray(i,i+32768));
+  res({name:f.name,size:f.size,data:btoa(s)})};
+ rd.onerror=rej; rd.readAsArrayBuffer(f);})}
+function download(name,text){
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([text],{type:"application/json"}));
+ a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+const kb=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB";
+
+function drop(id,label,file,accept){
+ if(file) return `<div class="drop done"><div class="file-name">${esc(file.name)}</div>
+  <div class="file-meta">${kb(file.size)} · <button class="link" data-swap="${id}">${t("swap")}</button></div>
+  <input type="file" id="in-${id}" accept="${accept||""}"></div>`;
+ return `<div class="drop" data-drop="${id}"><div class="big">${esc(label)}</div>
+  <div class="small">${t("or_drop")}</div>
+  <div class="row" style="justify-content:center;margin-top:14px">
+  <button class="btn ghost" data-pick="${id}">${t("choose")}</button></div>
+  <input type="file" id="in-${id}" accept="${accept||""}"></div>`;
+}
+function errBox(e){
+ if(!e) return "";
+ const reason=T[S.lang]["r_"+e.code];
+ const body=reason?`<div class="title">${t("rejected_title")}</div>
+   <p>${esc(reason)}</p><p>${t("rejected_why")}</p>`
+  :`<div class="title">${esc(t("err_"+e.code))}</div>`;
+ return `<div class="alert bad" role="alert">${body}
+  ${e.detail?`<details><summary>${t("technical")}</summary><code>${esc(e.detail)}</code></details>`:""}</div>`;
+}
+function summaryHTML(s,fmt){
+ if(!s) return "";
+ let rows="";
+ for(const f of ["from","to","date","subject"])
+  if(s[f]!=null) rows+=`<dt>${t(f)}</dt><dd>${esc(s[f])}</dd>`;
+ let parts="";
+ if(s.parts) parts="<ul class='parts'>"+s.parts.map(p=>{
+   const name=p.role==="body"?t("body"):(p.filename||t("no_name"));
+   const kind=p.role==="body"?"":(p.disposition==="attachment"?t("attachment"):t("inline_part"))+" · ";
+   return `<li><span>${esc(name)}</span><span class="meta">${kind}${esc(p.content_type)} ${p.size_bytes==null?"":" · "+kb(p.size_bytes)}</span></li>`}).join("")+"</ul>";
+ else if(s.attachment_sizes_bytes)
+  parts=`<p class="hint">${t("attachment")}: ${s.attachment_sizes_bytes.length} (${s.attachment_sizes_bytes.map(kb).join(", ")||"—"}) · FE3</p>`;
+ return `<dl class="summary">${rows}</dl>${parts}`;
+}
+const fpHTML=(v,pub)=>`<div class="fingerprint"><div class="label">${t("fingerprint")}</div>
+ <div class="value">${esc(v)}</div>
+ ${pub?`<div class="label" style="margin-top:14px">${t("public_key")}</div>
+ <div class="value" style="font-size:12.5px">${esc(pub)}</div>
+ <button class="link" data-copy="${esc(pub)}" style="margin-top:6px">${t("copy")}</button>`:""}</div>`;
+function humanClock(iso){
+ const d=new Date(iso); if(isNaN(d)) return iso;
+ return new Intl.DateTimeFormat(S.lang==="pt"?"pt-BR":"en-US",
+  {dateStyle:"long",timeStyle:"medium",timeZone:"UTC"}).format(d)+" (UTC)";
+}
+function anchorHTML(a){
+ if(!a) return "";
+ const state=a.state==="pending"?t("anchor_pending")
+  :a.state.includes("attested")?t("anchor_attested"):t("anchor_none_state");
+ const cals=a.calendars.map(c=>`<li><code>${esc(c.calendar)}</code> — ${esc(c.state)}${
+   c.attestations.map(x=>` · ${esc(x.type)} ${esc(x.height)}`).join("")}</li>`).join("")
+  +a.failures.map(f=>`<li><code>${esc(f.calendar)}</code> — ${esc(f.error)}</li>`).join("");
+ return `<div class="alert ${a.state==="pending"?"warn":"good"}"><div class="title">${state}</div>
+  <ul>${cals}</ul></div>`;
+}
+const busyBtn=(id,label,disabled)=>`<button class="btn" id="${id}" ${disabled||S.busy?"disabled":""}>${
+ S.busy===id?`<span class="spin"></span>${t("working")}`:label}</button>`;
+
+/* ---------------- sign ---------------- */
+function signView(){
+ const a=S.sign;
+ const keyReady=a.keyFile||(a.newKey&&a.saved);
+ return `<div class="eyebrow">${t("sign_eyebrow")}</div><h1>${t("sign_title")}</h1>
+ <p class="lede">${t("sign_lede")}</p>
+ <div class="card"><h2><span class="step">1</span>${t("s1")}</h2><p>${t("s1p")}</p>
+  ${drop("s-email",t("s1_drop"),a.email,".eml,message/rfc822")}${errBox(a.inspectErr)}
+  ${a.inspect?`<div class="alert good"><div class="title">${t("s1_ok")}</div>
+    ${summaryHTML(a.inspect.summary)}</div><p>${t("s1_bound")}</p>`:""}</div>
+ <div class="card"><h2><span class="step">2</span>${t("s2")}</h2><p>${t("s2p")}</p>
+  <div class="note">${t("key_what")}</div>
+  ${!a.newKey&&!a.keyFile?`<div class="row">
+    <button class="btn" id="key-new">${t("key_new")}</button>
+    <button class="btn ghost" id="key-have">${t("key_have")}</button></div>
+    ${a.showKeyDrop?drop("s-key",t("key_drop"),null,".json,application/json"):""}`:""}
+  ${a.keyFile?`${drop("s-key",t("key_drop"),a.keyFile,".json")}
+    ${a.keyInfo?`<div class="alert good"><div class="title">${t("key_ready")}</div></div>${fpHTML(a.keyInfo.fingerprint,a.keyInfo.public_key_hex)}`:""}`:""}
+  ${a.newKey?`<div class="alert warn"><div class="title">${t("key_created")}</div></div>
+    ${fpHTML(a.newKey.fingerprint,a.newKey.public_key_hex)}<p class="hint">${t("key_public")}</p>
+    <div class="row"><button class="btn" id="key-dl">${t("key_download")}</button></div>
+    ${a.keyDownloaded?"":`<p class="hint">${t("key_dl_first")}</p>`}
+    <label class="check"><input type="checkbox" id="key-saved" ${a.saved?"checked":""} ${a.keyDownloaded?"":"disabled"}>
+    <span>${t("key_saved")}</span></label>`:""}
+  ${errBox(a.keyErr)}</div>
+ <div class="card"><h2><span class="step">3</span>${t("s3")}</h2><p>${t("s3p")}</p>
+  <div class="row">${busyBtn("sign-go",t("sign_btn"),!(a.inspect&&keyReady))}</div>
+  ${errBox(a.err)}
+  ${a.result?`<div class="alert good"><div class="title" style="font-size:19px">${t("sign_done")}</div>
+    <p>${t("sign_done_p")}</p></div>
+    <div class="row"><button class="btn" id="bundle-dl">${t("bundle_download")}</button>
+    <button class="btn ghost" id="go-verify">${t("go_verify")}</button>
+    <button class="btn ghost" id="go-time">${t("go_time")}</button></div>
+    <div class="note">${t("sign_honest")}</div>`:""}</div>`;
+}
+
+/* ---------------- verify ---------------- */
+function verdictHTML(r){
+ const fe3=r.hash_format==="FE3", clock=humanClock(r.clock_claim);
+ if(r.verdict!=="ok"){
+  const heads={content_mismatch:[t("fail_content"),t("fail_content_sub")],
+   bad_signature:[t("fail_signature"),""],summary_altered:[t("fail_summary"),""],
+   different_key:[t("fail_key"),""],no_canonical_form:[t("fail_canonical"),
+     T[S.lang]["r_"+r.reason]||""],anchor_refused:[t("fail_anchor"),""],
+   anchor_broken:[t("fail_anchor_broken"),""]};
+  const [head,sub]=heads[r.failure]||[r.failure,""];
+  let diff="";
+  if(r.failure==="content_mismatch"){
+   const items=(r.differences||[]).map(d=>{
+    if(d.kind==="header") return `<li>${t("diff_header",{field:t(d.field),a:d.described??"—",b:d.presented??"—"})}</li>`;
+    if(d.kind==="part_count") return `<li>${t("diff_count",{a:d.described,b:d.presented})}</li>`;
+    return `<li>${t("diff_part",{n:d.index,field:t("f_"+d.field),a:d.described??"—",b:d.presented??"—"})}</li>`}).join("");
+   diff=`<div class="diff"><strong>${t("diff_title")}</strong>
+    ${items?`<ul>${items}</ul>`:`<p>${t("diff_none")}</p>`}
+    <p class="hint">${t("diff_caveat")}</p></div>`;
+  }
+  return `<div class="verdict no" role="alert"><h2>${t("no_title")}</h2>
+   <p class="sub"><strong>${esc(head)}</strong></p>${sub?`<p class="sub">${esc(sub)}</p>`:""}
+   ${diff}${r.detail?`<details><summary>${t("technical")}</summary><code>${esc(r.detail)}</code></details>`:""}
+   ${summaryHTML(r.summary)}${fpHTML(r.fingerprint,r.public_key_hex)}
+   ${r.pinned_fingerprint?fpHTML(r.pinned_fingerprint):""}</div>
+   <div class="columns"><div class="card notproves"><h3>${t("notproves")}</h3>
+   <ul><li>${t("n_fail_person")}</li><li>${t("n_fail_fraud")}</li>
+   <li>${t("n_person")}</li></ul></div>
+   <div class="card"><h3>${t("next_steps")}</h3>
+   <ul><li>${t("ns1")}</li><li>${t("ns2")}</li><li>${t("ns3")}</li></ul></div></div>`;
+ }
+ const a=r.anchor, pending=a&&a.state==="pending",
+       attested=a&&a.state.includes("attested");
+ const proves=[fe3?t("p_content_fe3"):t("p_content"),t("p_key")];
+ if(r.pinned) proves.push(t("p_pinned"));
+ if(pending) proves.push(t("p_pending"));
+ if(attested) proves.push(t("p_attested"));
+ const not=[t("n_person"),
+  !a?t("n_time_none",{clock}):pending?t("n_time_pending",{clock}):t("n_time_attested"),
+  t("n_sent"),t("n_truth")];
+ if(!r.pinned) not.splice(1,0,t("n_unpinned"));
+ return `<div class="verdict ok"><h2>${t("ok_title")}</h2>
+  <p class="sub">${fe3?t("ok_sub_fe3"):t("ok_sub")}</p>
+  ${summaryHTML(r.summary)}${fpHTML(r.fingerprint,r.public_key_hex)}
+  <p class="hint">${t("clock_claim")}: <code>${esc(clock)}</code> · ${esc(r.hash_format)}</p>
+  ${anchorHTML(a)}</div>
+  <div class="columns">
+   <div class="card proves"><h3>${t("proves")}</h3><ul>${proves.map(x=>`<li>${x}</li>`).join("")}</ul></div>
+   <div class="card notproves"><h3>${t("notproves")}</h3><ul>${not.map(x=>`<li>${x}</li>`).join("")}</ul></div>
+  </div>`;
+}
+function verifyView(){
+ const a=S.verify;
+ return `<div class="eyebrow">${t("verify_eyebrow")}</div><h1>${t("verify_title")}</h1>
+ <p class="lede">${t("verify_lede")}</p>
+ <div class="card"><h2><span class="step">1</span>${t("v1")}</h2>
+  ${drop("v-email",t("v1_drop"),a.email,".eml,message/rfc822")}</div>
+ <div class="card"><h2><span class="step">2</span>${t("v2")}</h2>
+  ${drop("v-bundle",t("v2_drop"),a.bundle,".json,application/json")}</div>
+ <div class="card"><h2><span class="step">3</span>${t("v3")}</h2>
+  ${drop("v-anchor",t("v3_receipt"),a.anchor,".json,application/json")}
+  <p style="margin-top:22px"><strong>${t("v3_pinned")}</strong></p><p>${t("v3_pinned_p")}</p>
+  <input type="text" id="pinned" spellcheck="false" placeholder="${t("v3_placeholder")}"
+   value="${esc(a.pinned)}"></div>
+ <div class="row" style="margin-bottom:22px">${busyBtn("verify-go",t("verify_btn"),!(a.email&&a.bundle))}</div>
+ ${errBox(a.err)}${a.result?verdictHTML(a.result):""}`;
+}
+
+/* ---------------- time ---------------- */
+function timeView(){
+ const a=S.time,p=a.preview;
+ return `<div class="eyebrow">${t("time_eyebrow")}</div><h1>${t("time_title")}</h1>
+ <p class="lede">${t("time_lede")}</p>
+ <div class="card"><h2><span class="step">1</span>${t("t1")}</h2>
+  ${drop("t-bundle",t("t1_drop"),a.bundle,".json,application/json")}${errBox(a.err)}
+  ${p?`<p class="hint" style="margin-top:18px">${t("bundle_description")}</p>${summaryHTML(p.summary)}
+   <p style="margin-top:22px"><strong>${t("t_leaves")}</strong></p>
+   <div class="bytes">${esc(p.commitment_hex)}</div><p>${t("t_leaves_p")}</p>
+   <div class="note">${t("t_stays")}</div>
+   <p style="margin-top:18px"><strong>${t("t_to")}</strong></p>
+   <ul>${p.calendars.map(c=>`<li><code>${esc(c)}</code></li>`).join("")}</ul>
+   <div class="note">${t("t_pending_warn")}</div>
+   ${a.submitted?"":`<label class="check"><input type="checkbox" id="t-consent" ${a.consent?"checked":""}>
+     <span>${t("t_consent")}</span></label>
+    <div class="row">${busyBtn("t-go",t("t_btn"),!a.consent)}
+     ${S.busy==="t-go"?`<span class="hint">${t("t_sending")}</span>`:""}</div>`}
+   ${errBox(a.submitErr)}
+   ${a.submitted?`<div class="alert warn"><div class="title" style="font-size:19px">${t("t_done")}</div>
+     <p>${t("t_done_p")}</p>${a.submitted.met_rule?"":`<p><strong>${t("t_partial")}</strong></p>`}</div>
+     ${anchorHTML(a.submitted.anchor)}
+     <div class="row"><button class="btn" id="receipt-dl">${t("receipt_download")}</button></div>`:""}
+  `:""}</div>
+ <div class="card"><h2><span class="step">2</span>${t("t2")}</h2><p>${t("t2p")}</p>
+  ${drop("t-receipt",t("t2_drop"),a.receipt,".json,application/json")}
+  ${errBox(a.statusErr)}
+  <div class="row">${busyBtn("t-status",t("t_status_btn"),!(a.bundle&&a.receipt))}</div>
+  ${a.status?anchorHTML(a.status.anchor):""}
+  ${a.receipt&&a.bundle?`<p style="margin-top:20px">${t("t_upgrade_p")}</p>
+   <label class="check"><input type="checkbox" id="t-uconsent" ${a.uconsent?"checked":""}>
+   <span>${t("t_upgrade_consent")}</span></label>
+   <div class="row">${busyBtn("t-upgrade",t("t_upgrade_btn"),!a.uconsent)}</div>`:""}
+  ${a.upgraded?`<div class="alert good"><div class="title">${t("t_upgraded")}</div></div>
+    ${anchorHTML(a.upgraded.anchor)}
+    <div class="row"><button class="btn" id="upgraded-dl">${t("receipt_download")}</button></div>`:""}
+  <div class="note">${t("t_checked_note")}</div></div>`;
+}
+
+const MANUAL={
+pt:`<h2>Para que isto serve</h2>
+<p>Quando um e-mail vira prova, hoje somos obrigados a acreditar no servidor que guardou a mensagem. O CronoHash tira essa dependência de uma parte do problema: você assina o e-mail na sua máquina e, se quiser, limita o tempo em calendários públicos. Depois, qualquer pessoa com os arquivos refaz as contas — sem o servidor, sem conta e sem pedir permissão a ninguém.</p>
+<h2>Como conseguir o arquivo .eml</h2>
+<p>No seu programa de e-mail, abra a mensagem e procure <strong>“salvar como”</strong>, <strong>“baixar mensagem”</strong> ou <strong>“mostrar original”</strong>. O que você quer é o arquivo da mensagem inteira, geralmente com final <code>.eml</code>. Uma foto da tela, um PDF ou um texto copiado e colado não servem: já perderam os cabeçalhos e os anexos como foram enviados.</p>
+<h2>Os três arquivos</h2>
+<ul>
+<li><strong>O e-mail (.eml)</strong> — a mensagem, do jeito que ela é. O programa nunca a altera.</li>
+<li><strong>A chave (cronohash-key.json)</strong> — só sua, para sempre. Quem a tiver assina como essa chave. Nunca mande para ninguém; guarde uma cópia de segurança.</li>
+<li><strong>O pacote de prova (.cronohash.json)</strong> — pode viajar junto do e-mail para qualquer pessoa. É ele que permite conferir a assinatura.</li>
+<li><strong>O recibo (.ots.json)</strong>, se você fizer a prova de tempo — também pode viajar junto.</li></ul>
+<h2>O que uma assinatura prova — e o que não prova</h2>
+<p>Prova que <strong>quem tinha a chave assinou exatamente aquele conteúdo</strong>: texto, cabeçalhos principais e cada anexo com conteúdo, nome, tipo e ordem. Não prova <strong>qual pessoa</strong> tinha a chave (posse não é identidade), não prova que o e-mail foi enviado ou recebido, não prova que o conteúdo é verdadeiro e, sozinha, não prova <strong>quando</strong> — a data no pacote é o relógio de quem assinou.</p>
+<h2>Tempo: promessa, bloco e janela</h2>
+<p>A prova de tempo envia 32 bytes a calendários públicos, só se você mandar. A resposta imediata é uma <strong>promessa pendente</strong>, que não é prova de tempo. Horas depois, o recibo pode chegar a um bloco público; mesmo assim, falta conferir esse bloco contra cabeçalhos obtidos pelo próprio verificador — conferência que existe no verificador técnico do projeto, não nesta janela. E o resultado final é sempre uma <strong>janela</strong> (“existia no máximo até aquele bloco”), nunca o instante da assinatura.</p>
+<h2>Se a verificação não conferir</h2>
+<p>Isso prova que aqueles dois arquivos não combinam — não prova fraude, nem quem mexeu, nem por quê. Antes de concluir qualquer coisa, confira o óbvio: é o pacote desta mensagem? O .eml é o original, e não uma cópia reenviada ou exportada de novo? Algum anexo foi renomeado? A tela mostra as diferenças visíveis para ajudar.</p>
+<h2>Limites que você deve conhecer</h2>
+<ul>
+<li>Este programa é uma prova de conceito séria, não um produto auditado: não houve auditoria independente do código, nem adoção por provedor nenhum.</li>
+<li>A chave não tem senha. A proteção dela é onde você a guarda.</li>
+<li>Alguns e-mails são recusados de propósito — os que programas diferentes mostrariam de jeitos diferentes. Recusar é melhor que assinar uma ambiguidade.</li>
+<li>Nada aqui conserta o passado: e-mail antigo sem assinatura continua sem esta prova.</li></ul>`,
+en:`<h2>What this is for</h2>
+<p>When an e-mail becomes evidence, today we are forced to believe the server that kept the message. CronoHash removes that dependence from part of the problem: you sign the e-mail on your machine and, if you want, bound the time in public calendars. Afterwards anyone with the files redoes the computations — without the server, without an account and without asking anyone's permission.</p>
+<h2>How to get the .eml file</h2>
+<p>In your mail program, open the message and look for <strong>“save as”</strong>, <strong>“download message”</strong> or <strong>“show original”</strong>. You want the file of the whole message, usually ending in <code>.eml</code>. A screenshot, a PDF or copied text will not do: they have already lost the headers and the attachments as sent.</p>
+<h2>The files</h2>
+<ul>
+<li><strong>The e-mail (.eml)</strong> — the message as it is. The program never changes it.</li>
+<li><strong>The key (cronohash-key.json)</strong> — yours alone, forever. Whoever holds it signs as that key. Never send it to anyone; keep a backup.</li>
+<li><strong>The proof bundle (.cronohash.json)</strong> — may travel with the e-mail to anyone. It is what lets them check the signature.</li>
+<li><strong>The receipt (.ots.json)</strong>, if you make the proof of time — may travel too.</li></ul>
+<h2>What a signature proves — and what it does not</h2>
+<p>It proves that <strong>whoever held the key signed exactly that content</strong>: text, main headers and every attachment with its content, name, type and order. It does not prove <strong>which person</strong> held the key (possession is not identity), that the e-mail was sent or received, that the content is true, or, by itself, <strong>when</strong> — the date in the bundle is the signer's clock.</p>
+<h2>Time: promise, block and window</h2>
+<p>The proof of time sends 32 bytes to public calendars, only if you send it. The immediate answer is a <strong>pending promise</strong>, which is not proof of time. Hours later the receipt may reach a public block; even then, that block still has to be checked against headers the verifier obtained itself — a check that exists in the project's technical verifier, not in this window. And the final result is always a <strong>window</strong> (“existed no later than that block”), never the instant of signing.</p>
+<h2>If verification does not check out</h2>
+<p>That proves those two files do not match — not fraud, not who touched anything, not why. Before concluding anything, check the obvious: is this message's bundle? Is the .eml the original, not a resent or re-exported copy? Was an attachment renamed? The screen shows the visible differences to help.</p>
+<h2>Limits you should know</h2>
+<ul>
+<li>This program is a serious proof of concept, not an audited product: there has been no independent code audit and no provider adoption.</li>
+<li>The key has no password. Its protection is where you keep it.</li>
+<li>Some e-mails are refused on purpose — the ones different programs would exhibit differently. Refusing beats signing an ambiguity.</li>
+<li>Nothing here fixes the past: an old e-mail without a signature still has no such proof.</li></ul>`};
+function manualView(){
+ return `<div class="eyebrow">${t("manual_eyebrow")}</div><h1>${t("manual_title")}</h1>
+ <div class="card manual" style="margin-top:30px">${MANUAL[S.lang]}</div>`;
+}
+
+/* ---------------- wiring ---------------- */
+const TABS=[["sign","nav_sign"],["verify","nav_verify"],
+            ["time","nav_time"],["manual","nav_manual"]];
+function render(){
+ document.documentElement.lang=S.lang==="pt"?"pt-BR":"en";
+ document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
+ $("lang-pt").setAttribute("aria-pressed",S.lang==="pt");
+ $("lang-en").setAttribute("aria-pressed",S.lang==="en");
+ $("nav").innerHTML=TABS.map(([id,k],i)=>
+  `<button data-tab="${id}" aria-selected="${S.tab===id}">
+   <span class="n">${i+1}</span>${t(k)}</button>`).join("");
+ $("main").innerHTML={sign:signView,verify:verifyView,
+   time:timeView,manual:manualView}[S.tab]();
+ bind();
+}
+async function busy(id,fn){S.busy=id;render();
+ try{await fn()}catch(e){/* the views carry their own errors */}
+ S.busy="";render()}
+
+const FILES={
+ "s-email":async f=>{S.sign.email=f;S.sign.result=null;S.sign.err=null;
+   const r=await api("inspect",{email:f});
+   S.sign.inspect=r.ok?r:null; S.sign.inspectErr=r.ok?null:r},
+ "s-key":async f=>{const r=await api("key-info",{key:f});
+   if(r.ok){S.sign.keyFile=f;S.sign.keyInfo=r;S.sign.keyErr=null}
+   else{S.sign.keyFile=null;S.sign.keyInfo=null;S.sign.keyErr=r;S.sign.showKeyDrop=true}},
+ "v-email":f=>{S.verify.email=f;S.verify.result=null;S.verify.err=null},
+ "v-bundle":f=>{S.verify.bundle=f;S.verify.result=null;S.verify.err=null},
+ "v-anchor":f=>{S.verify.anchor=f;S.verify.result=null},
+ "t-bundle":async f=>{S.time.bundle=f;S.time.submitted=null;S.time.status=null;
+   S.time.upgraded=null;S.time.consent=false;
+   const r=await api("anchor-preview",{bundle:f});
+   S.time.preview=r.ok?r:null; S.time.err=r.ok?null:r},
+ "t-receipt":f=>{S.time.receipt=f;S.time.status=null;S.time.upgraded=null;S.time.statusErr=null},
+};
+function bind(){
+ document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=
+  ()=>{S.tab=b.dataset.tab;render();window.scrollTo(0,0)});
+ document.querySelectorAll("[data-pick],[data-swap]").forEach(b=>b.onclick=
+  ()=>$("in-"+(b.dataset.pick||b.dataset.swap)).click());
+ document.querySelectorAll("[data-drop]").forEach(d=>{
+  d.ondragover=e=>{e.preventDefault();d.classList.add("over")};
+  d.ondragleave=()=>d.classList.remove("over");
+  d.ondrop=async e=>{e.preventDefault();
+   const f=e.dataTransfer.files[0]; if(f) await take(d.dataset.drop,f)}});
+ document.querySelectorAll("input[type=file]").forEach(i=>i.onchange=
+  async()=>{if(i.files[0]) await take(i.id.slice(3),i.files[0])});
+ document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{
+  try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent=t("copied")}catch(e){}});
+ const on=(id,fn)=>{const e=$(id); if(e) e.onclick=fn};
+ const ch=(id,fn)=>{const e=$(id); if(e) e.onchange=()=>fn(e.checked)};
+ on("key-have",()=>{S.sign.showKeyDrop=true;render()});
+ on("key-new",()=>busy("key-new",async()=>{
+   const r=await api("keygen"); if(r.ok)S.sign.newKey=r; else S.sign.keyErr=r}));
+ on("key-dl",()=>{download("cronohash-key.json",S.sign.newKey.key_text);S.sign.keyDownloaded=true;render()});
+ ch("key-saved",v=>{S.sign.saved=v;render()});
+ on("sign-go",()=>busy("sign-go",async()=>{
+   const key=S.sign.keyFile||{name:"cronohash-key.json",
+     data:btoa(S.sign.newKey.key_text)};
+   const r=await api("sign",{email:S.sign.email,key});
+   S.sign.result=r.ok?r:null; S.sign.err=r.ok?null:r}));
+ on("bundle-dl",()=>download(S.sign.email.name+".cronohash.json",
+   S.sign.result.bundle_text));
+ on("go-verify",async()=>{S.verify.email=S.sign.email;
+   S.verify.bundle={name:S.sign.email.name+".cronohash.json",
+     size:S.sign.result.bundle_text.length,
+     data:btoa(unescape(encodeURIComponent(S.sign.result.bundle_text)))};
+   S.verify.result=null;S.tab="verify";render();window.scrollTo(0,0)});
+ on("go-time",async()=>{const f={name:S.sign.email.name+".cronohash.json",
+     size:S.sign.result.bundle_text.length,
+     data:btoa(unescape(encodeURIComponent(S.sign.result.bundle_text)))};
+   S.tab="time";await FILES["t-bundle"](f);render();window.scrollTo(0,0)});
+ const pinned=$("pinned");
+ if(pinned) pinned.oninput=()=>S.verify.pinned=pinned.value;
+ on("verify-go",()=>busy("verify-go",async()=>{
+   const r=await api("verify",{email:S.verify.email,bundle:S.verify.bundle,
+     anchor:S.verify.anchor||null,pinned:S.verify.pinned});
+   S.verify.result=r.ok?r:null; S.verify.err=r.ok?null:r}));
+ ch("t-consent",v=>{S.time.consent=v;render()});
+ ch("t-uconsent",v=>{S.time.uconsent=v;render()});
+ on("t-go",()=>busy("t-go",async()=>{
+   const r=await api("anchor-submit",{bundle:S.time.bundle,consent:true});
+   S.time.submitted=r.ok?r:null; S.time.submitErr=r.ok?null:r}));
+ on("receipt-dl",()=>download(S.time.bundle.name+".ots.json",
+   S.time.submitted.receipt_text));
+ on("t-status",()=>busy("t-status",async()=>{
+   const r=await api("anchor-status",
+     {bundle:S.time.bundle,anchor:S.time.receipt});
+   S.time.status=r.ok?r:null; S.time.statusErr=r.ok?null:r}));
+ on("t-upgrade",()=>busy("t-upgrade",async()=>{
+   const r=await api("anchor-upgrade",
+     {bundle:S.time.bundle,anchor:S.time.receipt,consent:true});
+   S.time.upgraded=r.ok?r:null; S.time.statusErr=r.ok?null:r}));
+ on("upgraded-dl",()=>download(S.time.bundle.name+".ots.json",
+   S.time.upgraded.receipt_text));
+}
+async function take(id,file){const f=await readFile(file);
+ await FILES[id](f); render()}
+$("lang-pt").onclick=()=>{S.lang="pt";render()};
+$("lang-en").onclick=()=>{S.lang="en";render()};
+render();
+</script>
+</body>
+</html>
