@@ -183,7 +183,7 @@ def test_upgrade_waits_then_reports_an_unchecked_block_not_a_proof():
         # checked block gives no later than, a window, not an instant.
         assert "not yet proof of time in this tool" in text
         assert "no later than the block" in text
-        assert "does not consume this sidecar yet" in text
+        assert "production_verifier.py verify-signed" in text
         assert "When it was signed, yet" in text
 
 

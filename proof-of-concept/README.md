@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 379 tests at v1.1.0 (2026-12-17), standard library only; the runner prints the current count
+python3 run_tests.py          # 386 tests at v1.2.0 (2026-12-17), standard library only; the runner prints the current count
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -68,14 +68,16 @@ live section-8 issuance anchor (Signet/mainnet, with real cost,
 confirmations and third-party reorganization resistance -- the
 opt-in OpenTimestamps client below is one-sided, was measured live
 only as far as pending, and closes none of that), FE4 inside this
-production bundle, and any form for HTML-only mail. None of it
+section-8 production bundle (v1.2.0 checks the CLI FE4 bundle and
+its sidecar strictly, below, which is one-sided and not that), and
+any form for HTML-only mail. None of it
 gates v1.0, and neither weakens the legacy-mail
 claim: mail issued outside the protocol still carries nothing in
 its artifacts showing the operator did not fabricate it.
 
-## FE4, signing your own e-mail, and the optional public anchor (v1.1.0)
+## FE4, signing your own e-mail, the optional public anchor (v1.1.0), and strict verification (v1.2.0)
 
-`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes re-labelled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and `production_verifier.py` above still carries FE3; FE4 is not wired into that anchored production bundle. Format, decisions, compatibility costs (an extended `name*=` in `Content-Type` rejects, among others) and the honest unbound list: `FE4.md`.
+`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes re-labelled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and the section-8 bundle above still carries FE3; since v1.2.0 `production_verifier.py verify-signed` (`signed_bundle_verifier.py`) checks the CLI FE4 bundle and its anchor sidecar strictly against the verifier's own headers -- one-sided, not FE4 inside section 8. Format, decisions, compatibility costs (an extended `name*=` in `Content-Type` rejects, among others) and the honest unbound list: `FE4.md`.
 
 `cronohash.py` is the command a person uses on a real `.eml`, in English — a command line, not a graphical button:
 
@@ -89,4 +91,4 @@ python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
 
 `keygen`, `public-key`, `sign` and `verify` never touch the network (pinned by a test that bans sockets). `anchor` is the only submission, and only because you ran it: it prints exactly what will leave and to where, asks for confirmation, and sends 32 bytes — the signature-bound leaf `SHA-256(digest || signature)`, not the raw digest a key obtained later could sign later, and never the message, headers, names, salt, signature or a key — to public OpenTimestamps calendars (`ots_anchor.py`), at least two independent operator groups required. The receipt is a sidecar (`<bundle>.ots.json`), so the bundle format does not change and old bundles verify exactly as before; `verify` recomputes the commitment and replays the proof bytes offline, and a receipt for another digest is refused. `anchor-upgrade` (alias `upgrade`) asks the calendars for the continuation of a pending proof.
 
-What the anchor does not do, in the verdict's own words: `pending` is a calendar promise, **not proof of time** — the client was tested live on 2026-12-17 with a test hash as far as pending on all four public calendars, and the Bitcoin branch has not been observed live yet, because calendars mine on their own schedule, usually hours. A path ending in a block height is `bitcoin_attested_unverified`: no header is fetched or checked here, so no time is declared proved. Checking it needs the verifier's own headers, proof of work and checkpoint — the class of check `production_verifier.py` does for FE3 issuance bundles, which does not consume this sidecar yet — and even then the bound is existence no later than the block, one-sided (no freshness commitment, so not the section-8 window), never an instant and never which person held the key. Possession is not identity, in every verdict. Detail, trust, cost, privacy and the live measurement: `OTS_ANCHOR.md`.
+What the anchor does not do, in the verdict's own words: `pending` is a calendar promise, **not proof of time** — the client was tested live on 2026-12-17 with a test hash as far as pending on all four public calendars, and the Bitcoin branch has not been observed live yet, because calendars mine on their own schedule, usually hours. A path ending in a block height is `bitcoin_attested_unverified`: no header is fetched or checked here, so no time is declared proved. Checking it needs the verifier's own headers, proof of work and checkpoint, and since v1.2.0 that step exists: `production_verifier.py verify-signed` reuses the FE3 path's chain, work, schedule and checkpoint code over the verifier's own header file (never fetched, never the presenter's; ten blocks before the attestation, six confirmations past it, the checkpoint span, a difficulty period's first block for any boundary inside -- outside that coverage, present but unchecked; inside it, a wrong Merkle root is false and rejects). Even checked the bound is existence no later than the block, one-sided (no freshness commitment, so not the section-8 window), never an instant and never which person held the key. Offline-tested with mined regtest-format headers; no live calendar block checked yet. Possession is not identity, in every verdict. Detail, trust, cost, privacy and the live measurement: `OTS_ANCHOR.md`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production verifier for CronoHash §8 bundles (round 132).
+"""Strict CronoHash verifier: §8 bundles (round 132), signed FE4 mail (v1.2.0).
 
 Marco-primeiro, production-verifier milestone. Until this round every
 production setting was an opt-in flag on ``verify_issued_bundle``
@@ -66,11 +66,31 @@ worked, schedule-conforming headers spanning it. A legacy message
 issued outside the protocol still carries nothing in its artifacts
 showing the operator did not fabricate it.
 
+Since v1.2.0 this entry point also consumes the other artifact:
+``verify-signed`` checks a CLI-signed FE4 e-mail (``cronohash.py``)
+end to end -- FE4 digest recomputed from the message, signature,
+unsigned summary, pinned key when supplied -- and its
+OpenTimestamps sidecar, a Bitcoin attestation included, against
+the verifier's own headers with this module's trust roots and
+merkle_demo's chain, proof-of-work, schedule and checkpoint code.
+The implementation is ``signed_bundle_verifier.py``, beside this
+module rather than inside it because the CLI imports this module's
+strict JSON parser and a cycle, or a copied bundle loader, would
+be worse; its docstring carries the coverage rules and the limits
+(one-sided, no freshness, not the section-8 window, pending never
+proof, possession never identity).  The section-8 issuance bundle
+above still carries FE3; nothing here moves an FE3 hash.
+
 Usage:
     python3 production_verifier.py verify \
         --bundle bundle.json --headers headers.json \
         --author-key <64 hex> --checkpoint <height>:<64 hex> \
         --chain bitcoin|regtest|signet [--pow-limit-bits 0x...]
+    python3 production_verifier.py verify-signed \
+        --message message.eml --bundle message.eml.cronohash.json \
+        [--public-key <64 hex>] \
+        [--headers headers.json --checkpoint <height>:<64 hex> \
+         --chain bitcoin] [--require-checked-anchor]
 
 Exit codes: 0 = verified, 1 = bundle rejected (JSON verdict on
 stdout), 2 = verifier-configuration / usage error (no verdict).
@@ -384,7 +404,45 @@ def main(argv=None) -> int:
     verify.add_argument("--pow-limit-bits", default=None,
                         help="required for chains with no baked-in "
                              "profile (e.g. signet); integer or 0x...")
+    signed = sub.add_parser(
+        "verify-signed",
+        help="verify a CLI-signed FE4 e-mail and its OpenTimestamps "
+             "sidecar, strictly (signed_bundle_verifier.py)")
+    signed.add_argument("--message", required=True,
+                        help="the .eml file")
+    signed.add_argument("--bundle", required=True,
+                        help="the .cronohash.json FE4 bundle")
+    signed.add_argument("--public-key", "--author-key",
+                        dest="public_key", default=None,
+                        help="the 64-hex public key you expect, "
+                             "obtained another way")
+    signed.add_argument("--anchor", default=None,
+                        help="anchor receipt (default: "
+                             "<bundle>.ots.json, if it exists)")
+    signed.add_argument("--no-anchor", action="store_true",
+                        help="judge the signature alone")
+    signed.add_argument("--headers", default=None,
+                        help="verifier-owned SPV header file; with "
+                             "--checkpoint and --chain, or not at all")
+    signed.add_argument("--checkpoint", default=None,
+                        help="<height>:<block hash hex> from the "
+                             "verifier's own source")
+    signed.add_argument("--chain", default=None)
+    signed.add_argument("--pow-limit-bits", default=None,
+                        help="required for chains with no baked-in "
+                             "profile; integer or 0x...")
+    signed.add_argument("--require-checked-anchor",
+                        action="store_true",
+                        help="reject anything short of a "
+                             "header-checked Bitcoin attestation: "
+                             "no receipt, pending, or unchecked")
     args = parser.parse_args(argv)
+    if args.command == "verify-signed":
+        # Loaded here, not at the top: the CLI imports this
+        # module's strict JSON parser, and the signed verifier
+        # reuses the CLI's bundle loaders rather than copying them.
+        from signed_bundle_verifier import run_verify_signed_cli
+        return run_verify_signed_cli(args)
 
     try:
         author_key = _canonical_hex_bytes(args.author_key, 32)

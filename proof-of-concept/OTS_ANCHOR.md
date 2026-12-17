@@ -26,8 +26,11 @@ another digest, and reports `pending` as a promise and
 `bitcoin_attested_unverified` as an unchecked attestation — never a
 proved time. What the CLI anchor is not: the §8 issuance form. It carries
 no freshness commitment, so even a header-checked result is one-sided,
-existence no later than the block, and `production_verifier.py` does not
-consume the sidecar yet.
+existence no later than the block. Since v1.2.0
+`production_verifier.py verify-signed` (`signed_bundle_verifier.py`)
+does consume the sidecar, against the verifier's own headers, proof of
+work, difficulty schedule and checkpoint -- see below; this client
+itself still checks no header.
 
 ```python
 import ots_anchor
@@ -68,6 +71,27 @@ client can cheat by trusting supplied header data.
 
 `cronohash.py verify` inherits that stop exactly: it shows the state,
 the heights and the commitments to check, and declares no time proved.
+
+Since v1.2.0 the stop is no longer the end of the road:
+`production_verifier.py verify-signed` (`signed_bundle_verifier.py`)
+checks the FE4 bundle end to end and this sidecar against the
+verifier's own SPV header file (its node's 80-byte headers, never
+fetched by this code, never accepted from the presenter or a calendar),
+reusing merkle_demo's chain, proof-of-work, difficulty-schedule and
+checkpoint checks over the whole checkpoint span. Coverage is explicit:
+ten blocks before the attestation, six confirmations past it, the
+checkpoint span consecutive, and a difficulty period's first block for
+any boundary inside; updating is appending newer headers. Outside
+coverage the attestation is present but unchecked, in those words;
+inside it, a commitment that is not that block's Merkle root is false
+and rejects. Checked, the leaf existed no later than that block --
+height hard, time readings with block-stamp slop, one-sided, no
+freshness, not the section-8 window, never an instant or a person.
+Pending stays a promise however it is labelled, and
+`--require-checked-anchor` refuses anything shorter. Offline-tested
+with mined regtest-format headers and mocked calendars; the live
+Bitcoin branch below has still not been observed, so no live calendar
+block has been checked yet.
 
 This client therefore proves, alone and offline: the proof bytes parse
 strictly (no trailing bytes, no non-minimal varuints, capped sizes),
@@ -167,3 +191,13 @@ confirmations take hours. It is covered offline by independently built
 synthetic proofs, and alice's verbatim test proof is kept as a labelled
 fixture in `test_ots_anchor.py` precisely so anyone can upgrade that
 same pending leaf later and observe the real continuation.
+
+Re-checked read-only later on 2026-12-17 (the alice pending leaf above,
+only the commitment that calendar itself produced): HTTP 404 again,
+state still `pending`. That is the expected answer inside the first
+hours and it is recorded as what it is -- no Bitcoin branch observed
+live yet, and therefore no live block checked by `verify-signed` yet.
+The fixture stays in `test_ots_anchor.py` so the same leaf can be
+upgraded and observed when the batch is mined; a scheduled
+read-only check keeps asking, and will record the real
+continuation, never to invent one.

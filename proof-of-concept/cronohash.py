@@ -42,10 +42,13 @@ But a calendar's pending attestation is a promise, not proof of
 time, and even a path ending in a Bitcoin block height is not
 proof of time in this tool: nobody here has checked that block's
 header, proof of work or continuity with a checkpoint.  That
-check needs the verifier's own headers (the class of check
-``production_verifier.py`` does for FE3 issuance bundles; it does
-not consume this sidecar yet), and even then the result is
-existence *no later than* the block, a window with stated slop,
+check needs the verifier's own headers, and since v1.2.0 it
+exists: ``production_verifier.py verify-signed``
+(``signed_bundle_verifier.py``) checks this FE4 bundle and this
+sidecar against headers, proof of work, the difficulty schedule
+and a checkpoint the verifier pinned itself.  This command still
+fetches and checks no header, and even after that check the
+result is existence *no later than* the block, a window with stated slop,
 never an instant and never a person.  Every verdict below says
 which of those states it is in, and none says "anchored".
 
@@ -78,11 +81,15 @@ from merkle_demo import (
 from production_verifier import parse_strict_json
 
 # The project release, kept equal to ../VERSION by test.  v1.1.0
-# adds FE4, this command and the opt-in anchor; FE3 hashes, bundles
-# and the production verifier are unchanged, which is why this is a
-# minor release and not a major one.  Format versions below are a
-# different thing and do not move with it.
-__version__ = "1.1.0"
+# added FE4, this command and the opt-in anchor; v1.2.0 joins the
+# FE4 bundle and its sidecar to the strict verifier's own headers
+# (signed_bundle_verifier.py).  Minor, not major, both times: FE3
+# hashes and bundles, FE4 digests, the bundle and sidecar formats
+# and the section-8 path are unchanged, and nothing already signed
+# changes meaning -- a verifier learned to read more, no artifact
+# was rewritten.  Format versions below are a different thing and
+# do not move with it.
+__version__ = "1.2.0"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"
@@ -158,7 +165,7 @@ def _load_key(path):
     return seed, public
 
 
-def _summary_and_digest(raw: bytes, hash_format: str, salt: bytes):
+def summary_and_digest(raw: bytes, hash_format: str, salt: bytes):
     """(summary, digest) recomputed from the message alone.
 
     The FE3 summary deliberately carries no attachment names or
@@ -254,7 +261,7 @@ def command_sign(args) -> int:
     raw = _read_file(args.message, "message")
     salt = secrets.token_bytes(32)
     try:
-        summary, digest = _summary_and_digest(raw, hash_format, salt)
+        summary, digest = summary_and_digest(raw, hash_format, salt)
     except ValueError as exc:
         raise CliError(
             f"this message cannot be signed in {hash_format}: {exc}\n"
@@ -302,7 +309,11 @@ def command_sign(args) -> int:
     return 0
 
 
-def _load_bundle(path):
+def load_bundle(path):
+    # Public, with bundle_crypto / load_anchor / summary_and_digest:
+    # signed_bundle_verifier.py reuses these strict readers rather
+    # than copying them, so the CLI and the strict verifier cannot
+    # drift into two readings of one bundle.
     data = _read_json(path, "bundle")
     if not isinstance(data, dict) or data.get("format") != BUNDLE_FORMAT:
         raise CliError(f"{path} is not a {BUNDLE_FORMAT} bundle")
@@ -329,14 +340,14 @@ def _load_bundle(path):
 # refused, not displayed beside an OK.
 # ---------------------------------------------------------------------------
 
-def _bundle_crypto(bundle):
+def bundle_crypto(bundle):
     return (_hex_bytes(bundle["digest_hex"], 32, "digest"),
             _hex_bytes(bundle["salt_hex"], 32, "salt"),
             _hex_bytes(bundle["public_key_hex"], 32, "public key"),
             _hex_bytes(bundle["signature_hex"], 64, "signature"))
 
 
-def _default_anchor_path(bundle_path) -> Path:
+def default_anchor_path(bundle_path) -> Path:
     return Path(str(bundle_path) + ANCHOR_SUFFIX)
 
 
@@ -357,7 +368,7 @@ def _write_json_atomic(path, data) -> None:
                        f"{exc.strerror or exc}") from None
 
 
-def _anchor_document(digest, signature, receipt):
+def anchor_document(digest, signature, receipt):
     return {
         "format": ANCHOR_FORMAT,
         "bundle_digest_hex": digest.hex(),
@@ -367,7 +378,7 @@ def _anchor_document(digest, signature, receipt):
     }
 
 
-def _load_anchor(path, digest, signature):
+def load_anchor(path, digest, signature):
     """The receipt in ``path``, refused unless it is this bundle's."""
     data = _read_json(path, "anchor receipt")
     if not isinstance(data, dict) or data.get("format") != ANCHOR_FORMAT:
@@ -434,9 +445,9 @@ def _print_anchor(path, receipt, verdict) -> None:
         print("  That commitment must equal the Merkle root (bytes "
               "36:68) of a header at that height which the verifier "
               "obtained and proof-of-work-checked itself, continuous "
-              "with its own checkpoint -- the class of check "
-              "production_verifier.py does for FE3 issuance bundles, "
-              "and it does not consume this sidecar yet. No header "
+              "with its own checkpoint. That check exists since "
+              "v1.2.0: production_verifier.py verify-signed, with "
+              "headers the verifier supplies itself. No header "
               "was fetched or checked here, so no time is declared "
               "proved. Even after that check the bound is existence "
               "no later than the block, a window with block-stamp "
@@ -464,8 +475,8 @@ def _confirm_network(args) -> None:
 
 
 def _checked_bundle_for_anchor(path):
-    bundle = _load_bundle(path)
-    digest, _salt, public, signature = _bundle_crypto(bundle)
+    bundle = load_bundle(path)
+    digest, _salt, public, signature = bundle_crypto(bundle)
     if not author_verify_ed25519(public, digest, signature):
         raise CliError("the bundle's signature does not verify under "
                        "its public key, so there is nothing here "
@@ -476,7 +487,7 @@ def _checked_bundle_for_anchor(path):
 def command_anchor(args) -> int:
     _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
     commitment = bind_signature(digest, signature)
-    out = Path(args.out) if args.out else _default_anchor_path(args.bundle)
+    out = Path(args.out) if args.out else default_anchor_path(args.bundle)
     if out.exists() and not args.force:
         raise CliError(f"{out} already exists. Run anchor-upgrade to "
                        "advance that receipt, or --force to submit "
@@ -520,7 +531,7 @@ def command_anchor(args) -> int:
     except ots_anchor.OtsError as exc:
         raise CliError(f"submission refused before any receipt: "
                        f"{exc}") from None
-    _write_json_atomic(out, _anchor_document(digest, signature, receipt))
+    _write_json_atomic(out, anchor_document(digest, signature, receipt))
     print(f"\nReceipt written to {out}"
           + ("" if met_rule else
              " (partial: it does NOT meet the two-independent-"
@@ -535,11 +546,11 @@ def command_anchor(args) -> int:
 def command_anchor_upgrade(args) -> int:
     _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
     path = (Path(args.anchor) if args.anchor
-            else _default_anchor_path(args.bundle))
+            else default_anchor_path(args.bundle))
     if not path.exists():
         raise CliError(f"no anchor receipt at {path}. Run "
                        f"cronohash.py anchor {args.bundle} first.")
-    receipt, verdict = _load_anchor(path, digest, signature)
+    receipt, verdict = load_anchor(path, digest, signature)
     if args.timeout <= 0:
         raise CliError("--timeout must be positive")
 
@@ -567,7 +578,7 @@ def command_anchor_upgrade(args) -> int:
     except ots_anchor.OtsError as exc:
         raise CliError(f"upgrade refused: {exc}") from None
     _write_json_atomic(path,
-                       _anchor_document(digest, signature, upgraded))
+                       anchor_document(digest, signature, upgraded))
     verdict = ots_anchor.status(upgraded,
                                 bind_signature(digest, signature))
     print(f"\nReceipt updated: {path}")
@@ -585,8 +596,8 @@ def command_verify(args) -> int:
     raw = _read_file(args.message, "message")
     _read_file(args.bundle, "bundle")   # missing is an input error
     try:
-        bundle = _load_bundle(args.bundle)
-        digest, salt, public, signature = _bundle_crypto(bundle)
+        bundle = load_bundle(args.bundle)
+        digest, salt, public, signature = bundle_crypto(bundle)
     except CliError as exc:
         print(f"FAILED: {exc}")
         return 1
@@ -610,7 +621,7 @@ def command_verify(args) -> int:
             return 1
 
     try:
-        summary, recomputed = _summary_and_digest(raw, hash_format,
+        summary, recomputed = summary_and_digest(raw, hash_format,
                                                   salt)
     except ValueError as exc:
         print(f"FAILED: the message has no {hash_format} form, so "
@@ -643,12 +654,12 @@ def command_verify(args) -> int:
     anchor = None
     if not args.no_anchor:
         path = (Path(args.anchor) if args.anchor
-                else _default_anchor_path(args.bundle))
+                else default_anchor_path(args.bundle))
         if args.anchor and not path.exists():
             raise CliError(f"anchor receipt not found: {path}")
         if path.exists():
             try:
-                receipt, verdict = _load_anchor(path, digest, signature)
+                receipt, verdict = load_anchor(path, digest, signature)
             except CliError as exc:
                 print(f"FAILED: the signature itself verifies, but "
                       f"the anchor presented with it does not: {exc}")

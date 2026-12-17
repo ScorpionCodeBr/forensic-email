@@ -284,17 +284,65 @@ calendars mining on their own schedule, usually hours.
 `bitcoin_attested_unverified` is a replayed path ending in a height whose
 header nobody here has checked — also not proof of time in this tool.
 Checking that block needs the verifier's own headers, proof of work and
-checkpoint, a separate step, and even then the result is existence no
+checkpoint -- since v1.2.0 that separate step exists, below -- and even
+then the result is existence no
 later than the block, one-sided: the CLI bundle carries no freshness
 commitment, so this is not the §8 issuance window, never an instant and
 never a person. See `OTS_ANCHOR.md`.
 
+## Checking it strictly, against your own headers (v1.2.0)
+
+```bash
+python3 production_verifier.py verify-signed \
+    --message message.eml --bundle message.eml.cronohash.json \
+    [--public-key <64 hex>] \
+    [--headers headers.json --checkpoint <height>:<64 hex> --chain bitcoin] \
+    [--require-checked-anchor]
+```
+
+`signed_bundle_verifier.py`, beside `production_verifier.py` rather than
+inside it (the CLI imports that module's strict JSON parser, so inside
+would be an import cycle or a copied bundle loader, and two strict
+readers would drift). It reuses the CLI's own loaders and merkle_demo's
+chain, proof-of-work, difficulty-schedule and checkpoint code -- the FE3
+path's checks, not new cryptography. FE4 end to end: digest recomputed
+from the message presented, signature, unsigned summary recomputed,
+pinned key enforced when supplied. FE4 only: a bundle declaring FE3 is
+refused here, because verifying the weaker binding under a strict
+verdict is exactly the downgrade a presenter wants, and a bundle
+relabelled either way fails on the digest tags. FE3 CLI bundles still
+verify in `cronohash.py verify`, limits said there.
+
+The headers are the verifier's own SPV file (`{"height", "header_hex"}`,
+80 raw bytes each, exported from its node or a source it chose and
+cross-checked; never fetched here, never accepted from the presenter or
+a calendar), with a checkpoint and chain profile pinned out of band --
+all of them or none. To check an attestation at height `h` the file must
+cover consecutively the checkpoint span, `h - 10` through `h + 6` (the
+median-time window and section 8's six confirmations), plus the previous
+difficulty period's first block for any 2016 boundary inside; updating
+is appending newer headers and moving the checkpoint to a known tip.
+Outside that coverage, or not yet six blocks deep, the attestation is
+present but unchecked, in those words -- not a failure, not proof.
+Inside it, a replayed commitment that is not that block's Merkle root
+is false evidence and rejects, even beside an honest calendar (the cost:
+a path into a reorganised-out block reads false; re-upgrade, or judge
+the signature alone). Own headers that cover the span but fail linkage,
+work, schedule or the checkpoint are a configuration error, no verdict.
+Checked, the leaf existed **no later than that block**: the height is the
+hard bound, the stamp miner-chosen and accurate only to hours, so the
+reported times carry slop and none is the instant of signing. No
+freshness commitment, so one-sided and not the section-8 window; pending
+is a promise; possession is not identity; nothing proves sending,
+delivery or `From`. Every verdict carries `proved` and `not_proved`.
+Tested offline with mined regtest-format headers and mocked calendars;
+no live calendar Bitcoin branch has been observed or checked yet.
+
 Two honest limits remain. The Ed25519 is real but pure Python and not
 constant-time, as `merkle_demo.py` records: a proof of concept, not a
-production secret's guard. And FE4 is not wired into the anchored
-production bundle (`production_verifier.py` still carries the FE3 triple,
-whose names and types are unbound, and it does not consume the anchor
-sidecar): the CLI anchors one FE4 message at a time through
-OpenTimestamps, while freshness, Merkle batching, the anchor transaction,
-own headers and the difficulty schedule live in the FE3 path. Joining
-them is integration work, not new cryptography, and it has not been done.
+production secret's guard. And FE4 is still not inside the section-8
+issuance bundle: freshness, Merkle batching, the anchor transaction and
+the two-sided window still carry the FE3 triple, whose names and types
+are unbound, and no live section-8 anchor has been run. The strict FE4
+verdict above is one-sided in time; the two-sided verdict is FE3 in what
+it binds.
