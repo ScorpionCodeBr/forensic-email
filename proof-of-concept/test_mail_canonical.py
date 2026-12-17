@@ -2356,6 +2356,41 @@ def test_header_set_binds_no_descriptor_as_body():
     assert attachments == [b"USERDATA"]
 
 
+def test_identity_labels_bind_no_nul():
+    # Round 193: an attachment holding a NUL bound under
+    # 7bit, under 8bit and under the 7bit default alike,
+    # although RFC 2045 sections 2.7/2.8 forbid NULs in
+    # both and section 2.9 reserves any octet sequence
+    # for binary -- a reader honouring the label strips,
+    # truncates at or rejects the NUL while the hash
+    # binds bytes past it.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 17 Dec 2026 10:00:00 -0300\r\n"
+            b"Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+            b"--B\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+            b"--B\r\nContent-Type: application/octet-stream\r\n")
+
+    def message(encoding, payload):
+        label = (b"Content-Transfer-Encoding: " + encoding
+                 + b"\r\n") if encoding else b""
+        return head + label + b"\r\n" + payload + b"\r\n--B--\r\n"
+
+    for encoding in (b"7bit", b"8bit", b"7BIT", None):
+        _rejects(message(encoding, b"a\x00b"))
+    # Deliberately unchanged: binary carries any octet
+    # sequence, base64/quoted-printable decode to one,
+    # and 8bit without a NUL binds its high bits.
+    for encoding, payload, bound in (
+            (b"binary", b"a\x00\xffb", b"a\x00\xffb"),
+            (b"base64", b"YQBi", b"a\x00b"),
+            (b"quoted-printable", b"a=00b", b"a\x00b"),
+            (b"8bit", b"a\xffb", b"a\xffb")):
+        body, _, attachments = canonicalize_mail(
+            message(encoding, payload))
+        assert body.strip() == "hi"
+        assert attachments == [bound]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

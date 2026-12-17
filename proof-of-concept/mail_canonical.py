@@ -657,6 +657,17 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   trailing ``=``, so the same presented bytes decoded differently
   under different extractors -- and a malformed Q encoded-word
   likewise passed through instead of rejecting as frozen above).
+  A 7bit or 8bit leaf carries no NUL (round 193: the
+  identity labels were checked only for high bits, so an
+  attachment holding ``a NUL b`` bound under 7bit, under
+  8bit and under the 7bit default alike -- although
+  RFC 2045 sections 2.7 and 2.8 forbid NULs in both kinds
+  of data and section 2.9 reserves "any sequence of
+  octets whatsoever" for binary, so a transport or reader
+  honouring the label strips, truncates at or rejects the
+  NUL while the hash binds bytes past it; binary, base64
+  and quoted-printable leaves keep binding a decoded NUL
+  as the raw attachment bytes they are).
   ``multipart/*`` and ``message/*`` entities carry only identity
   transfer encodings (7bit/8bit/binary), per RFC 2045 section 6.4;
   a base64 or quoted-printable label there rejects instead of
@@ -1781,6 +1792,23 @@ def _transfer_decode(data: bytes, encoding: str) -> bytes:
             raise ValueError("quoted-printable body carries a "
                              "malformed escape")
         return quopri.decodestring(data)
+    if encoding in ("7bit", "8bit") and b"\x00" in data:
+        # Round 193: RFC 2045 sections 2.7/2.8 forbid NULs
+        # in 7bit and 8bit data alike; only binary (2.9)
+        # allows any octet sequence.  The labels were
+        # checked only for high bits, so "a NUL b" bound
+        # under 7bit, 8bit and the 7bit default, while a
+        # transport or reader honouring the label strips,
+        # truncates at or rejects the NUL -- the hash
+        # binding bytes past a point the exhibit may not
+        # reach.  The CR/LF half of those definitions is
+        # deliberately not enforced here: this freeze
+        # accepts LF line endings throughout, one reading
+        # every verifier shares.  Binary, base64 and
+        # quoted-printable leaves keep binding a decoded
+        # NUL as raw attachment bytes.
+        raise ValueError(f"{encoding} body carries a NUL "
+                         "(RFC 2045 sections 2.7/2.8)")
     if encoding == "7bit":
         if any(b > 127 for b in data):
             raise ValueError("7bit body carries non-ASCII bytes")
