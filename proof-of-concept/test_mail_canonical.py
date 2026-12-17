@@ -2272,6 +2272,44 @@ def test_appledouble_binds_no_fork_roles():
     assert attachments == [b"HEADERBYTES"]
 
 
+def test_x_mixed_replace_binds_no_superseded_body():
+    # Round 191: a multipart/x-mixed-replace at top
+    # level bound its first text/plain part as the
+    # body and the second as attachment bytes,
+    # although each part replaces the previous one
+    # in the rendering, so the exhibited text is
+    # the last part and the bound body is a version
+    # no conforming reader still exhibits; nested
+    # beside a plain body it bound the parts as
+    # co-present attachment bytes a replacement
+    # reader discards.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 17 Dec 2026 02:00:00 -0300\r\n")
+    stream = (b"--B\r\nContent-Type: text/plain\r\n"
+              b"\r\napproved\r\n--B\r\n"
+              b"Content-Type: text/plain\r\n"
+              b"\r\nrejected\r\n--B--\r\n")
+    _rejects(head + b"Content-Type: "
+             b"multipart/x-mixed-replace; "
+             b"boundary=B\r\n\r\n" + stream)
+    _rejects(head + b"Content-Type: "
+             b"multipart/mixed; boundary=M\r\n\r\n"
+             b"--M\r\nContent-Type: text/plain"
+             b"\r\n\r\nbody\r\n--M\r\n"
+             b"Content-Type: "
+             b"MULTIPART/X-MIXED-REPLACE; boundary=B\r\n"
+             b"Content-Disposition: attachment\r\n\r\n"
+             + stream + b"--M--\r\n")
+    # Deliberately unchanged: the same two texts as
+    # ordinary parts of a mixed bind as before,
+    # their order being the presentation order.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n" + stream)
+    assert body.strip() == "approved"
+    assert attachments == [b"rejected"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.

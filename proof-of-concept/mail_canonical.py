@@ -597,7 +597,20 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   as attachment bytes as before, its content being
   the presented bytes.  Honest cost: a two-fork file
   sent as mail has no FE3 form until a future freeze
-  binds the fork metadata).
+  binds the fork metadata).  No entity is a replacement
+  stream (round 191: a ``multipart/x-mixed-replace`` at top
+  level bound its first ``text/plain`` part as the body and
+  the second as attachment bytes, although each part
+  replaces the previous one in the rendering -- the de facto
+  server-push type the HTML Standard loads by navigating to
+  each additional part with history handling "replace" -- so
+  the exhibited text is the last part and the bound body a
+  version no conforming reader still exhibits; nested beside
+  a plain body it bound the parts as co-present attachment
+  bytes a replacement reader discards.  The entity rejects
+  at any nesting depth, attachment-marked or not.  Honest
+  cost: a replacement stream forwarded as mail has no FE3
+  form until a future freeze binds replacement semantics).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -2224,6 +2237,43 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "two-fork file: its fork roles are unbound, "
             "so the same parts reassemble differently "
             "under an unchanged hash")
+    if maintype == "multipart/x-mixed-replace":
+        # Round 191: the entity is a replacement stream,
+        # not a set of co-present parts.  At top level
+        # the first text/plain part bound as the body
+        # and the second as attachment bytes -- although
+        # each part replaces the previous one in the
+        # rendering (the de facto server-push type the
+        # HTML Standard loads by navigating to each
+        # additional part with history handling
+        # "replace"), so the exhibited text is the last
+        # part and the bound body is a version no
+        # conforming reader still exhibits: the round
+        # 179 exhibit defect through replacement order.
+        # Nested beside a plain body it bound its parts
+        # as attachment bytes in order, exhibiting the
+        # superseded parts as co-present attachments a
+        # replacement reader discards (probe before the
+        # fix: top level bound "approved" as the body
+        # with "rejected" as an attachment).  The
+        # freeze binds a body and attachment bytes, not
+        # a stream whose earlier parts are withdrawn,
+        # so the entity rejects at any nesting depth,
+        # marked attachment or not.  A
+        # multipart/x-mixed-replace leaf's parts in a
+        # mixed bind as before when presented as the
+        # ordinary parts they then are.  Honest cost,
+        # recorded: a replacement stream forwarded as
+        # mail has no FE3 form until a future freeze
+        # binds replacement semantics -- binding it
+        # here would move hash inputs under the same
+        # tag.
+        raise ValueError(
+            "multipart/x-mixed-replace entity is a "
+            "replacement stream: each part replaces the "
+            "previous, so the exhibited part is the "
+            "last, not the first text/plain leaf the "
+            "freeze would bind as the body")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or
