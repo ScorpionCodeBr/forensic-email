@@ -114,11 +114,54 @@ encoding that passed before v1.3.0 no longer passes; no honest
 bundle the lab ever emitted carries any of those (checked
 against the lab bundle: exact nested keys, canonical hex).  /2 carries no
 delivery receipt: the receipt composition (pinning, anchored
-claimed time, promptness caps) lives inside
+claimed time, promptness caps) then lived inside
 ``merkle_demo.verify_issued_bundle``, coupled to the FE3 bundle,
-and copying it here would be two receipt verifiers waiting to
-drift, so /2 is standard mode and says delivery is not proved --
-there is no full mode in this verifier.
+and copying it here would have been two receipt verifiers waiting
+to drift, so /2 is standard mode and says delivery is not proved.
+
+Round 202 closes that slice the other way: the receipt composition
+was extracted from the FE3 bundle verifier into
+``merkle_demo.verify_receipt_against_issued``, over the digest and
+author leaf the caller recomputed, and ``cronohash-bundle/3`` is
+/2 plus exactly three fields -- ``receipt``,
+``receipt_merkle_proof``, ``receipt_anchor`` -- verified through
+that one composition.  A new format, not /2 with an optional
+receipt: an optional field would make one format name two modes,
+let a stripped receipt keep the stronger name, and reopen the
+exact-shape rule every format here is built on; /1, /2 and Lite
+keep rejecting a presented receipt as unknown, and nothing already
+signed changes meaning, the receipt itself being the unchanged
+``FE-RECEIPT-3`` payload of rounds 26-27 (status, signer role,
+digest, signature-bound author leaf, recipient, key, claimed time,
+all inside the signature; the FE4 tag is inside the digest, so the
+attestation cannot be spent on another format's message).  Full
+here is narrow, the way Lite is narrow: the receipt must be a
+server receipt (ARCHITECTURE.md section 4.2 Level 1, which Full
+requires; a client receipt is additional, privacy-sensitive, and
+a future additive format, never a substitute), it must claim a
+receipt time, and the signed receipt must be anchored on the
+issuance chain under the same discipline as the issuance -- the
+verifier's own headers, real transaction, linkage, proof of work,
+difficulty schedule and checkpoint through the receipt bound --
+inside the published delay caps of rounds 31-32 (7 days generic,
+24 hours for a server, the smaller governing).  An unanchored or
+time-less signed statement remains what the demo composition says
+it is; it is not a production Full verdict.  The verifier pins
+the server key and the recipient out of band, as it pins the
+author key, and may pin the status it will credit; unpinned, the
+status is derived from the signed bytes, so a signed non-delivery
+verifies as a non-delivery attestation and never as a delivery.
+Receipt pins supplied beside a bundle with no receipt reject it,
+so a verifier expecting Full cannot be quietly downgraded to
+Standard by stripping fields -- while a stripped bundle presented
+with no receipt expectation is honestly just Standard, claiming
+no delivery, because the issuance leaf commits to no future
+receipt and cryptography cannot detect an artifact nobody
+presented.  And the ceiling, in every verdict: a receipt is the
+signed attestation of whoever held the pinned server key, bounded
+in time by its anchor.  It is not delivery observed, not a person
+reading, not identity, and a dishonest or compromised server key
+holder attests falsely with every check passing.
 
 The same audit found Lite described but nowhere in code.  Lite is
 now one narrow thing: the leaf ``SHA-256("FE-LITE-1\\x00" || H)``
@@ -145,6 +188,11 @@ Usage:
         --bundle bundle.json --headers headers.json \
         --author-key <64 hex> --checkpoint <height>:<64 hex> \
         --chain bitcoin|regtest|signet [--pow-limit-bits 0x...]
+    python3 production_verifier.py verify \
+        --bundle full.json --headers headers.json \
+        --author-key <64 hex> --receipt-key <64 hex> \
+        --recipient <address the receipt must name> \
+        --checkpoint <height>:<64 hex> --chain bitcoin|regtest
     python3 production_verifier.py verify-lite \
         --bundle lite.json --headers headers.json \
         --checkpoint <height>:<64 hex> \
@@ -168,6 +216,7 @@ from mail_canonical import canonicalize_mail
 from mail_fe4 import canonicalize_mail_fe4, message_hash_fe4
 from merkle_demo import (
     BITCOIN_POW_LIMIT_BITS,
+    RECEIPT_STATUSES,
     author_verify_ed25519,
     bind_signature,
     compact_target,
@@ -175,6 +224,7 @@ from merkle_demo import (
     parse_block_header,
     verify_issued_bundle,
     verify_issued_message,
+    verify_receipt_against_issued,
 )
 # Regtest PoW limit bits; regtest_lab.REGTEST_BITS carries the same
 # value and a test pins the two together against drift. Defined
@@ -184,6 +234,7 @@ REGTEST_POW_LIMIT_BITS = 0x207FFFFF
 
 BUNDLE_FORMAT = "cronohash-bundle/1"
 BUNDLE_FORMAT_V2 = "cronohash-bundle/2"
+BUNDLE_FORMAT_V3 = "cronohash-bundle/3"
 LITE_FORMAT = "cronohash-lite/1"
 
 # Resource bounds for the raw-message formats (/2 and Lite), which
@@ -220,6 +271,28 @@ _BUNDLE_V2_KEYS = {
     "merkle_proof", "anchor", "freshness", "claimed_send_time",
 }
 
+# /3 is /2 plus the receipt, whole: the signed FE-RECEIPT-3
+# object, its Merkle proof and its anchor record, all three
+# mandatory.  No mode field, no digest-format field, no optional
+# receipt -- a /3 missing any of the three is malformed, not
+# Standard under a stronger name, and a /2 carrying any of them
+# is unknown-field malformed, not Full nobody checked.
+_BUNDLE_V3_KEYS = _BUNDLE_V2_KEYS | {
+    "receipt", "receipt_merkle_proof", "receipt_anchor",
+}
+
+# The FE-RECEIPT-3 object, exactly as merkle_demo signs it.  Its
+# "recipient_public_key" is inside the signed payload and is only
+# compared against the verifier-pinned key, which is why the
+# nested trust-root rule does not reject it here: a receipt
+# carrying its own key proves nothing until the pin matches, and
+# the composition checks that before anything is credited.
+_RECEIPT_KEYS = {
+    "type", "version", "status", "signer_role", "message_hash",
+    "author_leaf", "recipient", "recipient_public_key",
+    "claimed_received_at", "signature",
+}
+
 # Lite names its digest format because H may be FE3 or FE4; the
 # name cannot downgrade anything, since the verifier recomputes
 # the named digest and the FE3/FE4 tag is inside H, so relabeling
@@ -241,7 +314,10 @@ _TRUST_ROOT_KEYS = {
     "headers_chain", "chain_headers",
     "recipient_public_key", "recipient_public_key_hex",
     "expected_recipient", "expected_signer_role",
-    "expected_receipt_status",
+    "expected_receipt_status", "receipt_public_key",
+    "receipt_public_key_hex", "receipt_key",
+    "max_receipt_anchor_delay_seconds",
+    "max_server_receipt_anchor_delay_seconds",
 }
 
 # Result flags that must all be set for a production pass.
@@ -263,6 +339,22 @@ _REQUIRED_FLAGS = (
 _REQUIRED_LITE_FLAGS = tuple(
     flag for flag in _REQUIRED_FLAGS
     if flag != "author_signature_checked")
+
+# Full is every signed check plus the receipt whole: attestation
+# verified under the pin, signed receipt anchored in a real
+# transaction, checkpoint tied through the receipt bound, claimed
+# time bounded and inside the published cap.  An ok with any of
+# these unset is downgraded to a rejection, like every profile
+# here -- a Full verdict is never an issuance verdict with a
+# receipt nobody finished checking.
+_REQUIRED_FULL_FLAGS = _REQUIRED_FLAGS + (
+    "receipt_checked",
+    "receipt_anchor_checked",
+    "receipt_anchor_real_tx_checked",
+    "receipt_checkpoint_checked",
+    "receipt_claimed_time_checked",
+    "receipt_anchor_delay_cap_checked",
+)
 
 
 class VerifierConfigError(ValueError):
@@ -464,22 +556,22 @@ def _shape_reason(bundle, allowed_keys):
     return None
 
 
-def _decode_proof(value, max_steps=None):
+def _decode_proof(value, max_steps=None, label="merkle_proof"):
     """(proof, None) or (None, reason) for a strict Merkle proof."""
     if not isinstance(value, list):
-        return None, "merkle_proof is not a list"
+        return None, f"{label} is not a list"
     if max_steps is not None and len(value) > max_steps:
-        return None, (f"merkle_proof carries {len(value)} steps; "
+        return None, (f"{label} carries {len(value)} steps; "
                       f"{max_steps} address every batch there could be")
     proof = []
     for step in value:
         if not isinstance(step, dict) \
                 or set(step) != {"sibling", "is_left"} \
                 or not isinstance(step["is_left"], bool):
-            return None, "a merkle_proof step is malformed"
+            return None, f"a {label} step is malformed"
         sibling = _canonical_hex_bytes(step["sibling"], 32)
         if sibling is None:
-            return None, "a merkle_proof sibling is not canonical hex"
+            return None, f"a {label} sibling is not canonical hex"
         proof.append({"sibling": sibling, "is_left": step["is_left"]})
     return proof, None
 
@@ -525,6 +617,34 @@ _SIGNED_NOT_PROVED = [
     "receipt",
     "an exact instant: the signed form is bounded by the window "
     "[F, A], and the claimed send time is a claim inside it",
+    "anything outside the covered set: uncovered headers such as "
+    "Reply-To and any declared X-Forensic-Mode, transport "
+    "dressing, and how a reader renders the message",
+]
+
+_FULL_NOT_PROVED = [
+    "which person held the pinned author key, or the pinned "
+    "server key: possession is not identity, and a copied or "
+    "stolen key signs just as well",
+    "that delivery in fact happened: the receipt is the signed "
+    "attestation of whoever held the pinned server key, and a "
+    "dishonest or compromised key holder attests falsely with "
+    "every cryptographic check passing",
+    "that any person read, opened or understood the message, or "
+    "was present: a server receipt says nothing about a person",
+    "that the receipt signer is independent of the sender's "
+    "operator: one operator can hold both keys, and only the "
+    "verifier's own knowledge of whose keys it pinned can judge "
+    "that",
+    "an exact instant, for sending or for receipt: the signed "
+    "form is bounded by the window [F, A], the claimed receipt "
+    "time is a claim the receipt anchor bounds and the published "
+    "delay cap limits, and the measured delay in this verdict is "
+    "the backdating room the claim kept",
+    "that the From header tells the truth, or that the pinned "
+    "recipient is the address the message names: the recipient "
+    "is the verifier's pin, checked against the signed receipt, "
+    "not derived from the covered headers",
     "anything outside the covered set: uncovered headers such as "
     "Reply-To and any declared X-Forensic-Mode, transport "
     "dressing, and how a reader renders the message",
@@ -711,23 +831,44 @@ def _strict_records_reason(freshness, anchor, legacy_v1=False):
     it as stated-but-unchecked beside the verifier's own count.
     The new formats do not carry the field at all.
     """
-    for label, record in (("freshness", freshness), ("anchor", anchor)):
-        if isinstance(record, dict):
-            trust = sorted(set(record) & _TRUST_ROOT_KEYS)
-            if trust:
-                return (f"{label} supplies verifier trust root(s) "
-                        + ", ".join(trust)
-                        + "; trust roots are pinned by the verifier "
-                          "out of band, at every nesting level")
+    if isinstance(freshness, dict):
+        trust = sorted(set(freshness) & _TRUST_ROOT_KEYS)
+        if trust:
+            return ("freshness supplies verifier trust root(s) "
+                    + ", ".join(trust)
+                    + "; trust roots are pinned by the verifier "
+                      "out of band, at every nesting level")
     if not isinstance(freshness, dict) \
             or set(freshness) != _FRESHNESS_KEYS:
         return ("freshness must carry exactly "
                 + ", ".join(sorted(_FRESHNESS_KEYS)))
+    if _canonical_hex_bytes(freshness["block_hash"], 32) is None:
+        return "freshness block hash is not canonical 32-byte hex"
+    return _strict_anchor_reason(anchor, "anchor",
+                                 legacy_v1=legacy_v1)
+
+
+def _strict_anchor_reason(anchor, label, legacy_v1=False):
+    """One anchor record's exact nested shape, or a reason.
+
+    The issuance anchor and the receipt anchor go through this one
+    rule (round 202): a second anchor record with a looser shape
+    would be the nested-junk hole of v1.3.0 reopened beside the
+    record that closed it.  ``label`` only names which anchor the
+    reason is about.
+    """
+    if isinstance(anchor, dict):
+        trust = sorted(set(anchor) & _TRUST_ROOT_KEYS)
+        if trust:
+            return (f"{label} supplies verifier trust root(s) "
+                    + ", ".join(trust)
+                    + "; trust roots are pinned by the verifier "
+                      "out of band, at every nesting level")
     anchor_keys = _ANCHOR_KEYS | ({"confirmations"} if legacy_v1
                                   else set())
     if not isinstance(anchor, dict) \
             or not _ANCHOR_KEYS <= set(anchor) <= anchor_keys:
-        return ("anchor must carry exactly "
+        return (f"{label} must carry exactly "
                 + ", ".join(sorted(_ANCHOR_KEYS))
                 + (", plus the legacy confirmations snapshot"
                    if legacy_v1 else ""))
@@ -735,36 +876,34 @@ def _strict_records_reason(freshness, anchor, legacy_v1=False):
         stated = anchor["confirmations"]
         if not isinstance(stated, int) or isinstance(stated, bool) \
                 or stated < 1:
-            return ("anchor confirmations is not a positive "
+            return (f"{label} confirmations is not a positive "
                     "integer snapshot")
     inclusion = anchor["inclusion"]
     if isinstance(inclusion, dict):
         trust = sorted(set(inclusion) & _TRUST_ROOT_KEYS)
         if trust:
-            return ("anchor inclusion supplies verifier trust "
+            return (f"{label} inclusion supplies verifier trust "
                     "root(s) " + ", ".join(trust))
     if not isinstance(inclusion, dict) \
             or set(inclusion) != _INCLUSION_KEYS:
-        return ("anchor inclusion must carry exactly "
+        return (f"{label} inclusion must carry exactly "
                 + ", ".join(sorted(_INCLUSION_KEYS)))
-    if _canonical_hex_bytes(freshness["block_hash"], 32) is None:
-        return "freshness block hash is not canonical 32-byte hex"
     if _canonical_hex_bytes(anchor["root"], 32) is None:
-        return "anchor root is not canonical 32-byte hex"
+        return f"{label} root is not canonical 32-byte hex"
     if _canonical_hex_bytes(inclusion["tx"]) is None:
-        return "anchor transaction is not canonical hex"
+        return f"{label} transaction is not canonical hex"
     if _canonical_hex_bytes(inclusion["txid"], 32) is None:
-        return "anchor txid is not canonical 32-byte hex"
+        return f"{label} txid is not canonical 32-byte hex"
     branch = inclusion["branch"]
     if not isinstance(branch, list) or (
             not legacy_v1 and len(branch) > _MAX_PROOF_STEPS):
-        return "anchor branch is not a bounded list of steps"
+        return f"{label} branch is not a bounded list of steps"
     for step in branch:
         if not isinstance(step, dict) \
                 or set(step) != {"sibling", "is_left"} \
                 or not isinstance(step["is_left"], bool) \
                 or _canonical_hex_bytes(step["sibling"], 32) is None:
-            return "an anchor branch step is malformed"
+            return f"a {label} branch step is malformed"
     return None
 
 
@@ -872,41 +1011,34 @@ def _issued(leaf, decoded, headers, *, checkpoint, chain_name,
         require_difficulty_schedule=True)
 
 
-def _verify_bundle_v2(bundle, headers, *, author_public_key,
-                      checkpoint, chain_name, pow_limit_bits,
-                      pow_max_target) -> dict:
-    """cronohash-bundle/2: raw message, FE4, signature, [F, A]."""
-    def reject(reason):
-        return _annotate(
-            {"ok": False, "reason": reason,
-             "production_profile": chain_name,
-             "author_signature_checked": False,
-             "receipt_checked": False},
-            digest_format="FE4", mode="standard", proved=[],
-            not_proved=_SIGNED_NOT_PROVED)
+def _fe4_issuance(decoded, signature, headers, *,
+                  author_public_key, checkpoint, chain_name,
+                  pow_limit_bits, pow_max_target):
+    """(result, digest, leaf): the /2 issuance, shared with /3.
 
-    decoded, reason = _decode_raw_message_bundle(
-        bundle, _BUNDLE_V2_KEYS, BUNDLE_FORMAT_V2)
-    if decoded is None:
-        return reject(f"malformed bundle: {reason}")
-    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
-    if signature is None:
-        return reject("malformed bundle: author_signature_hex is "
-                      "not canonical 64-byte hex")
+    Digest recomputed from the raw message, signature under the
+    pinned key, signature-bound leaf, then the one section-8
+    composition.  /3 adds a receipt over exactly this result, so
+    the issuance a Full verdict stands on is the issuance a
+    Standard verdict stands on, not a second copy of it.  On a
+    digest or signature refusal the leaf is None and the result
+    carries only the reason (and the recomputed hash, where one
+    exists); annotation is the caller's, because the mode differs.
+    """
     digest, reason = _digest_of(decoded["message"], decoded["salt"],
                                 decoded["freshness_block_hash"], "FE4")
     if digest is None:
-        return reject(reason)
+        return {"ok": False, "reason": reason}, None, None
     if not author_verify_ed25519(author_public_key, digest, signature):
         # Also where every relabeling dies: an FE3 signature, a
         # signature over another message, and the same bytes with
         # invoice.pdf renamed invoice.pdf.exe all recompute a
         # digest this signature was never made over.
-        result = reject(
-            "author signature does not verify over the recomputed "
-            "FE4 digest under the verifier-pinned author key")
-        result["message_hash"] = digest.hex()
-        return result
+        return ({"ok": False,
+                 "reason": ("author signature does not verify over "
+                            "the recomputed FE4 digest under the "
+                            "verifier-pinned author key"),
+                 "message_hash": digest.hex()}, digest, None)
     leaf = bind_signature(digest, signature)
     result = dict(_issued(leaf, decoded, headers,
                           checkpoint=checkpoint, chain_name=chain_name,
@@ -917,6 +1049,53 @@ def _verify_bundle_v2(bundle, headers, *, author_public_key,
     result["receipt_checked"] = False
     result["message_hash"] = digest.hex()
     result["author_leaf"] = leaf.hex()
+    return result, digest, leaf
+
+
+_FE4_PROVED = [
+    "whoever held the verifier-pinned key signed exactly "
+    "this canonical FE4 content -- body, covered headers, "
+    "and every part's bytes, name, type, disposition, "
+    "order and MIME-tree shape",
+    "the signature-bound form commits to the freshness "
+    "block and sits in the anchored batch, so it is "
+    "bounded by the window [F, A] on the verifier's own "
+    "headers, checkpoint, proof of work and difficulty "
+    "schedule",
+]
+
+
+def _verify_bundle_v2(bundle, headers, *, author_public_key,
+                      checkpoint, chain_name, pow_limit_bits,
+                      pow_max_target) -> dict:
+    """cronohash-bundle/2: raw message, FE4, signature, [F, A]."""
+    def reject(reason, extra=None):
+        result = {"ok": False, "reason": reason,
+                  "production_profile": chain_name,
+                  "author_signature_checked": False,
+                  "receipt_checked": False}
+        result.update(extra or {})
+        return _annotate(
+            result, digest_format="FE4", mode="standard", proved=[],
+            not_proved=_SIGNED_NOT_PROVED)
+
+    decoded, reason = _decode_raw_message_bundle(
+        bundle, _BUNDLE_V2_KEYS, BUNDLE_FORMAT_V2)
+    if decoded is None:
+        return reject(f"malformed bundle: {reason}")
+    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
+    if signature is None:
+        return reject("malformed bundle: author_signature_hex is "
+                      "not canonical 64-byte hex")
+    result, _digest, leaf = _fe4_issuance(
+        decoded, signature, headers,
+        author_public_key=author_public_key, checkpoint=checkpoint,
+        chain_name=chain_name, pow_limit_bits=pow_limit_bits,
+        pow_max_target=pow_max_target)
+    if leaf is None:
+        return reject(result["reason"],
+                      {key: result[key] for key in result
+                       if key not in ("ok", "reason")})
     _assert_flags(result, _REQUIRED_FLAGS)
     if result["ok"]:
         result["reason"] = (
@@ -924,18 +1103,137 @@ def _verify_bundle_v2(bundle, headers, *, author_public_key,
             "no delivery receipt)")
     return _annotate(
         result, digest_format="FE4", mode="standard",
-        proved=[
-            "whoever held the verifier-pinned key signed exactly "
-            "this canonical FE4 content -- body, covered headers, "
-            "and every part's bytes, name, type, disposition, "
-            "order and MIME-tree shape",
-            "the signature-bound form commits to the freshness "
-            "block and sits in the anchored batch, so it is "
-            "bounded by the window [F, A] on the verifier's own "
-            "headers, checkpoint, proof of work and difficulty "
-            "schedule",
-        ],
-        not_proved=_SIGNED_NOT_PROVED)
+        proved=_FE4_PROVED, not_proved=_SIGNED_NOT_PROVED)
+
+
+def _verify_bundle_v3(bundle, headers, *, author_public_key,
+                      checkpoint, chain_name, pow_limit_bits,
+                      pow_max_target, receipt_public_key,
+                      expected_recipient,
+                      expected_receipt_status) -> dict:
+    """cronohash-bundle/3: /2 plus an anchored server receipt.
+
+    The pins arrive already validated by ``verify_production_bundle``
+    (missing ones are a configuration error there, never a verdict
+    here).  Order matters and is fail-closed at every step: exact
+    shape, the receipt's own shape and Full's narrow rules (server
+    role, a claimed time), the issuance exactly as /2, and only
+    over a passing issuance the rounds 29-32 composition -- pinned
+    key, recipient and role, signed status pinned or derived,
+    receipt anchor in a real transaction on the verifier's own
+    headers with linkage, work, schedule and checkpoint through
+    its delayed bound, claimed time inside the published caps.
+    Every Full flag must then be set, or the ok is a rejection.
+    """
+    def reject(reason, extra=None):
+        result = {"ok": False, "reason": reason,
+                  "production_profile": chain_name,
+                  "author_signature_checked": False,
+                  "receipt_checked": False}
+        result.update(extra or {})
+        return _annotate(
+            result, digest_format="FE4", mode="full", proved=[],
+            not_proved=_FULL_NOT_PROVED)
+
+    decoded, reason = _decode_raw_message_bundle(
+        bundle, _BUNDLE_V3_KEYS, BUNDLE_FORMAT_V3)
+    if decoded is None:
+        return reject(f"malformed bundle: {reason}")
+    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
+    if signature is None:
+        return reject("malformed bundle: author_signature_hex is "
+                      "not canonical 64-byte hex")
+    receipt = bundle["receipt"]
+    if not isinstance(receipt, dict) \
+            or set(receipt) != _RECEIPT_KEYS:
+        return reject(
+            "malformed bundle: receipt must carry exactly "
+            + ", ".join(sorted(_RECEIPT_KEYS))
+            + " (the signed FE-RECEIPT-3 object, nothing beside it)")
+    if receipt["signer_role"] != "server":
+        # Not a signature judgment -- the composition would refuse
+        # it under the pinned server role anyway -- but the reason
+        # a reader needs: Full requires the Level 1 server receipt,
+        # and a client attestation, however genuine, is not it.
+        return reject(
+            "receipt signer role is not 'server': Full requires "
+            "the Level 1 server receipt, and a client receipt is "
+            "additional assurance in a future format, never a "
+            "substitute for it")
+    if receipt["claimed_received_at"] is None:
+        return reject(
+            "receipt claims no receipt time: a signed statement "
+            "with no claimed time has no delay to cap and is not a "
+            "production Full verdict, however genuine the "
+            "signature")
+    receipt_proof, reason = _decode_proof(
+        bundle["receipt_merkle_proof"], max_steps=_MAX_PROOF_STEPS,
+        label="receipt_merkle_proof")
+    if receipt_proof is None:
+        return reject(f"malformed bundle: {reason}")
+    reason = _strict_anchor_reason(bundle["receipt_anchor"],
+                                   "receipt anchor")
+    if reason is not None:
+        return reject(f"malformed bundle: {reason}")
+    result, digest, leaf = _fe4_issuance(
+        decoded, signature, headers,
+        author_public_key=author_public_key, checkpoint=checkpoint,
+        chain_name=chain_name, pow_limit_bits=pow_limit_bits,
+        pow_max_target=pow_max_target)
+    if leaf is None:
+        return reject(result["reason"],
+                      {key: result[key] for key in result
+                       if key not in ("ok", "reason")})
+    _assert_flags(result, _REQUIRED_FLAGS)
+    if result["ok"]:
+        result = verify_receipt_against_issued(
+            result, digest=digest, author_leaf=leaf,
+            claimed_send_time=decoded["claimed_send_time"],
+            freshness=decoded["freshness"],
+            issuance_anchor=decoded["anchor"], chain=headers,
+            receipt=receipt,
+            recipient_public_key=receipt_public_key,
+            expected_recipient=expected_recipient,
+            expected_receipt_status=expected_receipt_status,
+            expected_signer_role="server",
+            receipt_proof=receipt_proof,
+            receipt_anchor=bundle["receipt_anchor"],
+            pow_max_target=pow_max_target,
+            require_real_anchor_tx=True,
+            checkpoint=checkpoint,
+            expected_chain=chain_name,
+            require_difficulty_schedule=True,
+            pow_limit_bits=pow_limit_bits)
+        _assert_flags(result, _REQUIRED_FULL_FLAGS)
+    result["receipt_recipient"] = expected_recipient
+    status = result.get("receipt_status")
+    proved = list(_FE4_PROVED)
+    if result["ok"]:
+        attested = ("delivery to the pinned recipient"
+                    if status == "delivered" else
+                    "non-delivery to the pinned recipient")
+        result["reason"] = (
+            "issuance verified inside [F, A] (FE4, full mode); "
+            f"server receipt attesting {status} anchored, claimed "
+            "receipt time bounded by its anchor and inside the "
+            "published delay cap -- an attestation by whoever held "
+            "the pinned server key, not delivery observed")
+        proved.append(
+            "whoever held the verifier-pinned server key signed an "
+            f"attestation of {attested} over exactly this digest "
+            "and this signature-bound author leaf, in the server "
+            "role, with the claimed receipt time inside the "
+            "signature")
+        proved.append(
+            "the signed receipt sits in its anchored batch on the "
+            "same chain, in a real transaction, with linkage, "
+            "proof of work, difficulty schedule and the verifier's "
+            "checkpoint checked through its confirmation-delayed "
+            "bound, and the measured anchor delay fits the "
+            "published cap for a server receipt")
+    return _annotate(
+        result, digest_format="FE4", mode="full",
+        proved=proved, not_proved=_FULL_NOT_PROVED)
 
 
 def verify_lite_bundle(bundle, headers, *, checkpoint, chain_name,
@@ -970,7 +1268,8 @@ def verify_lite_bundle(bundle, headers, *, checkpoint, chain_name,
 
     if isinstance(bundle, dict) \
             and bundle.get("format") in (BUNDLE_FORMAT,
-                                         BUNDLE_FORMAT_V2):
+                                         BUNDLE_FORMAT_V2,
+                                         BUNDLE_FORMAT_V3):
         return reject(
             "a signed issuance bundle is not a Lite bundle; verify "
             "it with the pinned author key, or not at all")
@@ -1017,27 +1316,103 @@ def verify_lite_bundle(bundle, headers, *, checkpoint, chain_name,
 
 def verify_production_bundle(bundle, headers, *, author_public_key,
                              checkpoint, chain_name,
-                             pow_limit_bits=None) -> dict:
+                             pow_limit_bits=None,
+                             receipt_public_key=None,
+                             expected_recipient=None,
+                             expected_receipt_status=None) -> dict:
     """Verify one signed bundle under the full production profile.
 
-    ``cronohash-bundle/1`` (FE3 triple) and ``cronohash-bundle/2``
-    (raw message, FE4) dispatch on the format field and on
-    nothing else; a Lite bundle rejects here by name, because
-    running it under a pinned author key would dress an unsigned
-    commitment as a signed verdict.  ``headers`` is the parsed
-    verifier-owned header list (``parse_headers_file``).
-    ``author_public_key`` (32 bytes), ``checkpoint`` ((height,
-    hash) pair) and ``chain_name`` are the verifier's pinned trust
-    roots; missing or malformed ones raise VerifierConfigError
-    instead of producing a verdict.
+    ``cronohash-bundle/1`` (FE3 triple), ``/2`` (raw message, FE4)
+    and ``/3`` (/2 plus an anchored server receipt) dispatch on
+    the format field and on nothing else; a Lite bundle rejects
+    here by name, because running it under a pinned author key
+    would dress an unsigned commitment as a signed verdict.
+    ``headers`` is the parsed verifier-owned header list
+    (``parse_headers_file``).  ``author_public_key`` (32 bytes),
+    ``checkpoint`` ((height, hash) pair) and ``chain_name`` are the
+    verifier's pinned trust roots; missing or malformed ones raise
+    VerifierConfigError instead of producing a verdict.
+
+    The receipt pins are trust roots of the same kind, and the
+    expectation they state is enforced in both directions (round
+    202).  A /3 bundle without ``receipt_public_key`` (the pinned
+    server key, 32 bytes) and ``expected_recipient`` is a
+    configuration error: no verdict exists, because checking a
+    receipt against the key and recipient it names itself would
+    manufacture one.  Any receipt pin supplied beside a bundle
+    that carries no receipt rejects that bundle: a verifier who
+    expected Full is never quietly handed Standard by a presenter
+    who stripped the receipt fields.  ``expected_receipt_status``
+    may pin the one status the verifier will credit; left None,
+    the status is derived from the signed bytes and named in the
+    verdict, a non-delivery verifying as exactly that.
     """
     if not isinstance(author_public_key, bytes) \
             or len(author_public_key) != 32:
         raise VerifierConfigError(
             "pinned author public key must be 32 bytes, supplied by "
             "the verifier out of band")
+    if receipt_public_key is not None and (
+            not isinstance(receipt_public_key, bytes)
+            or len(receipt_public_key) != 32):
+        raise VerifierConfigError(
+            "pinned server receipt public key must be 32 bytes, "
+            "supplied by the verifier out of band")
+    if expected_recipient is not None and (
+            not isinstance(expected_recipient, str)
+            or not expected_recipient):
+        raise VerifierConfigError(
+            "pinned recipient must be a non-empty string")
+    if expected_receipt_status is not None \
+            and expected_receipt_status not in RECEIPT_STATUSES:
+        raise VerifierConfigError(
+            "expected receipt status must be 'delivered' or "
+            "'non-delivered'")
     pow_limit_bits, pow_max_target = _production_profile(
         headers, checkpoint, chain_name, pow_limit_bits)
+    receipt_expected = (receipt_public_key is not None
+                        or expected_recipient is not None
+                        or expected_receipt_status is not None)
+    bundle_format = (bundle.get("format")
+                     if isinstance(bundle, dict) else None)
+    if bundle_format == BUNDLE_FORMAT_V3 and (
+            receipt_public_key is None
+            or expected_recipient is None):
+        shape = _shape_reason(bundle, _BUNDLE_V3_KEYS)
+        if shape is not None:
+            # A /2 relabelled /3 is a malformed exhibit and gets a
+            # verdict; only a well-shaped Full bundle makes the
+            # missing pins the verifier's own error.
+            return _annotate(
+                {"ok": False, "reason": f"malformed bundle: {shape}",
+                 "production_profile": chain_name,
+                 "author_signature_checked": False,
+                 "receipt_checked": False},
+                digest_format="FE4", mode="full", proved=[],
+                not_proved=_FULL_NOT_PROVED)
+        raise VerifierConfigError(
+            "a cronohash-bundle/3 receipt is checked only under a "
+            "server key and a recipient the verifier pins out of "
+            "band (--receipt-key and --recipient); the key and "
+            "recipient inside the receipt are claims, never pins, "
+            "and no Full verdict exists without them")
+    if receipt_expected and bundle_format in (BUNDLE_FORMAT,
+                                              BUNDLE_FORMAT_V2):
+        # The downgrade a stripped receipt wants: the verifier
+        # asked for a receipt and the exhibit carries none.  Said
+        # as a rejection, never absorbed into a Standard ok.
+        return _annotate(
+            {"ok": False,
+             "reason": ("receipt pins were supplied but this "
+                        "bundle carries no receipt: a verifier "
+                        "expecting Full is not handed Standard by "
+                        "stripping the receipt fields"),
+             "production_profile": chain_name,
+             "author_signature_checked": False,
+             "receipt_checked": False},
+            digest_format=("FE3" if bundle_format == BUNDLE_FORMAT
+                           else "FE4"),
+            mode="standard", proved=[], not_proved=_SIGNED_NOT_PROVED)
 
     if isinstance(bundle, dict) \
             and bundle.get("format") == LITE_FORMAT:
@@ -1061,6 +1436,16 @@ def verify_production_bundle(bundle, headers, *, author_public_key,
             checkpoint=checkpoint, chain_name=chain_name,
             pow_limit_bits=pow_limit_bits,
             pow_max_target=pow_max_target)
+    if isinstance(bundle, dict) \
+            and bundle.get("format") == BUNDLE_FORMAT_V3:
+        return _verify_bundle_v3(
+            bundle, headers, author_public_key=author_public_key,
+            checkpoint=checkpoint, chain_name=chain_name,
+            pow_limit_bits=pow_limit_bits,
+            pow_max_target=pow_max_target,
+            receipt_public_key=receipt_public_key,
+            expected_recipient=expected_recipient,
+            expected_receipt_status=expected_receipt_status)
 
     decoded, reason = _decode_bundle(bundle)
     if decoded is None:
@@ -1150,10 +1535,26 @@ def main(argv=None) -> int:
     verify = sub.add_parser(
         "verify",
         help="verify one signed issuance bundle "
-             "(cronohash-bundle/1 FE3 or /2 FE4)")
+             "(cronohash-bundle/1 FE3, /2 FE4, or /3 FE4 plus an "
+             "anchored server receipt)")
     chain_args(verify)
     verify.add_argument("--author-key", required=True,
                         help="pinned author public key, 64 hex chars")
+    verify.add_argument(
+        "--receipt-key", default=None,
+        help="pinned server receipt public key, 64 hex chars; "
+             "required with --recipient for a /3 bundle, and "
+             "supplying it beside a bundle with no receipt "
+             "rejects that bundle")
+    verify.add_argument(
+        "--recipient", default=None,
+        help="the recipient the signed receipt must name, from "
+             "your own source")
+    verify.add_argument(
+        "--expected-receipt-status", default=None,
+        choices=("delivered", "non-delivered"),
+        help="credit only this signed status (default: derive it "
+             "from the signed receipt and name it)")
     lite = sub.add_parser(
         "verify-lite",
         help="verify one cronohash-lite/1 bundle: existence of "
@@ -1201,11 +1602,18 @@ def main(argv=None) -> int:
 
     try:
         author_key = None
+        receipt_key = None
         if args.command == "verify":
             author_key = _canonical_hex_bytes(args.author_key, 32)
             if author_key is None:
                 raise VerifierConfigError(
                     "--author-key is not canonical 32-byte hex")
+            if args.receipt_key is not None:
+                receipt_key = _canonical_hex_bytes(
+                    args.receipt_key, 32)
+                if receipt_key is None:
+                    raise VerifierConfigError(
+                        "--receipt-key is not canonical 32-byte hex")
         checkpoint = _parse_checkpoint(args.checkpoint)
         pow_limit_bits = None
         if args.pow_limit_bits is not None:
@@ -1245,7 +1653,11 @@ def main(argv=None) -> int:
             result = verify_production_bundle(
                 bundle, headers, author_public_key=author_key,
                 checkpoint=checkpoint, chain_name=args.chain,
-                pow_limit_bits=pow_limit_bits)
+                pow_limit_bits=pow_limit_bits,
+                receipt_public_key=receipt_key,
+                expected_recipient=args.recipient,
+                expected_receipt_status=(
+                    args.expected_receipt_status))
     except VerifierConfigError as error:
         print(f"verifier configuration error: {error}", file=sys.stderr)
         return 2
