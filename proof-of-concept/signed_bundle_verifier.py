@@ -320,9 +320,14 @@ def _check_bitcoin_attestation(attestation, headers, checkpoint,
             f"{height}; the attestation is false on this chain "
             "(fabricated, or a block reorganised out of it)"))
         return record
-    confirmations = 0
-    while height + confirmations + 1 in heights:
-        confirmations += 1
+    # Only the checked span counts (round 205, reproduced on the
+    # real live-anchor vectors): headers past span_through were
+    # scoped out of the chain, work and schedule checks above, so
+    # counting their mere presence let twenty all-zero headers
+    # turn six checked confirmations into twenty-six in the
+    # verdict.  Every height in the span is present, consecutive,
+    # linked and worked, so the span's own depth is the count.
+    confirmations = span_through - height
     record.update(
         status="checked",
         block_hash_hex=header["hash"].hex(),
