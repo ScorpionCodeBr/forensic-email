@@ -81,15 +81,18 @@ from merkle_demo import (
 from production_verifier import parse_strict_json
 
 # The project release, kept equal to ../VERSION by test.  v1.1.0
-# added FE4, this command and the opt-in anchor; v1.2.0 joins the
+# added FE4, this command and the opt-in anchor; v1.2.0 joined the
 # FE4 bundle and its sidecar to the strict verifier's own headers
-# (signed_bundle_verifier.py).  Minor, not major, both times: FE3
-# hashes and bundles, FE4 digests, the bundle and sidecar formats
-# and the section-8 path are unchanged, and nothing already signed
-# changes meaning -- a verifier learned to read more, no artifact
-# was rewritten.  Format versions below are a different thing and
-# do not move with it.
-__version__ = "1.2.0"
+# (signed_bundle_verifier.py); v1.3.0 is the external-audit
+# correction (bundle/2, Lite, one leaf-payload set, the /1 nested
+# shape closed, AUDIT_RESPONSE.md).  Minor, not major, each time:
+# FE3 hashes, FE4 digests and honest bundles and sidecars keep
+# their meaning, the new formats are additive, and nothing already
+# signed changes meaning -- a /1 exhibit carrying nested junk, a
+# nested trust root or non-canonical nested hex stops passing,
+# which no honest bundle ever carried.  Format versions below are
+# a different thing and do not move with it.
+__version__ = "1.3.0"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict CronoHash verifier: §8 bundles (round 132), signed FE4 mail (v1.2.0).
+"""Strict CronoHash verifier: §8 bundles /1, /2 and Lite, signed FE4 mail.
 
 Marco-primeiro, production-verifier milestone. Until this round every
 production setting was an opt-in flag on ``verify_issued_bundle``
@@ -78,13 +78,76 @@ module rather than inside it because the CLI imports this module's
 strict JSON parser and a cycle, or a copied bundle loader, would
 be worse; its docstring carries the coverage rules and the limits
 (one-sided, no freshness, not the section-8 window, pending never
-proof, possession never identity).  The section-8 issuance bundle
-above still carries FE3; nothing here moves an FE3 hash.
+proof, possession never identity).
+
+External-audit fix (2026-12-17): the section-8 issuance bundle
+above carried FE3 only, so the strict two-sided window still
+exhibited attachment names, types, dispositions and MIME-tree
+shape it did not bind.  ``cronohash-bundle/2`` closes that without
+moving anything already signed: it carries the raw presented
+message (canonical ``message_hex``), the salt, the author
+signature, the Merkle proof, the anchor, the freshness record and
+the claimed send time -- and nothing else.  The verifier
+recomputes the FE4 digest from the message itself, with B_F read
+from the freshness record (freshness is mandatory: /2 is the
+two-sided issuance form, and a bundle without B_F is not a /2),
+checks the signature under the verifier-pinned key, derives the
+signature-bound leaf, and runs the same ``verify_issued_message``
+composition as /1 -- window [F, A], header chain, proof of work,
+difficulty schedule, checkpoint, real anchor transaction -- under
+the same production profile, asserted flag by flag.  An honest /1
+bundle verifies as before -- same digest, same window, same
+meaning -- and its verdict now also says, in fields, that it is
+FE3 and that attachment metadata is not bound.  One /1 reading
+did close in v1.3.0: nested freshness/anchor/inclusion fields
+are exact (unknown fields and nested trust roots reject, where
+the composition used to ignore them), nested hex must be
+canonical (the composition's ``bytes.fromhex`` also took
+uppercase and embedded spaces), and the legacy
+``anchor.confirmations`` -- a time-varying snapshot the honest
+producer writes as its default 1, never a count read from the
+verifier's headers -- is shape-checked only and reported in the
+verdict as stated-but-unchecked, beside the number of the
+verifier's own headers at and after the anchor.  A /1 exhibit
+carrying nested junk, a nested trust root or a second hex
+encoding that passed before v1.3.0 no longer passes; no honest
+bundle the lab ever emitted carries any of those (checked
+against the lab bundle: exact nested keys, canonical hex).  /2 carries no
+delivery receipt: the receipt composition (pinning, anchored
+claimed time, promptness caps) lives inside
+``merkle_demo.verify_issued_bundle``, coupled to the FE3 bundle,
+and copying it here would be two receipt verifiers waiting to
+drift, so /2 is standard mode and says delivery is not proved --
+there is no full mode in this verifier.
+
+The same audit found Lite described but nowhere in code.  Lite is
+now one narrow thing: the leaf ``SHA-256("FE-LITE-1\\x00" || H)``
+over a salted FE3 or FE4 digest H (the FE3/FE4 tag is inside H),
+anchored in the same freshness form, verified by
+``verify_lite_bundle`` / ``verify-lite`` with no author key at
+all.  It proves existence of the committed form inside [F, A]
+and nothing else -- no authorship, no signature, no sending, no
+delivery; anyone can anchor a Lite leaf, and anyone holding the
+salt can test candidate messages at one SHA-256 per candidate.
+The raw digest H is not a valid leaf in any mode, a Lite leaf is
+never accepted as a signed leaf or the reverse (each verifier
+recomputes its own leaf from the message, so a key obtained later
+cannot upgrade a Lite anchor), and the mode in every verdict is
+derived from the artifacts presented -- a declared
+``X-Forensic-Mode`` header is unsigned, uncovered and never read
+here.  One-sided Lite (anchor only, no freshness) is deliberately
+not a production path: it would need a second copy of the anchor
+inclusion, checkpoint and schedule composition that
+``verify_issued_message`` already owns.
 
 Usage:
     python3 production_verifier.py verify \
         --bundle bundle.json --headers headers.json \
         --author-key <64 hex> --checkpoint <height>:<64 hex> \
+        --chain bitcoin|regtest|signet [--pow-limit-bits 0x...]
+    python3 production_verifier.py verify-lite \
+        --bundle lite.json --headers headers.json \
+        --checkpoint <height>:<64 hex> \
         --chain bitcoin|regtest|signet [--pow-limit-bits 0x...]
     python3 production_verifier.py verify-signed \
         --message message.eml --bundle message.eml.cronohash.json \
@@ -97,14 +160,21 @@ stdout), 2 = verifier-configuration / usage error (no verdict).
 """
 
 import argparse
+import hashlib
 import json
 import sys
 
+from mail_canonical import canonicalize_mail
+from mail_fe4 import canonicalize_mail_fe4, message_hash_fe4
 from merkle_demo import (
     BITCOIN_POW_LIMIT_BITS,
+    author_verify_ed25519,
+    bind_signature,
     compact_target,
+    message_hash,
     parse_block_header,
     verify_issued_bundle,
+    verify_issued_message,
 )
 # Regtest PoW limit bits; regtest_lab.REGTEST_BITS carries the same
 # value and a test pins the two together against drift. Defined
@@ -113,6 +183,18 @@ from merkle_demo import (
 REGTEST_POW_LIMIT_BITS = 0x207FFFFF
 
 BUNDLE_FORMAT = "cronohash-bundle/1"
+BUNDLE_FORMAT_V2 = "cronohash-bundle/2"
+LITE_FORMAT = "cronohash-lite/1"
+
+# Resource bounds for the raw-message formats (/2 and Lite), which
+# /1 never had because it carries an already-extracted triple.
+# 64 MiB is far past any ordinary mail store limit; the bound is
+# checked on the hex text before decoding, so a giant exhibit is
+# refused before the canonicalizer ever sees it.  64 Merkle steps
+# address 2**64 leaves; a longer proof is not a bigger batch, it
+# is work the presenter is making the verifier do for nothing.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+_MAX_PROOF_STEPS = 64
 
 # PoW limit bits per chain, from sources already cited in this repo
 # (see module docstring). Chains absent here need the operator to
@@ -128,6 +210,27 @@ _BUNDLE_KEYS = {
     "claimed_send_time",
 }
 
+# /2 is FE4 by definition, so it carries no digest-format field to
+# relabel, no mode field to declare (the mode is derived), no
+# readable summary (the message itself is present and recomputed)
+# and no receipt (see module docstring): a presented "receipt",
+# "mode" or "digest_format" key is an unknown field and rejects.
+_BUNDLE_V2_KEYS = {
+    "format", "message_hex", "salt_hex", "author_signature_hex",
+    "merkle_proof", "anchor", "freshness", "claimed_send_time",
+}
+
+# Lite names its digest format because H may be FE3 or FE4; the
+# name cannot downgrade anything, since the verifier recomputes
+# the named digest and the FE3/FE4 tag is inside H, so relabeling
+# an FE4 commitment "FE3" recomputes a different leaf and rejects.
+# No signature field exists: a signature added later is an unknown
+# field, never an upgrade.
+_LITE_KEYS = {
+    "format", "digest_format", "message_hex", "salt_hex",
+    "merkle_proof", "anchor", "freshness", "claimed_send_time",
+}
+
 # Keys a presenter must never supply: each names a trust root or a
 # verifier setting. Rejected by name so the reason says which.
 _TRUST_ROOT_KEYS = {
@@ -136,6 +239,9 @@ _TRUST_ROOT_KEYS = {
     "pow_limit_bits", "require_real_anchor_tx",
     "require_difficulty_schedule", "k_a", "published_g_max",
     "headers_chain", "chain_headers",
+    "recipient_public_key", "recipient_public_key_hex",
+    "expected_recipient", "expected_signer_role",
+    "expected_receipt_status",
 }
 
 # Result flags that must all be set for a production pass.
@@ -150,6 +256,13 @@ _REQUIRED_FLAGS = (
     "checkpoint_checked",
     "chain_name_checked",
 )
+
+# Lite has no author and no signature, so its production pass is
+# the same list minus exactly that one flag -- every chain check
+# still runs, or the verdict is not a production verdict.
+_REQUIRED_LITE_FLAGS = tuple(
+    flag for flag in _REQUIRED_FLAGS
+    if flag != "author_signature_checked")
 
 
 class VerifierConfigError(ValueError):
@@ -250,44 +363,60 @@ def parse_headers_file(data) -> list[dict]:
     return headers
 
 
-def _decode_bundle(bundle):
-    """Validate bundle shape; return (kwargs, None) or (None, reason)."""
+def lite_leaf(digest: bytes) -> bytes:
+    """The Lite leaf payload: SHA-256(b"FE-LITE-1\\x00" || H).
+
+    H is a salted 32-byte FE3 or FE4 digest; which one is already
+    inside H, because both formulas start with their own tag, so
+    the Lite tag does not repeat it.  The tag is what keeps the
+    modes apart: the signed payload is SHA-256(H || signature)
+    over 96 bytes and the receipt payload is tagged
+    b"FE-RECEIPT-LEAF-3\\x00" (merkle_demo.bind_signature /
+    receipt_hash), so no Lite leaf is a signed or receipt leaf
+    short of a SHA-256 collision, and the raw digest H itself is
+    a leaf in no mode -- anchoring H directly would let a key
+    obtained later sign it and claim the anchor, which is exactly
+    what the signature-bound leaf exists to stop and what Lite
+    must not reopen.  What a Lite anchor proves is existence of
+    the committed form, by whoever anchored it; it is not
+    authorship, and the salt holder can test candidate messages
+    at one SHA-256 per candidate.
+    """
+    if not isinstance(digest, bytes) or len(digest) != 32:
+        raise ValueError("Lite digest must be 32 bytes")
+    return hashlib.sha256(b"FE-LITE-1\x00" + digest).digest()
+
+
+def _shape_reason(bundle, allowed_keys):
+    """Strict top-level shape; a rejection reason, or None."""
     if not isinstance(bundle, dict):
-        return None, "bundle is not a JSON object"
+        return "bundle is not a JSON object"
     trust = sorted(set(bundle) & _TRUST_ROOT_KEYS)
     if trust:
-        return None, (
+        return (
             "bundle supplies verifier trust root(s) "
             + ", ".join(trust)
             + "; author key, checkpoint and chain configuration are "
               "pinned by the verifier out of band, never by the "
               "presenter")
-    unknown = sorted(set(bundle) - _BUNDLE_KEYS)
+    unknown = sorted(set(bundle) - allowed_keys)
     if unknown:
-        return None, "bundle carries unknown field(s): " + ", ".join(unknown)
-    missing = sorted(_BUNDLE_KEYS - set(bundle))
+        return "bundle carries unknown field(s): " + ", ".join(unknown)
+    missing = sorted(allowed_keys - set(bundle))
     if missing:
-        return None, "bundle is missing field(s): " + ", ".join(missing)
-    if bundle["format"] != BUNDLE_FORMAT:
-        return None, f"bundle format is not {BUNDLE_FORMAT!r}"
-    salt = _canonical_hex_bytes(bundle["salt_hex"], 32)
-    if salt is None:
-        return None, "salt_hex is not canonical 32-byte hex"
-    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
-    if signature is None:
-        return None, "author_signature_hex is not canonical 64-byte hex"
-    if not isinstance(bundle["attachments_hex"], list):
-        return None, "attachments_hex is not a list"
-    attachments = []
-    for item in bundle["attachments_hex"]:
-        raw = _canonical_hex_bytes(item) if item != "" else b""
-        if raw is None:
-            return None, "an attachment is not canonical hex"
-        attachments.append(raw)
-    if not isinstance(bundle["merkle_proof"], list):
+        return "bundle is missing field(s): " + ", ".join(missing)
+    return None
+
+
+def _decode_proof(value, max_steps=None):
+    """(proof, None) or (None, reason) for a strict Merkle proof."""
+    if not isinstance(value, list):
         return None, "merkle_proof is not a list"
+    if max_steps is not None and len(value) > max_steps:
+        return None, (f"merkle_proof carries {len(value)} steps; "
+                      f"{max_steps} address every batch there could be")
     proof = []
-    for step in bundle["merkle_proof"]:
+    for step in value:
         if not isinstance(step, dict) \
                 or set(step) != {"sibling", "is_left"} \
                 or not isinstance(step["is_left"], bool):
@@ -296,35 +425,104 @@ def _decode_bundle(bundle):
         if sibling is None:
             return None, "a merkle_proof sibling is not canonical hex"
         proof.append({"sibling": sibling, "is_left": step["is_left"]})
-    return {
-        "body": bundle["body"],
-        "headers": bundle["headers"],
-        "attachments": attachments,
-        "salt": salt,
-        "author_signature": signature,
-        "proof": proof,
-        "anchor": bundle["anchor"],
-        "freshness": bundle["freshness"],
-        "claimed_send_time": bundle["claimed_send_time"],
-    }, None
+    return proof, None
 
 
-def verify_production_bundle(bundle, headers, *, author_public_key,
-                             checkpoint, chain_name,
-                             pow_limit_bits=None) -> dict:
-    """Verify one bundle under the full production profile.
+def _decode_message_hex(value):
+    """(raw message bytes, None) or (None, reason).
 
-    ``headers`` is the parsed verifier-owned header list
-    (``parse_headers_file``). ``author_public_key`` (32 bytes),
-    ``checkpoint`` ((height, hash) pair) and ``chain_name`` are the
-    verifier's pinned trust roots; missing or malformed ones raise
-    VerifierConfigError instead of producing a verdict.
+    Canonical lowercase hex only, non-empty, and at most
+    MAX_MESSAGE_BYTES -- measured on the hex text first, so the
+    giant exhibit is refused before it is decoded, let alone
+    canonicalized.
     """
-    if not isinstance(author_public_key, bytes) \
-            or len(author_public_key) != 32:
-        raise VerifierConfigError(
-            "pinned author public key must be 32 bytes, supplied by "
-            "the verifier out of band")
+    if not isinstance(value, str) or not value:
+        return None, "message_hex is empty or not a string"
+    if len(value) > 2 * MAX_MESSAGE_BYTES:
+        return None, (f"message_hex exceeds the {MAX_MESSAGE_BYTES} "
+                      "byte verifier bound")
+    raw = _canonical_hex_bytes(value)
+    if raw is None:
+        return None, "message_hex is not canonical lowercase hex"
+    return raw, None
+
+
+def _freshness_block_hash(freshness):
+    """B_F from a freshness record, or None.  The record itself is
+    checked against the verifier's chain by verify_issued_message;
+    this only reads the hash the digest must commit to, canonical
+    hex or nothing."""
+    if not isinstance(freshness, dict):
+        return None
+    return _canonical_hex_bytes(freshness.get("block_hash"), 32)
+
+
+# Verdict language, in fields rather than in a document the reader
+# may never open.  "proved" is filled only on a pass; "not_proved"
+# rides every verdict, because a rejection read beside an old ok
+# must not silently widen what the ok said.
+_SIGNED_NOT_PROVED = [
+    "which person held the pinned key: possession is not identity, "
+    "and a copied or stolen key signs just as well",
+    "that the message was sent or delivered, or that the From "
+    "header tells the truth: this bundle carries no delivery "
+    "receipt",
+    "an exact instant: the signed form is bounded by the window "
+    "[F, A], and the claimed send time is a claim inside it",
+    "anything outside the covered set: uncovered headers such as "
+    "Reply-To and any declared X-Forensic-Mode, transport "
+    "dressing, and how a reader renders the message",
+]
+
+_LITE_NOT_PROVED = [
+    "authorship: Lite has no signature and no key, and anyone can "
+    "anchor a Lite leaf for any message they hold",
+    "which person wrote, sent or received the message, or that "
+    "the From header tells the truth",
+    "sending or delivery: existence of the committed form is the "
+    "whole claim",
+    "an exact instant: the committed form is bounded by the "
+    "window [F, A], and the claimed send time is a claim inside it",
+    "confidentiality against anyone holding the salt: candidate "
+    "messages test at one SHA-256 per candidate",
+    "anything outside the covered set: uncovered headers such as "
+    "Reply-To and any declared X-Forensic-Mode, transport "
+    "dressing, and how a reader renders the message",
+]
+
+_FE3_METADATA_LIMIT = (
+    "attachment names, types, dispositions and MIME-tree shape: "
+    "FE3 binds body, covered headers and part bytes only, so the "
+    "same bytes re-labeled invoice.pdf.exe keep this digest")
+
+
+def _annotate(result, *, digest_format, mode, proved, not_proved):
+    """Mode and limits, derived from the artifacts, on the verdict.
+
+    The mode is never read from the message: X-Forensic-Mode is an
+    unsigned, uncovered header, so a message declaring "full"
+    beside standard artifacts is standard here, and one declaring
+    "lite" beside a verified signature is not demoted either.
+    """
+    result["digest_format"] = digest_format
+    result["mode"] = mode
+    result["mode_derived"] = True
+    result["attachment_metadata_bound"] = digest_format == "FE4"
+    result["proved"] = list(proved) if result.get("ok") else []
+    limits = list(not_proved)
+    if digest_format == "FE3":
+        limits.append(_FE3_METADATA_LIMIT)
+    result["not_proved"] = limits
+    return result
+
+
+def _production_profile(headers, checkpoint, chain_name, pow_limit_bits):
+    """The verifier's own trust roots, or VerifierConfigError.
+
+    One profile for /1, /2 and Lite: a format that quietly ran
+    fewer chain checks would be the downgrade a presenter wants.
+    Returns (pow_limit_bits, pow_max_target).
+    """
     if checkpoint is None:
         raise VerifierConfigError(
             "a checkpoint (height, block hash) from the verifier's "
@@ -346,6 +544,467 @@ def verify_production_bundle(bundle, headers, *, author_public_key,
     if not isinstance(headers, list) or not headers:
         raise VerifierConfigError(
             "the verifier's own header list is empty")
+    return pow_limit_bits, pow_max_target
+
+
+def _assert_flags(result, required):
+    """An ok with any production check unset is a rejection."""
+    if result["ok"]:
+        unset = [flag for flag in required if not result.get(flag)]
+        if unset:
+            result["ok"] = False
+            result["reason"] = (
+                "production profile incomplete: check(s) did not run: "
+                + ", ".join(unset))
+    return result
+
+
+
+def _decode_bundle(bundle):
+    """Validate bundle shape; return (kwargs, None) or (None, reason)."""
+    reason = _shape_reason(bundle, _BUNDLE_KEYS)
+    if reason is not None:
+        return None, reason
+    if bundle["format"] != BUNDLE_FORMAT:
+        return None, f"bundle format is not {BUNDLE_FORMAT!r}"
+    salt = _canonical_hex_bytes(bundle["salt_hex"], 32)
+    if salt is None:
+        return None, "salt_hex is not canonical 32-byte hex"
+    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
+    if signature is None:
+        return None, "author_signature_hex is not canonical 64-byte hex"
+    if not isinstance(bundle["attachments_hex"], list):
+        return None, "attachments_hex is not a list"
+    attachments = []
+    for item in bundle["attachments_hex"]:
+        raw = _canonical_hex_bytes(item) if item != "" else b""
+        if raw is None:
+            return None, "an attachment is not canonical hex"
+        attachments.append(raw)
+    # No step cap on /1: that bound is new-format only.
+    proof, reason = _decode_proof(bundle["merkle_proof"])
+    if proof is None:
+        return None, reason
+    reason = _strict_records_reason(
+        bundle["freshness"], bundle["anchor"], legacy_v1=True)
+    if reason is not None:
+        return None, reason
+    return {
+        "body": bundle["body"],
+        "headers": bundle["headers"],
+        "attachments": attachments,
+        "salt": salt,
+        "author_signature": signature,
+        "proof": proof,
+        "anchor": bundle["anchor"],
+        "freshness": bundle["freshness"],
+        "claimed_send_time": bundle["claimed_send_time"],
+    }, None
+
+
+_FRESHNESS_KEYS = {"block_hash", "height", "time", "block_time",
+                   "chain", "g_max"}
+# No "confirmations" in the new formats: merkle_demo.anchor_root
+# writes one and no verifier has ever checked it -- the delayed
+# bound is read from the verifier's own headers at h_A + K_A.  /1
+# keeps the legacy snapshot, shape-checked and reported unchecked
+# (see _strict_records_reason); a new format does not exhibit a
+# number nothing checks.
+_ANCHOR_KEYS = {"root", "block_time", "block_height",
+                "chain", "external", "inclusion"}
+_INCLUSION_KEYS = {"tx", "txid", "index", "branch"}
+
+
+def _strict_records_reason(freshness, anchor, legacy_v1=False):
+    """Exact nested shape, or a reason.
+
+    The section-8 composition reads the fields it needs and
+    ignores the rest.  An ignored ``anchor.checkpoint`` or
+    ``freshness.author`` is a second, presenter-supplied claim
+    left in the exhibit for a downstream reader, the same defect
+    the top-level strict shape exists to remove -- reproduced on
+    /1 in v1.3.0, where nested junk, ``confirmations: 999`` and
+    uppercase or space-embedded anchor hex all verified.  The
+    new formats never had the hole; /1 closes it now, which is a
+    behavior change said out loud: an honest lab /1 bundle is
+    unaffected (its nested keys are exactly these and its hex is
+    canonical, pinned by test), and a /1 exhibit carrying nested
+    junk, a nested trust root or a second hex encoding that
+    passed before v1.3.0 no longer passes.  Hex here is canonical
+    because the composition decodes with ``bytes.fromhex``, which
+    also takes uppercase and embedded spaces, and one exhibit
+    must not have two encodings.  Values themselves stay the
+    composition's job -- heights, times, inclusion and the real
+    transaction are checked against the verifier's chain there,
+    not re-checked here.  The covered-headers object of /1 needs
+    no exact-key rule: every header in it is hashed, so an added
+    one breaks the signature rather than riding along ignored.
+
+    ``legacy_v1`` admits exactly one extra anchor field, the
+    historical ``confirmations``, and no step cap on the branch.
+    That number cannot honestly be checked against the verifier's
+    headers: confirmations grow with time, so any exact count is
+    stale the moment the next block lands; the verifier's header
+    file is a span it chose, not a promise to hold the tip, so a
+    stated count past the span may still have been true; and the
+    only producer this repo ever had writes ``anchor_root``'s
+    default 1 while the lab chain already holds K_A blocks past
+    the anchor, so an exact check would reject the honest bundle
+    itself.  It is therefore shape-checked only (a positive
+    integer, never a bool or a string) and the /1 verdict reports
+    it as stated-but-unchecked beside the verifier's own count.
+    The new formats do not carry the field at all.
+    """
+    for label, record in (("freshness", freshness), ("anchor", anchor)):
+        if isinstance(record, dict):
+            trust = sorted(set(record) & _TRUST_ROOT_KEYS)
+            if trust:
+                return (f"{label} supplies verifier trust root(s) "
+                        + ", ".join(trust)
+                        + "; trust roots are pinned by the verifier "
+                          "out of band, at every nesting level")
+    if not isinstance(freshness, dict) \
+            or set(freshness) != _FRESHNESS_KEYS:
+        return ("freshness must carry exactly "
+                + ", ".join(sorted(_FRESHNESS_KEYS)))
+    anchor_keys = _ANCHOR_KEYS | ({"confirmations"} if legacy_v1
+                                  else set())
+    if not isinstance(anchor, dict) \
+            or not _ANCHOR_KEYS <= set(anchor) <= anchor_keys:
+        return ("anchor must carry exactly "
+                + ", ".join(sorted(_ANCHOR_KEYS))
+                + (", plus the legacy confirmations snapshot"
+                   if legacy_v1 else ""))
+    if "confirmations" in anchor:
+        stated = anchor["confirmations"]
+        if not isinstance(stated, int) or isinstance(stated, bool) \
+                or stated < 1:
+            return ("anchor confirmations is not a positive "
+                    "integer snapshot")
+    inclusion = anchor["inclusion"]
+    if isinstance(inclusion, dict):
+        trust = sorted(set(inclusion) & _TRUST_ROOT_KEYS)
+        if trust:
+            return ("anchor inclusion supplies verifier trust "
+                    "root(s) " + ", ".join(trust))
+    if not isinstance(inclusion, dict) \
+            or set(inclusion) != _INCLUSION_KEYS:
+        return ("anchor inclusion must carry exactly "
+                + ", ".join(sorted(_INCLUSION_KEYS)))
+    if _canonical_hex_bytes(freshness["block_hash"], 32) is None:
+        return "freshness block hash is not canonical 32-byte hex"
+    if _canonical_hex_bytes(anchor["root"], 32) is None:
+        return "anchor root is not canonical 32-byte hex"
+    if _canonical_hex_bytes(inclusion["tx"]) is None:
+        return "anchor transaction is not canonical hex"
+    if _canonical_hex_bytes(inclusion["txid"], 32) is None:
+        return "anchor txid is not canonical 32-byte hex"
+    branch = inclusion["branch"]
+    if not isinstance(branch, list) or (
+            not legacy_v1 and len(branch) > _MAX_PROOF_STEPS):
+        return "anchor branch is not a bounded list of steps"
+    for step in branch:
+        if not isinstance(step, dict) \
+                or set(step) != {"sibling", "is_left"} \
+                or not isinstance(step["is_left"], bool) \
+                or _canonical_hex_bytes(step["sibling"], 32) is None:
+            return "an anchor branch step is malformed"
+    return None
+
+
+def _own_headers_at_and_after(headers, height):
+    """Consecutive verifier headers from ``height`` up, or None.
+
+    Inclusive of the anchor block itself, and only while heights
+    stay consecutive in the verifier's own file: a span with a
+    hole proves nothing past the hole.  This is the count a /1
+    verdict may state from its own evidence; the bundle's legacy
+    ``confirmations`` snapshot is never it.
+    """
+    if not isinstance(height, int) or isinstance(height, bool):
+        return None
+    heights = {header.get("height") for header in headers
+               if isinstance(header, dict)}
+    if height not in heights:
+        return None
+    count = 0
+    while height + count in heights:
+        count += 1
+    return count
+
+
+def _decode_raw_message_bundle(bundle, allowed_keys, format_name):
+    """Shared /2 and Lite shape: (fields, None) or (None, reason).
+
+    Freshness is mandatory in both, and B_F must be readable before
+    any digest exists: without it there is no two-sided form to
+    verify, only a one-sided claim wearing a two-sided format.
+    """
+    reason = _shape_reason(bundle, allowed_keys)
+    if reason is not None:
+        return None, reason
+    if bundle["format"] != format_name:
+        return None, f"bundle format is not {format_name!r}"
+    raw, reason = _decode_message_hex(bundle["message_hex"])
+    if raw is None:
+        return None, reason
+    salt = _canonical_hex_bytes(bundle["salt_hex"], 32)
+    if salt is None:
+        return None, "salt_hex is not canonical 32-byte hex"
+    proof, reason = _decode_proof(bundle["merkle_proof"],
+                                  max_steps=_MAX_PROOF_STEPS)
+    if proof is None:
+        return None, reason
+    reason = _strict_records_reason(bundle["freshness"],
+                                    bundle["anchor"])
+    if reason is not None:
+        return None, reason
+    block_hash = _freshness_block_hash(bundle["freshness"])
+    if block_hash is None:
+        return None, ("freshness block hash is absent or not "
+                      "canonical 32-byte hex; this format is the "
+                      "two-sided issuance form and has no "
+                      "freshness-free reading")
+    return {
+        "message": raw,
+        "salt": salt,
+        "proof": proof,
+        "anchor": bundle["anchor"],
+        "freshness": bundle["freshness"],
+        "freshness_block_hash": block_hash,
+        "claimed_send_time": bundle["claimed_send_time"],
+    }, None
+
+
+def _digest_of(raw, salt, block_hash, digest_format):
+    """(H, None) or (None, reason): recompute, never trust a digest.
+
+    A message the canonicalizer rejects -- a multipart/signed
+    security envelope among them -- is a rejection with the
+    canonicalizer's reason, never a verifier crash and never a
+    hash of some other reading of the bytes.
+    """
+    try:
+        if digest_format == "FE4":
+            return message_hash_fe4(
+                canonicalize_mail_fe4(raw), salt,
+                freshness_block_hash=block_hash), None
+        body, headers, attachments = canonicalize_mail(raw)
+        return message_hash(body, headers, attachments, salt,
+                            freshness_block_hash=block_hash), None
+    except ValueError as error:
+        return None, (f"message does not canonicalize under "
+                      f"{digest_format}: {error}")
+
+
+def _issued(leaf, decoded, headers, *, checkpoint, chain_name,
+            pow_limit_bits, pow_max_target):
+    """The one section-8 composition, production settings, for a
+    leaf this module recomputed from the message.  /1 reaches the
+    same function through verify_issued_bundle; nothing here is a
+    second window, inclusion or checkpoint implementation."""
+    return verify_issued_message(
+        leaf, decoded["proof"], decoded["anchor"],
+        decoded["freshness"], decoded["claimed_send_time"],
+        chain=headers,
+        require_anchor_inclusion=True,
+        require_real_anchor_tx=True,
+        checkpoint=checkpoint,
+        expected_chain=chain_name,
+        pow_max_target=pow_max_target,
+        pow_limit_bits=pow_limit_bits,
+        require_difficulty_schedule=True)
+
+
+def _verify_bundle_v2(bundle, headers, *, author_public_key,
+                      checkpoint, chain_name, pow_limit_bits,
+                      pow_max_target) -> dict:
+    """cronohash-bundle/2: raw message, FE4, signature, [F, A]."""
+    def reject(reason):
+        return _annotate(
+            {"ok": False, "reason": reason,
+             "production_profile": chain_name,
+             "author_signature_checked": False,
+             "receipt_checked": False},
+            digest_format="FE4", mode="standard", proved=[],
+            not_proved=_SIGNED_NOT_PROVED)
+
+    decoded, reason = _decode_raw_message_bundle(
+        bundle, _BUNDLE_V2_KEYS, BUNDLE_FORMAT_V2)
+    if decoded is None:
+        return reject(f"malformed bundle: {reason}")
+    signature = _canonical_hex_bytes(bundle["author_signature_hex"], 64)
+    if signature is None:
+        return reject("malformed bundle: author_signature_hex is "
+                      "not canonical 64-byte hex")
+    digest, reason = _digest_of(decoded["message"], decoded["salt"],
+                                decoded["freshness_block_hash"], "FE4")
+    if digest is None:
+        return reject(reason)
+    if not author_verify_ed25519(author_public_key, digest, signature):
+        # Also where every relabeling dies: an FE3 signature, a
+        # signature over another message, and the same bytes with
+        # invoice.pdf renamed invoice.pdf.exe all recompute a
+        # digest this signature was never made over.
+        result = reject(
+            "author signature does not verify over the recomputed "
+            "FE4 digest under the verifier-pinned author key")
+        result["message_hash"] = digest.hex()
+        return result
+    leaf = bind_signature(digest, signature)
+    result = dict(_issued(leaf, decoded, headers,
+                          checkpoint=checkpoint, chain_name=chain_name,
+                          pow_limit_bits=pow_limit_bits,
+                          pow_max_target=pow_max_target))
+    result["production_profile"] = chain_name
+    result["author_signature_checked"] = True
+    result["receipt_checked"] = False
+    result["message_hash"] = digest.hex()
+    result["author_leaf"] = leaf.hex()
+    _assert_flags(result, _REQUIRED_FLAGS)
+    if result["ok"]:
+        result["reason"] = (
+            "issuance verified inside [F, A] (FE4, standard mode, "
+            "no delivery receipt)")
+    return _annotate(
+        result, digest_format="FE4", mode="standard",
+        proved=[
+            "whoever held the verifier-pinned key signed exactly "
+            "this canonical FE4 content -- body, covered headers, "
+            "and every part's bytes, name, type, disposition, "
+            "order and MIME-tree shape",
+            "the signature-bound form commits to the freshness "
+            "block and sits in the anchored batch, so it is "
+            "bounded by the window [F, A] on the verifier's own "
+            "headers, checkpoint, proof of work and difficulty "
+            "schedule",
+        ],
+        not_proved=_SIGNED_NOT_PROVED)
+
+
+def verify_lite_bundle(bundle, headers, *, checkpoint, chain_name,
+                       pow_limit_bits=None) -> dict:
+    """Verify one cronohash-lite/1 bundle, production profile.
+
+    No author key exists in this signature, deliberately: Lite
+    proves existence of the committed form inside [F, A], and a
+    key parameter would invite reading that as authorship.  The
+    checkpoint, chain and verifier-owned headers are the same
+    trust roots as the signed formats, and every chain check must
+    run.  A signed bundle presented here rejects by format, as a
+    Lite bundle does in ``verify_production_bundle``: each
+    verifier recomputes its own leaf, so neither leaf can be
+    spent in the other mode.
+    """
+    pow_limit_bits, pow_max_target = _production_profile(
+        headers, checkpoint, chain_name, pow_limit_bits)
+    digest_format = (bundle.get("digest_format")
+                     if isinstance(bundle, dict) else None)
+    if digest_format not in ("FE3", "FE4"):
+        digest_format = "FE4"  # annotation only; shape rejects below
+
+    def reject(reason):
+        return _annotate(
+            {"ok": False, "reason": reason,
+             "production_profile": chain_name,
+             "author_signature_checked": False,
+             "receipt_checked": False},
+            digest_format=digest_format, mode="lite", proved=[],
+            not_proved=_LITE_NOT_PROVED)
+
+    if isinstance(bundle, dict) \
+            and bundle.get("format") in (BUNDLE_FORMAT,
+                                         BUNDLE_FORMAT_V2):
+        return reject(
+            "a signed issuance bundle is not a Lite bundle; verify "
+            "it with the pinned author key, or not at all")
+    decoded, reason = _decode_raw_message_bundle(
+        bundle, _LITE_KEYS, LITE_FORMAT)
+    if decoded is None:
+        return reject(f"malformed bundle: {reason}")
+    if bundle["digest_format"] not in ("FE3", "FE4"):
+        return reject("malformed bundle: digest_format is not "
+                      "'FE3' or 'FE4'")
+    digest_format = bundle["digest_format"]
+    digest, reason = _digest_of(decoded["message"], decoded["salt"],
+                                decoded["freshness_block_hash"],
+                                digest_format)
+    if digest is None:
+        return reject(reason)
+    leaf = lite_leaf(digest)
+    result = dict(_issued(leaf, decoded, headers,
+                          checkpoint=checkpoint, chain_name=chain_name,
+                          pow_limit_bits=pow_limit_bits,
+                          pow_max_target=pow_max_target))
+    result["production_profile"] = chain_name
+    result["author_signature_checked"] = False
+    result["receipt_checked"] = False
+    result["message_hash"] = digest.hex()
+    result["lite_leaf"] = leaf.hex()
+    _assert_flags(result, _REQUIRED_LITE_FLAGS)
+    if result["ok"]:
+        result["reason"] = (
+            "lite commitment verified inside [F, A]: existence of "
+            "the committed form only, no signature, no authorship")
+    return _annotate(
+        result, digest_format=digest_format, mode="lite",
+        proved=[
+            "the committed form -- this message's salted "
+            f"{digest_format} digest, committing to the freshness "
+            "block -- sits in the anchored batch, so it existed "
+            "bounded by the window [F, A] on the verifier's own "
+            "headers, checkpoint, proof of work and difficulty "
+            "schedule",
+        ],
+        not_proved=_LITE_NOT_PROVED)
+
+
+def verify_production_bundle(bundle, headers, *, author_public_key,
+                             checkpoint, chain_name,
+                             pow_limit_bits=None) -> dict:
+    """Verify one signed bundle under the full production profile.
+
+    ``cronohash-bundle/1`` (FE3 triple) and ``cronohash-bundle/2``
+    (raw message, FE4) dispatch on the format field and on
+    nothing else; a Lite bundle rejects here by name, because
+    running it under a pinned author key would dress an unsigned
+    commitment as a signed verdict.  ``headers`` is the parsed
+    verifier-owned header list (``parse_headers_file``).
+    ``author_public_key`` (32 bytes), ``checkpoint`` ((height,
+    hash) pair) and ``chain_name`` are the verifier's pinned trust
+    roots; missing or malformed ones raise VerifierConfigError
+    instead of producing a verdict.
+    """
+    if not isinstance(author_public_key, bytes) \
+            or len(author_public_key) != 32:
+        raise VerifierConfigError(
+            "pinned author public key must be 32 bytes, supplied by "
+            "the verifier out of band")
+    pow_limit_bits, pow_max_target = _production_profile(
+        headers, checkpoint, chain_name, pow_limit_bits)
+
+    if isinstance(bundle, dict) \
+            and bundle.get("format") == LITE_FORMAT:
+        return _annotate(
+            {"ok": False,
+             "reason": ("a Lite bundle carries no signature and is "
+                        "never verified under a pinned author key; "
+                        "use verify-lite, whose verdict claims "
+                        "existence only"),
+             "production_profile": chain_name,
+             "author_signature_checked": False,
+             "receipt_checked": False},
+            digest_format=(bundle.get("digest_format")
+                           if bundle.get("digest_format")
+                           in ("FE3", "FE4") else "FE4"),
+            mode="lite", proved=[], not_proved=_LITE_NOT_PROVED)
+    if isinstance(bundle, dict) \
+            and bundle.get("format") == BUNDLE_FORMAT_V2:
+        return _verify_bundle_v2(
+            bundle, headers, author_public_key=author_public_key,
+            checkpoint=checkpoint, chain_name=chain_name,
+            pow_limit_bits=pow_limit_bits,
+            pow_max_target=pow_max_target)
 
     decoded, reason = _decode_bundle(bundle)
     if decoded is None:
@@ -366,14 +1025,40 @@ def verify_production_bundle(bundle, headers, *, author_public_key,
     )
     result = dict(result)
     result["production_profile"] = chain_name
-    if result["ok"]:
-        unset = [flag for flag in _REQUIRED_FLAGS if not result.get(flag)]
-        if unset:
-            result["ok"] = False
-            result["reason"] = (
-                "production profile incomplete: check(s) did not run: "
-                + ", ".join(unset))
-    return result
+    _assert_flags(result, _REQUIRED_FLAGS)
+    # Added fields only, for an honest bundle: every /1 field, flag
+    # and reason is what it always was, the FE3 limit now rides the
+    # verdict itself instead of living only in documents, and the
+    # legacy confirmations snapshot is named unchecked beside the
+    # verifier's own inclusive header count.  Nested junk, nested
+    # trust roots and non-canonical nested hex no longer reach
+    # here at all (v1.3.0, _strict_records_reason).
+    result["anchor_confirmations_stated"] = decoded["anchor"].get(
+        "confirmations")
+    result["anchor_confirmations_checked"] = False
+    result["anchor_blocks_in_own_headers_inclusive"] = \
+        _own_headers_at_and_after(
+            headers, decoded["anchor"].get("block_height"))
+    annotated = _annotate(
+        result, digest_format="FE3", mode="standard",
+        proved=[
+            "whoever held the verifier-pinned key signed exactly "
+            "this FE3 content -- body, covered headers and part "
+            "bytes",
+            "the signature-bound form commits to the freshness "
+            "block and sits in the anchored batch, so it is "
+            "bounded by the window [F, A] on the verifier's own "
+            "headers, checkpoint, proof of work and difficulty "
+            "schedule",
+        ],
+        not_proved=_SIGNED_NOT_PROVED)
+    annotated["not_proved"].append(
+        "the bundle's legacy anchor.confirmations snapshot: "
+        "confirmations grow with time and the verifier's headers "
+        "are a chosen span, so that number is stated, never "
+        "checked -- anchor_blocks_in_own_headers_inclusive is "
+        "the count from the verifier's own headers")
+    return annotated
 
 
 def _parse_checkpoint(text):
@@ -391,19 +1076,33 @@ def _parse_checkpoint(text):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    verify = sub.add_parser("verify", help="verify one bundle")
-    verify.add_argument("--bundle", required=True)
-    verify.add_argument("--headers", required=True,
-                        help="verifier-owned SPV header file (JSON list)")
+    def chain_args(command):
+        command.add_argument("--bundle", required=True)
+        command.add_argument(
+            "--headers", required=True,
+            help="verifier-owned SPV header file (JSON list)")
+        command.add_argument(
+            "--checkpoint", required=True,
+            help="<height>:<block hash hex> from the verifier's "
+                 "own source")
+        command.add_argument("--chain", required=True)
+        command.add_argument(
+            "--pow-limit-bits", default=None,
+            help="required for chains with no baked-in profile "
+                 "(e.g. signet); integer or 0x...")
+
+    verify = sub.add_parser(
+        "verify",
+        help="verify one signed issuance bundle "
+             "(cronohash-bundle/1 FE3 or /2 FE4)")
+    chain_args(verify)
     verify.add_argument("--author-key", required=True,
                         help="pinned author public key, 64 hex chars")
-    verify.add_argument("--checkpoint", required=True,
-                        help="<height>:<block hash hex> from the "
-                             "verifier's own source")
-    verify.add_argument("--chain", required=True)
-    verify.add_argument("--pow-limit-bits", default=None,
-                        help="required for chains with no baked-in "
-                             "profile (e.g. signet); integer or 0x...")
+    lite = sub.add_parser(
+        "verify-lite",
+        help="verify one cronohash-lite/1 bundle: existence of "
+             "the committed form only, no author key exists")
+    chain_args(lite)
     signed = sub.add_parser(
         "verify-signed",
         help="verify a CLI-signed FE4 e-mail and its OpenTimestamps "
@@ -445,10 +1144,12 @@ def main(argv=None) -> int:
         return run_verify_signed_cli(args)
 
     try:
-        author_key = _canonical_hex_bytes(args.author_key, 32)
-        if author_key is None:
-            raise VerifierConfigError(
-                "--author-key is not canonical 32-byte hex")
+        author_key = None
+        if args.command == "verify":
+            author_key = _canonical_hex_bytes(args.author_key, 32)
+            if author_key is None:
+                raise VerifierConfigError(
+                    "--author-key is not canonical 32-byte hex")
         checkpoint = _parse_checkpoint(args.checkpoint)
         pow_limit_bits = None
         if args.pow_limit_bits is not None:
@@ -480,10 +1181,15 @@ def main(argv=None) -> int:
                  "production_profile": args.chain},
                 indent=2, sort_keys=True))
             return 1
-        result = verify_production_bundle(
-            bundle, headers, author_public_key=author_key,
-            checkpoint=checkpoint, chain_name=args.chain,
-            pow_limit_bits=pow_limit_bits)
+        if args.command == "verify-lite":
+            result = verify_lite_bundle(
+                bundle, headers, checkpoint=checkpoint,
+                chain_name=args.chain, pow_limit_bits=pow_limit_bits)
+        else:
+            result = verify_production_bundle(
+                bundle, headers, author_public_key=author_key,
+                checkpoint=checkpoint, chain_name=args.chain,
+                pow_limit_bits=pow_limit_bits)
     except VerifierConfigError as error:
         print(f"verifier configuration error: {error}", file=sys.stderr)
         return 2

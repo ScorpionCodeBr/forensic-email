@@ -54,7 +54,25 @@ optional   = 0x00 | 0x01 framed(text)
 ```
 
 Extraction runs FE3 first, in full: every FE3 rejection is an FE4 rejection
-with FE3's reason, and the body and covered headers are FE3's. A second
+with FE3's reason, and the body and covered headers are FE3's. That
+inheritance includes round 185, and it is worth stating plainly because an
+earlier draft of ARCHITECTURE.md §3.2 pointed the other way: **a
+`multipart/signed` or `multipart/encrypted` entity has no FE4 form, at any
+nesting depth.** FE4 binding the metadata does not reopen it. Canonicalization
+therefore runs on the inner message, before any security encapsulation, and
+the signature this project makes is detached over the digest (the
+domain-separated author payload naming the key and `H`), carried in the
+bundle and, in a mail client, the unsigned `X-Forensic-*` headers. S/MIME or
+PGP, if a deployment uses them, are an outer transport envelope: wrap the
+already-signed message for carriage, and a verifier removes the envelope
+first, recovering the exact inner bytes, which are the only bytes FE4 ever
+sees. The envelope's signature is not the author signature and its `protocol`
+and `micalg` labels bind nothing here. Clear-signed mail as it exists in the
+wild cannot be signed with this tool until a future format binds the security
+metadata deliberately, under a new tag; that is a real compatibility cost, not
+an oversight. And the proof of concept implements detached Ed25519 only — no
+S/MIME, no CMS, no certificate chain, no long-term validation; certificates
+remain production design in ARCHITECTURE.md §3.2–§3.3. A second
 walk collects the tree and its metadata, and the two walks must agree on
 the leaves or FE4 refuses to hash either reading.
 
@@ -131,7 +149,7 @@ decodes it — two names under one hash. Raw 8-bit bytes have no agreed
 charset, the same defect without the punctuation.
 
 **`name` and `filename` must agree.** `name` is the deprecated suggested
-file name (RFC 2046 §4.5.1 deprecates it in favour of
+file name (RFC 2046 §4.5.1 deprecates it in favor of
 Content-Disposition), but readers in the wild split three ways: filename
 first, name first, name only. Two different names on one part are two
 exhibits, so they reject; the same name in both places — the ordinary
@@ -257,9 +275,11 @@ python3 cronohash.py anchor-upgrade message.eml.cronohash.json   # hours later
 Opt-in in the plain sense: nothing is submitted unless you run it, it
 prints exactly what will leave the machine and to which calendars, and it
 asks before the first request (`--yes` is you saying you have read that).
-What leaves is 32 bytes, the signature-bound leaf
-`SHA-256(digest || signature)` of ARCHITECTURE.md §5.1 — deliberately not
-the raw digest, because a raw hash anchored today could be signed later
+What leaves is 32 bytes, the signature-bound leaf payload
+`SHA-256(digest || signature)` of ARCHITECTURE.md §5.1, as it stands — no
+`0x00` batch-leaf hashing, because no batch tree of §5.2 is being built here,
+and never the raw digest, which is a payload in no mode (Forensic-Lite, which
+has no signature, anchors its own tagged payload; ARCHITECTURE.md §8.1) — because a raw hash anchored today could be signed later
 with a key obtained later, while the leaf commits to these signature
 bytes. Not the message, headers, attachment names or bytes, the salt, the
 signature itself, or any key. Each calendar still learns those 32 bytes,
@@ -287,7 +307,7 @@ Checking that block needs the verifier's own headers, proof of work and
 checkpoint -- since v1.2.0 that separate step exists, below -- and even
 then the result is existence no
 later than the block, one-sided: the CLI bundle carries no freshness
-commitment, so this is not the §8 issuance window, never an instant and
+commitment, so this is not the HASH_TIME_BINDING.md §8 issuance window, never an instant and
 never a person. See `OTS_ANCHOR.md`.
 
 ## Checking it strictly, against your own headers (v1.2.0)
@@ -310,7 +330,7 @@ from the message presented, signature, unsigned summary recomputed,
 pinned key enforced when supplied. FE4 only: a bundle declaring FE3 is
 refused here, because verifying the weaker binding under a strict
 verdict is exactly the downgrade a presenter wants, and a bundle
-relabelled either way fails on the digest tags. FE3 CLI bundles still
+relabeled either way fails on the digest tags. FE3 CLI bundles still
 verify in `cronohash.py verify`, limits said there.
 
 The headers are the verifier's own SPV file (`{"height", "header_hex"}`,
@@ -319,7 +339,7 @@ cross-checked; never fetched here, never accepted from the presenter or
 a calendar), with a checkpoint and chain profile pinned out of band --
 all of them or none. To check an attestation at height `h` the file must
 cover consecutively the checkpoint span, `h - 10` through `h + 6` (the
-median-time window and section 8's six confirmations), plus the previous
+median-time window and HASH_TIME_BINDING.md section 8's six confirmations), plus the previous
 difficulty period's first block for any 2016 boundary inside; updating
 is appending newer headers and moving the checkpoint to a known tip.
 Outside that coverage, or not yet six blocks deep, the attestation is
@@ -332,17 +352,66 @@ work, schedule or the checkpoint are a configuration error, no verdict.
 Checked, the leaf existed **no later than that block**: the height is the
 hard bound, the stamp miner-chosen and accurate only to hours, so the
 reported times carry slop and none is the instant of signing. No
-freshness commitment, so one-sided and not the section-8 window; pending
+freshness commitment, so one-sided and not the HASH_TIME_BINDING.md section-8 window; pending
 is a promise; possession is not identity; nothing proves sending,
 delivery or `From`. Every verdict carries `proved` and `not_proved`.
 Tested offline with mined regtest-format headers and mocked calendars;
 no live calendar Bitcoin branch has been observed or checked yet.
 
-Two honest limits remain. The Ed25519 is real but pure Python and not
+## FE4 inside the issuance bundle: `cronohash-bundle/2` (v1.3.0)
+
+The CLI bundle above and the issuance bundle used to be two artifacts with
+complementary holes: the strict FE4 verdict was one-sided in time, and the
+two-sided verdict was FE3 in what it bound. `cronohash-bundle/2` closes that
+split. It carries the **raw message**, the salt, the author signature, the
+Merkle proof, the anchor, the freshness record and the claimed send time; the
+FE4 digest is recomputed from those raw bytes with the freshness commitment
+`B_F` inside it (the freshness form was FE3's from the start, so no new digest
+was needed), the signature-bound leaf payload is recomputed from the digest
+and the signature, and the production checks run in full under trust roots the
+verifier pins out of band — author key, checkpoint, expected chain; author
+signature, freshness and anchor against the chain, the real anchor
+transaction, header linkage, proof of work, difficulty schedule, checkpoint
+and chain name, every one of them required to have actually run. The result
+is the two-sided window `[F, A]` of HASH_TIME_BINDING.md §8 over a message
+whose names, types, dispositions and MIME tree are bound: the claimed send
+time is checked against a window, never an instant, the lower bound is
+median-time-past and lags real time by roughly an hour, and an anchor that
+missed the published maximum gap yields no issuance verdict rather than a
+wider one.
+
+`cronohash-bundle/1` still verifies for an honest bundle, with the same
+meaning (v1.3.0 closed its nested shape: unknown nested fields, nested trust
+roots and non-canonical nested hex now reject, and the legacy
+`anchor.confirmations` snapshot is reported unchecked), and its limit is said in the
+verdict rather than in a footnote: FE3 binds no attachment name, type,
+disposition or tree, so the same bytes relabeled `invoice.pdf.exe` verify
+under a `/1` bundle exactly as they did before FE4 existed. Keeping it
+verifiable is not keeping it equivalent — the format is named in the bundle,
+the digest tags differ, and a claim relabeled in either direction fails on
+recomputation. The CLI's own signed bundle and its OpenTimestamps sidecar are
+a third, separate artifact and stay one-sided: no freshness commitment, so a
+checked calendar attestation is existence no later than that block, not the
+window above.
+
+There is no delivery receipt and no Full verdict in the production verifier
+at all. `cronohash-bundle/1`, `cronohash-bundle/2` and `cronohash-lite/1`
+carry no receipt field -- a presented one rejects as an unknown field -- the
+receipt composition exists only inside `merkle_demo.verify_issued_bundle`,
+coupled to the FE3 form, and the lab models no UTXO set, so a receipt anchor
+beside the issuance anchor is not modeled either. A `/2` verdict is Standard
+at most, and delivery is not claimed by it however complete its window.
+
+The honest limits that remain. The Ed25519 is real but pure Python and not
 constant-time, as `merkle_demo.py` records: a proof of concept, not a
-production secret's guard. And FE4 is still not inside the section-8
-issuance bundle: freshness, Merkle batching, the anchor transaction and
-the two-sided window still carry the FE3 triple, whose names and types
-are unbound, and no live section-8 anchor has been run. The strict FE4
-verdict above is one-sided in time; the two-sided verdict is FE3 in what
-it binds.
+production secret's guard. No issuance anchor has been run live — no anchor
+transaction broadcast by this project, on any chain; the issuance math is
+verified on frozen real headers and on a locally mined regtest chain, which
+proves the code checks what it says it checks and nothing about fees,
+congestion or anyone else's headers, and the OpenTimestamps client has been
+observed live only as far as a calendar's pending promise on a test hash
+(`OTS_ANCHOR.md`). There is no adoption, no deployment and no independent
+review. FE4 still binds no `Reply-To`, unknown part header, preamble or
+epilogue, or remote content, it judges no name honest, and no bundle here
+shows which person held a key, that a message was sent or received, or that
+`From` tells the truth.

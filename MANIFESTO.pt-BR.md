@@ -27,7 +27,7 @@ Pedimos quatro coisas, todas já possíveis, todas baratas:
 1. **Que o autor assine a mensagem no próprio dispositivo**, com uma chave que o servidor nunca possui — para que um servidor sozinho não possa forjar a assinatura. Uma assinatura prova que quem detinha a chave assinou, nunca, por si só, qual pessoa era: chave compartilhada, vazada ou roubada assina de forma idêntica.
 2. **Que a mensagem seja hashed com um sal aleatório novo** — para que qualquer alteração de campo coberto seja detectável e o hash não dê a observador sem o sal meio prático de testar palpites sobre o conteúdo (quem detém o sal pode atacar uma mensagem curta por dicionário — rodada 14).
 3. **Que a entrega seja atestada por um recibo assinado** — quem detinha a chave do recibo assinando aquele hash e aquele status exatos, para que existência não seja confundida com transmissão, e a própria atestação ancorada, em vez de o horário alegado ser aceito por fé.
-4. **Que o hash seja ancorado numa timechain pública, por meio de uma árvore de Merkle** — para que o próprio tempo seja testemunhado pelo mundo, e não pelo suspeito.
+4. **Que o compromisso seja ancorado numa timechain pública, por meio de uma árvore de Merkle** — a folha vinculada à assinatura num modo assinado, nunca o hash puro que uma chave obtida depois poderia assinar para dentro do passado (a folha Leve, sem assinatura, prova só existência) — para que o próprio tempo seja testemunhado pelo mundo, e não pelo suspeito, como uma janela e nunca um instante.
 
 Nenhum conteúdo vai a público. Uma raiz de 32 bytes por período ancora milhares de mensagens. O custo é de dezenas de dólares por dia com as taxas atuais — e pode multiplicar por cem quando a rede congestiona, e é por isso que a política de taxas faz parte do padrão, não é um detalhe operacional (IMPLEMENTATION.md §4.1). As primitivas têm décadas. O que falta é mais difícil que uma decisão: canonicalização que sobreviva ao e-mail real, custódia de chaves que pessoas comuns consigam manter, e adoção. Este repositório faz a primeira em aberto e diz com clareza onde estão as outras duas.
 
@@ -41,7 +41,7 @@ Liderem. Construam o Modo Forense opcional. Publiquem-no como padrão aberto. Co
 
 Exijam e-mail forense para atos oficiais. E quando o Estado oferecer um e-mail como prova num caso criminal, exijam o pacote de verificação: a assinatura, o hash, o recibo, a prova de Merkle, a âncora.
 
-Se ele se verificar, vocês sabem exatamente o que ele mostra: quem detinha a chave assinou aquele conteúdo coberto, e ele existia dentro de uma janela pública declarada — custódia e verdade ainda a julgar. Se não se verificar, não deixem um log de servidor carregar o peso sozinho.
+Se ele se verificar, vocês sabem exatamente o que ele mostra: quem detinha a chave assinou aquele conteúdo coberto, e ele existia no máximo até um limite público — dentro de uma janela declarada de dois lados na forma de emissão —, custódia e verdade ainda a julgar. É um elo verificável dentro de uma cadeia de custódia documentada, nunca a cadeia em si: quem coletou, guardou e transferiu a prova continua precisando ser documentado por pessoas. Se não se verificar, não deixem um log de servidor carregar o peso sozinho.
 
 Um sistema jurídico que aceita "confie em nós" como prova já decidiu quem ganha.
 

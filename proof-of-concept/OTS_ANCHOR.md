@@ -15,18 +15,36 @@ python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
 python3 cronohash.py verify message.eml message.eml.cronohash.json  # offline
 ```
 
-The CLI submits 32 bytes, the signature-bound leaf
-`SHA-256(digest || signature)` (ARCHITECTURE.md §5.1) — not the raw
-digest, which a key obtained later could sign later — and keeps the
+The CLI submits 32 bytes, the signature-bound leaf payload
+`SHA-256(digest || signature)` (ARCHITECTURE.md §5.1), as it stands:
+no `0x00` batch-leaf hashing, because no batch tree of §5.2 is being
+built, and not the raw digest, which is a payload in no mode — a key
+obtained later could sign a raw hash anchored today, and Forensic-Lite,
+which has no signature, anchors its own tagged payload
+`SHA-256("FE-LITE-1" || 0x00 || H)` and claims existence of the
+committed form and nothing about who (ARCHITECTURE.md §8.1). This
+client submits whichever 32 bytes its caller gives it and cannot tell
+one payload type from another, which is exactly why the type is
+recomputed from the artifacts at verification and never read off a
+receipt. It keeps the
 receipt in a sidecar, `<bundle>.ots.json`, naming the bundle digest and
 the commitment. The bundle format does not change, so old bundles and
 unanchored bundles verify exactly as before; `verify` recomputes the
 commitment, replays the proof bytes offline, refuses a receipt for
 another digest, and reports `pending` as a promise and
 `bitcoin_attested_unverified` as an unchecked attestation — never a
-proved time. What the CLI anchor is not: the §8 issuance form. It carries
+proved time. What the CLI anchor is not: the HASH_TIME_BINDING.md §8 issuance form, in either bundle. It carries
 no freshness commitment, so even a header-checked result is one-sided,
-existence no later than the block. Since v1.2.0
+existence no later than the block. The two-sided window belongs to the
+issuance bundles — `cronohash-bundle/1` over the FE3 triple, names and
+types unbound, and `cronohash-bundle/2` over the raw message under FE4
+with `B_F` in the digest and the full production checks
+(ARCHITECTURE.md §7, `FE4.md`) — neither of which has been run against
+a live chain: no issuance anchor transaction has been broadcast by this
+project, the math is verified on frozen real headers and a locally
+mined regtest chain, and there is no adoption or independent review.
+A calendar sidecar is not a substitute for either bundle, and a
+pending promise is not an anchor in any of them. Since v1.2.0
 `production_verifier.py verify-signed` (`signed_bundle_verifier.py`)
 does consume the sidecar, against the verifier's own headers, proof of
 work, difficulty schedule and checkpoint -- see below; this client
@@ -51,7 +69,7 @@ bytes in base64 with a corruption checksum.
 |---|---|
 | The committed bytes existed **no later than** the anchoring block | **Yes** — once, and only once, the production verifier matches the replayed commitment to a header it proof-of-work-checked itself (ARCHITECTURE.md §5.7; block time is accurate to hours, median-time-past is the conservative bound) |
 | An exact sending time | **No.** The message may have existed any time before the batch. Report the window, never a "sent at" instant |
-| Which person sent anything | **No.** A hash has no author. At most, the signature-bound leaf (§5.1) shows those signature bytes existed by then; key possession is not personal authorship |
+| Which person sent anything | **No.** A hash has no author. At most, the signature-bound payload (§5.1) shows those signature bytes existed by then, and a Lite payload shows not even that; key possession is not personal authorship |
 | Delivery, reading, truth, intent | **No** |
 | A pending attestation is an anchor | **No.** It is a calendar's promise (§4.1 point 3). This module has no `anchored` state at all: `pending` → `bitcoin_attested_unverified` is as far as it goes |
 
@@ -86,8 +104,8 @@ coverage the attestation is present but unchecked, in those words;
 inside it, a commitment that is not that block's Merkle root is false
 and rejects. Checked, the leaf existed no later than that block --
 height hard, time readings with block-stamp slop, one-sided, no
-freshness, not the section-8 window, never an instant or a person.
-Pending stays a promise however it is labelled, and
+freshness, not the HASH_TIME_BINDING.md section-8 window, never an instant or a person.
+Pending stays a promise however it is labeled, and
 `--require-checked-anchor` refuses anything shorter. Offline-tested
 with mined regtest-format headers and mocked calendars; the live
 Bitcoin branch below has still not been observed, so no live calendar
@@ -152,20 +170,26 @@ shows up here as proofs that stay `pending`.
 Only the raw 32 bytes are sent (plus, on upgrade, the commitment the
 calendar itself produced). The calendar still learns the digest, the
 source IP and the timing. Submit the Merkle root `R` — a commitment to
-salted, signature-bound leaves (§5.1), from which no message can be
-recovered or guessed — never content, never an unsalted hash of
+salted leaf payloads (§5.1: signature-bound, receipt, or Lite, never a
+raw `H`), from which no message can be
+recovered, and guessed only by whoever holds the salt and the headers,
+at one SHA-256 per candidate body (round 14; the salt stops whoever
+lacks it, nobody else) — never content, never an unsalted hash of
 guessable content, and never a per-message hash when a batch root will
 do (a lone hash also leaks that *something* was anchored at that
 moment from that address). The CLI is the case where no batch exists —
 one person, one signed message, no anchor service — so it submits the
-per-message signature-bound leaf, which is safe as a commitment (the
-digest inside it is salted with 32 random bytes that never leave, so no
-content can be guessed from the leaf) and leaky as metadata in exactly
+per-message signature-bound payload, which is safe as a commitment
+against the calendar (the digest inside it is salted with 32 random
+bytes that never leave, so a calendar holding neither salt nor headers
+can guess no content from it — a salt-holder can, round 14, which is
+why the bundle is confidential even though these 32 bytes are not) and leaky as metadata in exactly
 the way above. The command prints that leak, the IP address and the
 timing included, before it asks; a deployment with a batch must submit
 the root instead, and this paragraph is why. The reference client additionally fudges
 file digests with a random nonce before submission; this client anchors
-the root directly so the bundle's `H → proof → R → block` chain stays
+the root directly so the bundle's `H → leaf payload → proof → R → block`
+chain stays
 literal, which is safe exactly because `R` is already a salted batch
 commitment. Do not reuse this module to anchor raw document hashes
 without reconsidering that trade-off.
@@ -188,7 +212,7 @@ past 15 s, then answered in about 1–2 s on retry.
 Honest limit of this measurement: the Bitcoin branch has **not yet been
 observed live** — calendars anchor on their own schedule and
 confirmations take hours. It is covered offline by independently built
-synthetic proofs, and alice's verbatim test proof is kept as a labelled
+synthetic proofs, and alice's verbatim test proof is kept as a labeled
 fixture in `test_ots_anchor.py` precisely so anyone can upgrade that
 same pending leaf later and observe the real continuation.
 

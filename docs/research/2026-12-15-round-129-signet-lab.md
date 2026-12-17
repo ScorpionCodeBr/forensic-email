@@ -14,10 +14,11 @@ live anchor itself is one faucet drip away (see "Blocked on" below).
 PoC:
 
 - **Wallet.** The public Signet faucet that drips without an account
-  (Babylon TBV — the route that funded the sibling prototypes on
-  2026-12-14) now refuses non-Taproot addresses verbatim: "Invalid
-  taproot address. TBV currently only supports taproot addresses
-  starting with tb1p." A first lab wallet was P2WPKH (`tb1q...`) and
+  (a public no-account faucet operator, not named here under this
+  project's no-company-names rule — the route that funded the sibling
+  prototypes on 2026-12-14) now refuses non-Taproot addresses,
+  saying in substance that it only supports Taproot addresses
+  starting with tb1p. A first lab wallet was P2WPKH (`tb1q...`) and
   was refused on exactly that; the lab wallet is therefore P2TR
   key-path (BIP 340 Schnorr signing, BIP 341 tweak + key-path
   sighash, BIP 350 bech32m), with the P2WPKH path (BIP 143/173,
@@ -53,23 +54,23 @@ The Signet read path is live from this machine (tip 335275 at round
 start, headers and UTXO queries answering), which retires half of
 round 9's blocker: no local node is needed for the lab at all.
 
-## Blocked on: one human click (faucet Turnstile)
+## Blocked on: one human click (faucet human check)
 
 The lab wallet holds 0 sats. Two faucet attempts this round:
 
-1. P2WPKH address at Babylon TBV: refused for the address form
+1. P2WPKH address at that faucet: refused for the address form
    (above). Alternative no-login faucets were tried; every one
-   gates on Cloudflare Turnstile, which the cloud browser could
+   gates on a third-party human check, which the cloud browser could
    not complete ("Verification failed" repeatedly), one requires
    GitHub sign-in, one is down (HTTP 522).
-2. Taproot address at Babylon TBV, form filled (BTC Signet,
-   0.001 BTC): the Turnstile check appeared and failed repeatedly
+2. Taproot address at that faucet, form filled (BTC Signet,
+   0.001 BTC): the human check appeared and failed repeatedly
    in the cloud browser across two rounds of attempts. No request
    was submitted; no account, login or personal data anywhere.
    The faucet tab remains open with the form filled.
 
-On 2026-12-14 the same faucet's Turnstile passed in the operator's
-own Chrome without a click; in the cloud browser it now does not.
+On 2026-12-14 the same faucet's human check passed in the operator's
+own browser without a click; in the cloud browser it now does not.
 So the live anchor waits on exactly one human action: complete
 the "Verify you are human" check on the already-filled faucet tab
 (or drip to the lab address from any Signet wallet). The moment
@@ -105,10 +106,13 @@ belongs to the production-verifier milestone.
 
 ## Sources
 
+(Edited 2026-12-17, round 198, only to remove company and product
+names under the project's rule; the historical facts are unchanged.)
+
 - BIP 340 (Schnorr signatures), BIP 341 (Taproot), BIP 350
   (bech32m), BIP 143 (SegWit sighash), BIP 173 (bech32) —
   bitcoin.org/bips, consulted 2026-12-15.
-- Babylon TBV faucet refusal text and Turnstile behaviour,
+- The no-account faucet's refusal and human-check behaviour,
   observed directly 2026-12-15 (two attempts, cloud browser).
 - Esplora Signet API (blockstream.info/signet/api): tip, headers,
   UTXOs read live 2026-12-15; header reconstruction re-hashed

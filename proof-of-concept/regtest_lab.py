@@ -187,13 +187,26 @@ class RegtestChain:
         return None
 
 
-def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
-            body: str = LAB_BODY, headers: dict | None = None,
-            attachments: list[bytes] | None = None) -> dict:
-    """Issue, anchor, mine confirmations, verify in production mode."""
+def issue_leaf_on_regtest(make_leaf, privkey: int | None = None) -> dict:
+    """Mine a local chain and anchor one caller-made leaf.
+
+    ``make_leaf(freshness)`` returns ``(leaf, fields)``: the leaf
+    to anchor, made only after the freshness record exists (so a
+    digest can commit to B_F, which is the whole point), and the
+    caller's own fields to carry into the result.  This is the one
+    issuance path -- maturity, freshness at the tip, OP_RETURN
+    anchor spending a mature coinbase at h_F+1, K_A confirmations
+    -- shared by the FE3 lab below and by the bundle/2 and Lite
+    issuance in acceptance_lab.py, so no format gets its own,
+    slightly different chain.  One anchor per chain: the lab
+    models coinbase maturity but not a UTXO set, and a second
+    anchor transaction here would re-spend the same mature
+    coinbase, so anything needing two anchors (a receipt anchor
+    beside an issuance anchor) is not modeled by this lab and
+    must not be faked by calling this twice on one chain.
+    """
     privkey = privkey or int.from_bytes(secrets.token_bytes(32), "big") % (
         0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 - 1) + 1
-    author_seed = author_seed or secrets.token_bytes(32)
     chain = RegtestChain(privkey)
     # Mine past coinbase maturity plus the MTP window, so h_F sits on
     # a chain with a spendable coinbase and 11 headers of history.
@@ -201,14 +214,7 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
         chain.mine_block()
     h_f = chain.tip_height
     freshness = freshness_record(chain.headers(), h_f, chain_name="regtest")
-    salt = secrets.token_bytes(32)
-    headers = LAB_HEADERS if headers is None else headers
-    attachments = [] if attachments is None else attachments
-    digest = message_hash(body, headers, attachments, salt,
-                          freshness_block_hash=bytes.fromhex(
-                              freshness["block_hash"]))
-    signature = author_sign_ed25519(author_seed, digest)
-    leaf = bind_signature(digest, signature)
+    leaf, fields = make_leaf(freshness)
     root = merkle_root([leaf])
     utxo = chain.mature_coinbase_utxo()
     if utxo is None:
@@ -229,26 +235,49 @@ def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
         "branch": [{"sibling": s["sibling"].hex(), "is_left": s["is_left"]}
                    for s in tx_merkle_branch(anchor_block["txids"], 1)],
     }
-    claimed = GENESIS_TIME + h_a * BLOCK_INTERVAL
-    result = verify_issued_bundle(
-        body, headers, attachments, salt,
-        ed25519_public_key(author_seed), signature,
-        merkle_proof([leaf], 0), anchor, freshness, claimed,
+    out = {"h_f": h_f, "h_a": h_a, "gap_blocks": h_a - h_f,
+           "tip": chain.tip_height, "anchor_txid": txid_display,
+           "freshness": freshness, "anchor": anchor, "leaf": leaf,
+           "claimed_send_time": GENESIS_TIME + h_a * BLOCK_INTERVAL,
+           "chain": chain}
+    out.update(fields)
+    return out
+
+
+def run_lab(privkey: int | None = None, author_seed: bytes | None = None,
+            body: str = LAB_BODY, headers: dict | None = None,
+            attachments: list[bytes] | None = None) -> dict:
+    """Issue, anchor, mine confirmations, verify in production mode."""
+    author_seed = author_seed or secrets.token_bytes(32)
+    headers = LAB_HEADERS if headers is None else headers
+    attachments = [] if attachments is None else attachments
+
+    def make_leaf(freshness):
+        salt = secrets.token_bytes(32)
+        digest = message_hash(body, headers, attachments, salt,
+                              freshness_block_hash=bytes.fromhex(
+                                  freshness["block_hash"]))
+        signature = author_sign_ed25519(author_seed, digest)
+        return bind_signature(digest, signature), {
+            "salt": salt, "signature": signature, "body": body,
+            "author_public_key": ed25519_public_key(author_seed),
+            "headers": headers, "attachments": attachments}
+
+    out = issue_leaf_on_regtest(make_leaf, privkey=privkey)
+    chain_headers = out["chain"].headers()
+    out["result"] = verify_issued_bundle(
+        body, headers, attachments, out["salt"],
+        ed25519_public_key(author_seed), out["signature"],
+        merkle_proof([out["leaf"]], 0), out["anchor"], out["freshness"],
+        out["claimed_send_time"],
         chain=chain_headers,
         require_real_anchor_tx=True,
-        checkpoint=(chain.tip_height, chain_headers[-1]["hash"]),
+        checkpoint=(out["tip"], chain_headers[-1]["hash"]),
         expected_chain="regtest",
         pow_max_target=compact_target(REGTEST_BITS),
         pow_limit_bits=REGTEST_BITS,
     )
-    return {"h_f": h_f, "h_a": h_a, "gap_blocks": h_a - h_f,
-            "tip": chain.tip_height, "anchor_txid": txid_display,
-            "freshness": freshness, "anchor": anchor, "salt": salt,
-            "signature": signature, "leaf": leaf, "body": body,
-            "author_public_key": ed25519_public_key(author_seed),
-            "claimed_send_time": claimed, "chain": chain,
-            "headers": headers, "attachments": attachments,
-            "result": result}
+    return out
 
 
 def main(argv) -> int:
