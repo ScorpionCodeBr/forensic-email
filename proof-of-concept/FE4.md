@@ -219,7 +219,7 @@ python3 cronohash.py verify message.eml message.eml.cronohash.json
 ```
 
 (On Windows, `py cronohash.py …` if `python3` is not on the path. Standard
-library only, no network in any command.)
+library only; these commands use no network. The optional `anchor` below is the one network step.)
 
 `keygen` writes `cronohash-key.json` with owner-only permissions where the
 platform has them, refuses to overwrite an existing key, and says plainly
@@ -247,10 +247,54 @@ copied key signs just as well), when it was signed (the bundle's clock
 claim is only the signer's clock — time needs a public anchor), that the
 message was sent or received, or that `From` tells the truth.
 
-Two honest limits of this command. The Ed25519 is real but pure Python and
-not constant-time, as `merkle_demo.py` records: a proof of concept, not a
-production secret's guard. And FE4 is not yet wired into the anchored
-production bundle (`production_verifier.py` still carries the FE3 triple);
-the FE4 digest is 32 bytes with the same freshness form and the same author
-signature, so anchoring it is integration work, not new cryptography, but
-it has not been done here and this command anchors nothing.
+## Anchoring it, if you choose (v1.1.0)
+
+```bash
+python3 cronohash.py anchor message.eml.cronohash.json
+python3 cronohash.py anchor-upgrade message.eml.cronohash.json   # hours later
+```
+
+Opt-in in the plain sense: nothing is submitted unless you run it, it
+prints exactly what will leave the machine and to which calendars, and it
+asks before the first request (`--yes` is you saying you have read that).
+What leaves is 32 bytes, the signature-bound leaf
+`SHA-256(digest || signature)` of ARCHITECTURE.md §5.1 — deliberately not
+the raw digest, because a raw hash anchored today could be signed later
+with a key obtained later, while the leaf commits to these signature
+bytes. Not the message, headers, attachment names or bytes, the salt, the
+signature itself, or any key. Each calendar still learns those 32 bytes,
+your IP address and the submission time, so a per-message submission
+leaks that something was anchored then, from that address, and anyone
+later given the bundle can recompute the same 32 bytes; the command says
+so before asking. At least two independent operator groups must answer.
+
+The receipt is a sidecar, `<bundle>.ots.json`, never an edit to the
+bundle: a bundle signed before this command existed, or one never
+anchored, verifies exactly as before, and `--no-anchor` judges the
+signature alone. `verify` stays offline — it recomputes the commitment
+from the bundle and replays the proof bytes, so a receipt made for
+another digest, or edited to claim more than its bytes carry, is refused
+rather than displayed beside an OK.
+
+And the states are named so they cannot be inflated. `pending` is a
+calendar's unsigned promise, **not proof of time**; the client was
+tested live on 2026-12-17 with a test hash as far as pending on all four
+public calendars, and the Bitcoin branch has not been observed live yet,
+calendars mining on their own schedule, usually hours.
+`bitcoin_attested_unverified` is a replayed path ending in a height whose
+header nobody here has checked — also not proof of time in this tool.
+Checking that block needs the verifier's own headers, proof of work and
+checkpoint, a separate step, and even then the result is existence no
+later than the block, one-sided: the CLI bundle carries no freshness
+commitment, so this is not the §8 issuance window, never an instant and
+never a person. See `OTS_ANCHOR.md`.
+
+Two honest limits remain. The Ed25519 is real but pure Python and not
+constant-time, as `merkle_demo.py` records: a proof of concept, not a
+production secret's guard. And FE4 is not wired into the anchored
+production bundle (`production_verifier.py` still carries the FE3 triple,
+whose names and types are unbound, and it does not consume the anchor
+sidecar): the CLI anchors one FE4 message at a time through
+OpenTimestamps, while freshness, Merkle batching, the anchor transaction,
+own headers and the difficulty schedule live in the FE3 path. Joining
+them is integration work, not new cryptography, and it has not been done.

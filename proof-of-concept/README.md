@@ -6,7 +6,7 @@ Dependency-free Python (standard library only).
 
 The *mechanism* of Pillars B and D of the proposal:
 
-1. A salted hash binds a message (body + headers + attachments) to a fingerprint that gives an observer without the salt no practical way to test guesses, and that changes if a *covered* byte changes (attachment filenames and declared types are not covered in the current freeze). A salt-holder who knows the covered headers can dictionary-attack a short body at one SHA-256 per candidate — `dictionary_recovery` models that attack (round 14).
+1. A salted hash binds a message (body + headers + attachments) to a fingerprint that gives an observer without the salt no practical way to test guesses, and that changes if a *covered* byte changes (attachment filenames and declared types are not covered in FE3, the freeze this demo and the production verifier carry; FE4 below binds them). A salt-holder who knows the covered headers can dictionary-attack a short body at one SHA-256 per candidate — `dictionary_recovery` models that attack (round 14).
 2. A signature over that hash binds whoever held the signing key to the fingerprint — key possession, not personal authorship.
 3. A Merkle tree aggregates many signature-bound message leaves (and receipt hashes) into a single 32-byte root. A message leaf is `SHA-256(H || sig)`, not the raw hash: the anchor then proves the *signature* existed no later than the anchor time, so a key obtained later cannot backdate a signature into the batch.
 4. A logarithmic-size inclusion proof lets anyone verify that a given hash was in the batch that produced the root.
@@ -17,7 +17,7 @@ The *mechanism* of Pillars B and D of the proposal:
 ## What it does NOT prove
 
 - The author signature (round 25) and the delivery receipt (round 26) are real Ed25519, but the pure-Python signer is not constant-time and is not a hardware key. A receipt proves the holder of the recipient key signed that status and signer role (server/client, round 27) over that authored form; the role is that holder's assertion, so it does not prove the key really is the client's unless the verifier pinned the (key, role) pair from its own source, and it does not prove a human read the message, that the key belongs to the named recipient, or that `claimed_received_at` is true. Key custody, identity binding of the public keys, and revocation are deployment problems this demo does not solve.
-- It does not broadcast to Bitcoin, run a mail server, or implement SMTP.
+- It does not broadcast to Bitcoin, run a mail server, or implement SMTP. The one network step in this directory is opt-in and separate: `cronohash.py anchor` submits 32 bytes to public OpenTimestamps calendars, which batch and mine on their own schedule; nothing here holds coins, keys to a chain, or a wallet, and a pending calendar promise is not an anchor.
 - It does not prove the exact minute of sending. The anchor proves existence no later than the block time; the send time is bounded by the anchor window, not pinned to a second. In the issuance form the window `[F, A]` is about one to two hours wide in the reference configuration, and the verifier reports the window, not an instant.
 - It does not prove the deployment is secure, and tests do not prove the code correct: they are evidence about the cases they cover, written by the same project that wrote the code, with no independent audit. The pure-Python Ed25519 signer is not constant-time, so it must not be used with a key that matters.
 
@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 333 tests at base ad57f97 (2026-12-17), standard library only; the runner prints the current count
+python3 run_tests.py          # 379 tests at v1.1.0 (2026-12-17), standard library only; the runner prints the current count
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -63,13 +63,30 @@ serialized as a strict `cronohash-bundle/1` plus the verifier's own
 SPV headers file, and verified through the production profile with
 every production check flag set. Transport redressing of the same
 message still verifies; changing the body, a covered header or any
-bound leaf breaks the verdict. What remains post-v1.0, honestly: a
-live public-chain anchor (Signet/mainnet, with real cost and
-third-party reorganization resistance) and any form for HTML-only
-mail. Neither gates v1.0, and neither weakens the legacy-mail
+bound leaf breaks the verdict. What remains open, honestly: a
+live section-8 issuance anchor (Signet/mainnet, with real cost,
+confirmations and third-party reorganization resistance -- the
+opt-in OpenTimestamps client below is one-sided, was measured live
+only as far as pending, and closes none of that), FE4 inside this
+production bundle, and any form for HTML-only mail. None of it
+gates v1.0, and neither weakens the legacy-mail
 claim: mail issued outside the protocol still carries nothing in
 its artifacts showing the operator did not fabricate it.
 
-## FE4 and signing your own e-mail
+## FE4, signing your own e-mail, and the optional public anchor (v1.1.0)
 
-`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes re-labelled `invoice.pdf.exe` no longer verify. `cronohash.py` is the command a person uses on a real `.eml` (`keygen`, `sign`, `verify`; no network), and its verdict states what a signature does not prove: which person held the key, and, without an anchor, anything about when. Format, decisions, costs and the honest unbound list: `FE4.md`.
+`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes re-labelled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and `production_verifier.py` above still carries FE3; FE4 is not wired into that anchored production bundle. Format, decisions, compatibility costs (an extended `name*=` in `Content-Type` rejects, among others) and the honest unbound list: `FE4.md`.
+
+`cronohash.py` is the command a person uses on a real `.eml`, in English — a command line, not a graphical button:
+
+```bash
+python3 cronohash.py keygen
+python3 cronohash.py sign message.eml
+python3 cronohash.py verify message.eml message.eml.cronohash.json
+python3 cronohash.py anchor message.eml.cronohash.json          # opt-in, network
+python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
+```
+
+`keygen`, `public-key`, `sign` and `verify` never touch the network (pinned by a test that bans sockets). `anchor` is the only submission, and only because you ran it: it prints exactly what will leave and to where, asks for confirmation, and sends 32 bytes — the signature-bound leaf `SHA-256(digest || signature)`, not the raw digest a key obtained later could sign later, and never the message, headers, names, salt, signature or a key — to public OpenTimestamps calendars (`ots_anchor.py`), at least two independent operator groups required. The receipt is a sidecar (`<bundle>.ots.json`), so the bundle format does not change and old bundles verify exactly as before; `verify` recomputes the commitment and replays the proof bytes offline, and a receipt for another digest is refused. `anchor-upgrade` (alias `upgrade`) asks the calendars for the continuation of a pending proof.
+
+What the anchor does not do, in the verdict's own words: `pending` is a calendar promise, **not proof of time** — the client was tested live on 2026-12-17 with a test hash as far as pending on all four public calendars, and the Bitcoin branch has not been observed live yet, because calendars mine on their own schedule, usually hours. A path ending in a block height is `bitcoin_attested_unverified`: no header is fetched or checked here, so no time is declared proved. Checking it needs the verifier's own headers, proof of work and checkpoint — the class of check `production_verifier.py` does for FE3 issuance bundles, which does not consume this sidecar yet — and even then the bound is existence no later than the block, one-sided (no freshness commitment, so not the section-8 window), never an instant and never which person held the key. Possession is not identity, in every verdict. Detail, trust, cost, privacy and the live measurement: `OTS_ANCHOR.md`.

@@ -2,10 +2,32 @@
 
 The reference-implementation half of ARCHITECTURE.md §5.4 (Bitcoin via
 OpenTimestamps) and IMPLEMENTATION.md §4.1 point 5 (at least two
-independent calendars), as a standalone standard-library module. It is
-**not wired into any existing flow**: importing, parsing and status do no
-network I/O, and the network is touched only when a caller explicitly
-calls `submit()` or `upgrade()`.
+independent calendars), as a standard-library module. Since v1.1.0 it
+is wired into exactly one flow, `cronohash.py anchor` /
+`anchor-upgrade`, and nowhere else: importing, parsing and status do no
+network I/O, signing and verifying never touch the network, and the
+network is reached only when a person runs one of those two commands,
+reads what it says will leave and to where, and confirms.
+
+```bash
+python3 cronohash.py anchor message.eml.cronohash.json          # asks first
+python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
+python3 cronohash.py verify message.eml message.eml.cronohash.json  # offline
+```
+
+The CLI submits 32 bytes, the signature-bound leaf
+`SHA-256(digest || signature)` (ARCHITECTURE.md §5.1) — not the raw
+digest, which a key obtained later could sign later — and keeps the
+receipt in a sidecar, `<bundle>.ots.json`, naming the bundle digest and
+the commitment. The bundle format does not change, so old bundles and
+unanchored bundles verify exactly as before; `verify` recomputes the
+commitment, replays the proof bytes offline, refuses a receipt for
+another digest, and reports `pending` as a promise and
+`bitcoin_attested_unverified` as an unchecked attestation — never a
+proved time. What the CLI anchor is not: the §8 issuance form. It carries
+no freshness commitment, so even a header-checked result is one-sided,
+existence no later than the block, and `production_verifier.py` does not
+consume the sidecar yet.
 
 ```python
 import ots_anchor
@@ -43,6 +65,9 @@ for operation tags, 8-byte attestation tags, varuint/varbytes and the
 <https://zatona.dev/blog/rfc-3161-vs-opentimestamps>). A Bitcoin
 attestation deliberately carries **only a block height**, so that no
 client can cheat by trusting supplied header data.
+
+`cronohash.py verify` inherits that stop exactly: it shows the state,
+the heights and the commitments to check, and declares no time proved.
 
 This client therefore proves, alone and offline: the proof bytes parse
 strictly (no trailing bytes, no non-minimal varuints, capped sizes),
@@ -107,7 +132,14 @@ salted, signature-bound leaves (§5.1), from which no message can be
 recovered or guessed — never content, never an unsalted hash of
 guessable content, and never a per-message hash when a batch root will
 do (a lone hash also leaks that *something* was anchored at that
-moment from that address). The reference client additionally fudges
+moment from that address). The CLI is the case where no batch exists —
+one person, one signed message, no anchor service — so it submits the
+per-message signature-bound leaf, which is safe as a commitment (the
+digest inside it is salted with 32 random bytes that never leave, so no
+content can be guessed from the leaf) and leaky as metadata in exactly
+the way above. The command prints that leak, the IP address and the
+timing included, before it asks; a deployment with a batch must submit
+the root instead, and this paragraph is why. The reference client additionally fudges
 file digests with a random nonce before submission; this client anchors
 the root directly so the bundle's `H → proof → R → block` chain stays
 literal, which is safe exactly because `R` is already a salted batch

@@ -71,7 +71,7 @@ A party to a dispute who later denies a real message, alters a message they hold
 
 **What the design defends:**
 - *Denial:* **Not refuted.** A signature shows whoever held the key signed; "the key was shared / my laptop was unlocked / it was stolen" is consistent with every artifact in the bundle. What the bundle does is move the dispute to custody, where it belongs, and make a bare "I never sent anything and the server invented it" much harder to sustain.
-- *Alteration:* A recipient who alters a *covered* field is refuted by the hash. Altering an attachment's filename or declared type, transport headers, or the rendering a court is shown is not — the current freeze does not bind part metadata, and a presenter can mislead with a verifying bundle.
+- *Alteration:* A recipient who alters a *covered* field is refuted by the hash. Altering transport headers, or the rendering a court is shown, is not, in any format here. An attachment's filename or declared type depends on the format, and the verdict must say which: FE3 does not bind part metadata, so a presenter can mislead with a verifying FE3 bundle — including through the strict production verifier, which still carries FE3 — while FE4 (v1.1.0, `proof-of-concept/FE4.md`) binds names, types, dispositions and the MIME tree, so the rename fails. FE4 still binds no `Reply-To`, unknown part header, preamble/epilogue or remote content, and it judges no name honest: homoglyphs and a double extension signed as written verify exactly.
 - *Fabrication:* A party who fabricates a message purporting to be from the other party cannot produce the other party's signature.
 
 **What it does not defend:** A party who *willingly* signs a false statement. See §5.
@@ -108,7 +108,7 @@ An adversary who attempts to rewrite the public timechain's history to backdate 
 | Insider inserts into a past batch | — | — | — | Costly at depth; shallow reorgs are normal |
 | Anyone claims an old date for a hash anchored today | — | — | — | ✗ Basic form passes it; issuance window is the answer |
 | Planner anchors a fabrication on schedule | Needs the keys | — | Needs a receipt key | ✗ No timestamp stops a planner |
-| Presenter renames an attachment / relabels its type | — | ✗ Not bound in the current freeze | — | — |
+| Presenter renames an attachment / relabels its type | — | ✗ FE3 (and the production verifier) · ✓ FE4 binds name, type, tree | — | — |
 | Insider deletes a message | — | — | Partial (recipient copy survives) | Partial (anchor + receipt survive) |
 | Sender denies a real message | Partial — key possession, custody still disputed | ✓ Covered fields | Partial — attestation | ✓ Bound / window |
 | Recipient alters a received message | ✓ Signature fails | ✓ Hash fails | — | ✓ Anchor binds original |

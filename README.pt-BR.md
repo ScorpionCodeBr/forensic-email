@@ -10,17 +10,24 @@
 
 ---
 
-## Estado: v1.0 completa — e o que isso significa, com honestidade
+## Estado: v1.1.0 — e o que isso significa, com honestidade
 
-A versão 1.0 desta proposta está completa e publicada: especificação, arquitetura, modelo de ameaças, análise jurídica (Brasil, EUA, UE) e uma prova de conceito executável, sem dependências, com 333 testes (contagem verificada em 2026-12-17 sobre a base `ad57f97`; rode `proof-of-concept/run_tests.py` para a contagem atual) — incluindo os ataques de exibição (texto que parece uma coisa na tela e é outra no hash) que uma prova forense precisa rejeitar.
+A versão 1.0 desta proposta estava completa e publicada: especificação, arquitetura, modelo de ameaças, análise jurídica (Brasil, EUA, UE) e uma prova de conceito executável, sem dependências — incluindo os ataques de exibição (texto que parece uma coisa na tela e é outra no hash) que uma prova forense precisa rejeitar. A **v1.1.0 (2026-12-17, `VERSION`)** acrescenta as três coisas que uma pessoa de fato usa, com **379 testes** (contagem verificada em 2026-12-17; rode `proof-of-concept/run_tests.py` para a contagem atual). É uma versão menor, não uma maior, porque nada já assinado muda de significado: hashes FE3, pacotes FE3 e o verificador estrito continuam idênticos byte a byte.
 
-"100%" aqui significa o pacote em código, especificação e emulação rotulada completo. **Não** significa que o mundo adotou. Limites honestos pós-v1.0:
+O que a v1.1.0 acrescenta:
 
-- **Sem ancoragem ao vivo em rede pública ainda** — a ancoragem está desenhada e emulada, não rodando em produção contra uma rede pública.
-- **Sem revisão independente** — nenhum criptógrafo externo auditou este desenho.
-- **Sem teste com a diversidade real de e-mails** — clientes, codificações e provedores do mundo real vão encontrar coisas que uma suíte de testes não encontra.
-- **Sem uso por pessoa não técnica ainda** — ninguém fora da área verificou um e-mail forense. Não existe botão de assinar o próprio e-mail: a demonstração assina mensagens de exemplo fixas no código, e o verificador estrito é ferramenta de especialista, que exige chave do autor, checkpoint e arquivo de cabeçalhos fixados por fora do pacote.
-- **Nomes e tipos de anexos não são vinculados** — o hash vincula os bytes do anexo, não o nome em `Content-Disposition` nem o tipo declarado, então quem apresenta pode renomear `fatura.pdf` para `fatura.pdf.exe` (ou trocar o rótulo do tipo) sob uma mensagem verificada. Vincular os metadados da parte pertence a um congelamento futuro, sob nova etiqueta (ARCHITECTURE.md, rodada 136).
+- **FE4, que vincula o que o leitor exibe** ([proof-of-concept/FE4.md](proof-of-concept/FE4.md), em inglês). O FE3 vincula o corpo, os cabeçalhos cobertos e os *bytes* do anexo, então os mesmos bytes reetiquetados `fatura.pdf.exe`, com outro tipo, outra disposição ou movidos para outro contêiner verificavam no FE3. O FE4 é um formato novo ao lado do congelamento, sob etiqueta própria: o mesmo corpo e os mesmos cabeçalhos mais a árvore MIME inteira — nome, tipo, disposição, parâmetros, Content-ID, ordem e aninhamento de cada parte. Renomear um anexo agora faz a verificação falhar. **O FE3 continua sem vincular nomes nem tipos, e o `production_verifier.py` continua carregando a tripla FE3** — em qual formato um veredito está faz parte do veredito.
+- **Um comando para assinar o próprio e-mail** (`proof-of-concept/cronohash.py`): `keygen`, `sign message.eml` (FE4 por padrão), `verify`, mais `public-key`. É uma linha de comando em inglês, **não um botão gráfico**, só biblioteca padrão, e esses comandos nunca usam a rede. Todo veredito declara o que não prova: posse da chave, não qual pessoa a detinha; e, sem uma âncora conferida, nada sobre quando.
+- **Uma âncora pública opcional** (`cronohash.py anchor` / `anchor-upgrade`, [proof-of-concept/OTS_ANCHOR.md](proof-of-concept/OTS_ANCHOR.md), em inglês). Só porque você rodou o comando, depois de ele dizer exatamente o que vai sair e para onde, e perguntar: 32 bytes, a folha vinculada à assinatura `SHA-256(digest || signature)` — deliberadamente não o hash puro, que uma chave obtida depois poderia assinar depois — para calendários públicos OpenTimestamps, exigindo pelo menos dois grupos independentes de operadores, com o recibo num arquivo ao lado do pacote, para pacotes antigos verificarem exatamente como antes. Foi **testada ao vivo em 2026-12-17, com um hash de teste, até `pending` nos quatro calendários públicos**. O ramo Bitcoin **ainda não foi observado ao vivo**: os calendários agrupam e mineram no ritmo deles, em geral horas. Uma atestação pendente é promessa de calendário, **não prova de tempo**, e um caminho terminando numa altura de bloco também não é prova nesta ferramenta — conferir esse bloco exige os cabeçalhos do próprio verificador, prova de trabalho e checkpoint, o que é um passo separado (o `production_verifier.py` faz essa classe de checagem para pacotes de emissão FE3 e ainda não consome este recibo). Mesmo conferida, a âncora da linha de comando é de um lado só: existência **no máximo até** o bloco, uma janela com a folga do carimbo do bloco, nunca um instante. Ela não carrega compromisso de frescor, então não é a janela de emissão do §8.
+
+"100%" aqui significava o pacote em código, especificação e emulação rotulada completo. **Não** significa que o mundo adotou, e a v1.1.0 não muda nada disso. Limites honestos, atuais:
+
+- **Sem adoção, sem implantação, sem serviço de ancoragem.** Nenhum provedor roda isto, nenhum tribunal aceitou um pacote, e a âncora de emissão §8 ao vivo (Signet/mainnet, confirmações reais) continua sem ter sido rodada. Uma promessa OpenTimestamps pendente para um hash de teste é medição de cliente, não âncora pública em produção.
+- **Sem revisão independente** — nenhum criptógrafo externo auditou este desenho, incluídos o FE4 e o cliente de âncora. Os testes são escritos pelo mesmo projeto que escreveu o código.
+- **Sem teste com a diversidade real de e-mails** — clientes, codificações e provedores do mundo real vão encontrar coisas que uma suíte de testes não encontra. Os custos de compatibilidade do FE4 são reais e estão registrados: `name*=` estendido ou nome em encoded-word no `Content-Type` rejeita (o parser congelado do FE3, o maior custo), assim como `filename=` simples ao lado de `filename*=`, nome de disposição em não-ASCII cru ou encoded-word, `name` e `filename` discordando, caminhos e dois-pontos num nome, e e-mail só-HTML (sem forma em nenhum dos formatos). Detalhe e evidência: FE4.md.
+- **Sem uso por pessoa não técnica ainda** — ninguém fora da área verificou um e-mail forense. Agora existe uma linha de comando que uma pessoa técnica usa num `.eml` real, em inglês; continua não existindo botão em cliente de e-mail nem interface em português, e o verificador estrito é ferramenta de especialista, que exige chave do autor, checkpoint e arquivo de cabeçalhos fixados por fora do pacote.
+- **O FE4 não está ligado ao pacote de produção ancorado.** A linha de comando ancora um pacote FE4 uma mensagem por vez, via OpenTimestamps; o caminho estrito de produção — frescor, lote de Merkle, transação de âncora, cabeçalhos próprios, cronograma de dificuldade — continua carregando o FE3, cujos nomes e tipos de anexos não são vinculados. Juntar os dois é trabalho de integração, não criptografia nova, e não foi feito.
+- **O que nenhum formato aqui vincula:** cabeçalhos não cobertos (`Reply-To`, `Sender`, cabeçalhos de transporte), cabeçalhos de parte desconhecidos, preâmbulo e epílogo de multipart, conteúdo remoto para o qual uma parte HTML aponta, como um leitor higieniza um nome ao salvar, e o engano dentro de um nome exato (homógrafos, `fatura.pdf.exe` assinado *como* `fatura.pdf.exe`). O FE4 impede que um nome seja mudado; não certifica que um nome é honesto. E nada aqui prova qual pessoa detinha uma chave, que uma mensagem foi enviada ou recebida, ou que o `From` diz a verdade.
 
 **Isto é uma mensagem numa garrafa.** Se você constrói clientes de e-mail, trabalha com prova digital ou faz criptografia: pegue, ataque, melhore, construa a próxima etapa — um cliente, um serviço de ancoragem, um verificador público. Abra uma issue; o desenho fica mais forte com crítica. Sem precisar de permissão (MIT).
 
@@ -58,7 +65,7 @@ Nenhum conteúdo de mensagem vai para a cadeia pública. Apenas um hash de 32 by
 
 Tudo neste projeto repousa sobre duas provas, e as duas ideias são tecnicamente corretas — com uma precisão cada:
 
-- **O hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem e compara-se com o `H` assinado: um único byte alterado num campo *coberto* (corpo canônico, bytes do anexo, cabeçalho coberto) faz o hash falhar, fora uma colisão de SHA-256. Bytes fora do conjunto coberto não são protegidos por ele — nomes e tipos de anexos, cabeçalhos de transporte e a renderização são os exemplos nomeados acima. O limite: um hash detecta alteração *depois* do cálculo; não detecta conteúdo já alterado *antes* do hash, e nada diz sobre quem escreveu ou quando — isso é o que a assinatura e a âncora acrescentam.
+- **O hash prova que o conteúdo em si não foi alterado.** Recalcula-se `H` a partir da mensagem e compara-se com o `H` assinado: um único byte alterado num campo *coberto* (corpo canônico, bytes do anexo, cabeçalho coberto) faz o hash falhar, fora uma colisão de SHA-256. Bytes fora do conjunto coberto não são protegidos por ele — cabeçalhos de transporte e a renderização em qualquer formato, e nomes e tipos de anexos no FE3 (o FE4 vincula esses; ver o Estado acima). O limite: um hash detecta alteração *depois* do cálculo; não detecta conteúdo já alterado *antes* do hash, e nada diz sobre quem escreveu ou quando — isso é o que a assinatura e a âncora acrescentam.
 - **A timechain limita a data e a hora — não prova o instante real** — e precisa viver numa blockchain pública externa.** O hash e o tempo são guardados fora de todas as partes que poderiam forjar o e-mail: uma cadeia ou um log operado pelo provedor não conta. A âncora prova que o hash existia **no máximo até** o momento da âncora `A`. Na forma básica, `S ≤ A` significa só *não contradita* — qualquer data anterior passa, então uma fabricação nova alegando 2010 e ancorada hoje é "consistente"; e `S > A` contra um carimbo de bloco bruto, escolhido pelo minerador, pode até rejeitar uma alegação honesta carimbada para baixo (HASH_TIME_BINDING.pt-BR.md §8.5). Só a forma de emissão (compromisso de frescor mais intervalo máximo de âncora) dá uma janela de dois lados `[F, A]` que uma data retrodatada fora dela não passa. Com o período de ancoragem de referência de 10 minutos e seis confirmações, a janela demonstrável é da ordem de uma a três horas — não o segundo exato, e não nada; sob congestionamento do mercado de taxas, ela se alarga ainda mais se o ancorador adiar em vez de pagar. Ver WHITEPAPER.pt-BR.md §3.5 e ARCHITECTURE.md §5.7.
 
 Juntas: *quem detinha esta chave assinou este conteúdo exato, e este conteúdo exato existia no máximo até este momento público*. Isso é posse da chave, não prova de autoria pessoal — um terceiro com a chave ou a senha produz assinatura idêntica. Quebre qualquer elo da cadeia — assinatura → hash → prova de Merkle → âncora — e a verificação falha.
@@ -122,7 +129,7 @@ Inserir um hash num lote *passado* exigiria reescrever a cadeia pública daquele
 
 ## Prova de conceito
 
-[`proof-of-concept/`](proof-of-concept/) contém uma pequena demonstração em Python, sem dependências:
+[`proof-of-concept/`](proof-of-concept/) contém Python sem dependências — o comando `cronohash.py` acima e uma demonstração do mecanismo em lote, que:
 
 - constrói um hash com sal para uma mensagem,
 - assina-o (Ed25519, no lugar de uma chave de hardware),
@@ -132,8 +139,13 @@ Inserir um hash num lote *passado* exigiria reescrever a cadeia pública daquele
 
 ```bash
 cd proof-of-concept
+python3 cronohash.py keygen                  # sua chave, offline
+python3 cronohash.py sign message.eml        # FE4: nomes e tipos vinculados
+python3 cronohash.py verify message.eml message.eml.cronohash.json
+python3 cronohash.py anchor message.eml.cronohash.json   # opcional, rede, pergunta antes
+python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # horas depois
 python3 merkle_demo.py
-python3 run_tests.py   # suíte completa, só biblioteca padrão — sem pytest
+python3 run_tests.py   # suíte completa (379 testes), só biblioteca padrão — sem pytest
 ```
 
 Ela demonstra e testa o *mecanismo*; testes são evidência, não prova de correção, e nada dizem sobre a *implantação*. A implantação precisa do provedor, do cliente e do padrão — é isso que esta proposta pede.
@@ -160,7 +172,7 @@ Veja [IMPLEMENTATION.md](IMPLEMENTATION.md) para o caminho completo. Em resumo:
 | `THREAT_MODEL.md` | Adversários, capacidades e o que cada pilar defende — e não defende |
 | `LEGAL.md` | Implicações no Direito Penal e processual (Brasil, EUA, UE) e padrões de prova |
 | `IMPLEMENTATION.md` | Sugestões de implementação, fases, custos, perguntas abertas |
-| `proof-of-concept/` | Demonstração funcional de árvore de Merkle / assinatura em Python |
+| `proof-of-concept/` | Python executável: `cronohash.py` (assinar, verificar e, se quiser, ancorar o próprio `.eml`), canonização FE3/FE4 (`FE4.md`), cliente OpenTimestamps opcional (`OTS_ANCHOR.md`), ancoragem de Merkle, laboratórios e o verificador estrito |
 | `CONTRIBUTING.md` | Como contribuir, atacar ou melhorar a proposta |
 
 ## Perguntas abertas — precisamos da sua ajuda

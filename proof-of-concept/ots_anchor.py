@@ -14,7 +14,11 @@ Opt-in, off by default, in the strongest sense available to a library
 module: importing this file does no network I/O, parsing and status do no
 network I/O, and the only functions that touch the network are
 ``submit()`` and ``upgrade()``, which act only when a caller explicitly
-calls them. Nothing here is wired into any existing CronoHash flow.
+calls them. Since v1.1.0 the caller is ``cronohash.py anchor`` /
+``anchor-upgrade``, which disclose exactly what will leave and to
+where, ask first, and submit the signature-bound leaf
+``SHA-256(digest || signature)`` of one signed bundle; signing and
+verifying still never reach this module's network code.
 
 What the result proves, and where this client honestly stops:
 

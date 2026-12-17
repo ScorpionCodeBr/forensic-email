@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Sign your own e-mail, and verify it later.  No network.
+"""Sign your own e-mail, verify it later, optionally anchor it.
 
-Three commands, standard library only:
+Standard library only:
 
     python3 cronohash.py keygen
     python3 cronohash.py sign message.eml
     python3 cronohash.py verify message.eml message.eml.cronohash.json
+    python3 cronohash.py anchor message.eml.cronohash.json
+    python3 cronohash.py anchor-upgrade message.eml.cronohash.json
+
+``keygen``, ``public-key``, ``sign`` and ``verify`` never touch the
+network.  ``anchor`` and ``anchor-upgrade`` are the only network
+commands, they exist only because you ran them, they say exactly
+what will leave the machine and to where before they ask for
+confirmation, and what leaves is 32 bytes -- never the message.
 
 ``keygen`` makes a key file (keep it private: whoever holds it can
 sign as that key).  ``sign`` reads a real ``.eml`` file, hashes it
@@ -19,12 +27,27 @@ proved and what was not.
 What a passing verification proves: whoever held the private key
 signed exactly this canonical content.  What it does not prove,
 and no output of this tool will claim: which *person* held the key
-(possession is not identity), when the signing happened (there is
-no anchor in this command, so the bundle's clock claim is only the
-signer's clock), that the message was ever sent or received, or
-that the From header tells the truth.  Anchoring a digest in a
-public timechain -- the rest of this repository -- is what bounds
-the time; this command is the signing half, usable on its own.
+(possession is not identity), that the message was ever sent or
+received, or that the From header tells the truth.  Time is the
+careful one.  Without an anchor the bundle's clock claim is only
+the signer's clock.  ``anchor`` submits the signature-bound leaf
+``SHA-256(digest || signature)`` -- 32 bytes, the ARCHITECTURE.md
+section 5.1 leaf, deliberately not the raw digest, because a raw
+hash anchored today could be signed later with a key obtained
+later, while the leaf commits to these signature bytes -- to
+public OpenTimestamps calendars (``ots_anchor.py``, OTS_ANCHOR.md),
+and keeps the receipt in a sidecar file beside the bundle, so old
+bundles and bundles without an anchor verify exactly as before.
+But a calendar's pending attestation is a promise, not proof of
+time, and even a path ending in a Bitcoin block height is not
+proof of time in this tool: nobody here has checked that block's
+header, proof of work or continuity with a checkpoint.  That
+check needs the verifier's own headers (the class of check
+``production_verifier.py`` does for FE3 issuance bundles; it does
+not consume this sidecar yet), and even then the result is
+existence *no later than* the block, a window with stated slop,
+never an instant and never a person.  Every verdict below says
+which of those states it is in, and none says "anchored".
 
 Proof-of-concept honesty: the Ed25519 here is real (RFC 8032,
 strict verification) but pure Python and not constant-time, as
@@ -42,18 +65,30 @@ import secrets
 import sys
 from pathlib import Path
 
+import ots_anchor
 from mail_canonical import canonicalize_mail
 from mail_fe4 import canonicalize_mail_fe4, message_hash_fe4
 from merkle_demo import (
     author_sign_ed25519,
     author_verify_ed25519,
+    bind_signature,
     ed25519_public_key,
     message_hash,
 )
 from production_verifier import parse_strict_json
 
+# The project release, kept equal to ../VERSION by test.  v1.1.0
+# adds FE4, this command and the opt-in anchor; FE3 hashes, bundles
+# and the production verifier are unchanged, which is why this is a
+# minor release and not a major one.  Format versions below are a
+# different thing and do not move with it.
+__version__ = "1.1.0"
+
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"
+ANCHOR_FORMAT = "cronohash-anchor/1"
+ANCHOR_SUFFIX = ".ots.json"
+_COMMITMENT_FORMULA = "SHA-256(digest || signature)"
 DEFAULT_KEY = "cronohash-key.json"
 _BUNDLE_KEYS = {
     "format", "hash_format", "digest_hex", "salt_hex",
@@ -261,7 +296,9 @@ def command_sign(args) -> int:
     print(f"Public key fingerprint: {_fingerprint(public)}")
     print("Anyone with the .eml and the bundle can verify it. "
           "This proves the key holder signed this content; "
-          "without an anchor it proves nothing about when.")
+          "without an anchor it proves nothing about when. "
+          "Optional, and the only network step: "
+          f"cronohash.py anchor {out}")
     return 0
 
 
@@ -281,17 +318,275 @@ def _load_bundle(path):
     return data
 
 
+# ---------------------------------------------------------------------------
+# The optional public anchor: a sidecar receipt, never a bundle edit.
+#
+# The bundle format does not change, so a bundle signed before this
+# command existed, or one whose owner never anchors, verifies
+# exactly as before.  The sidecar names the bundle digest and the
+# commitment derived from it, and verify recomputes both: a receipt
+# for another message, another signature or another digest is
+# refused, not displayed beside an OK.
+# ---------------------------------------------------------------------------
+
+def _bundle_crypto(bundle):
+    return (_hex_bytes(bundle["digest_hex"], 32, "digest"),
+            _hex_bytes(bundle["salt_hex"], 32, "salt"),
+            _hex_bytes(bundle["public_key_hex"], 32, "public key"),
+            _hex_bytes(bundle["signature_hex"], 64, "signature"))
+
+
+def _default_anchor_path(bundle_path) -> Path:
+    return Path(str(bundle_path) + ANCHOR_SUFFIX)
+
+
+def _write_json_atomic(path, data) -> None:
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(data, indent=2,
+                                  ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise CliError(f"cannot write {path}: "
+                       f"{exc.strerror or exc}") from None
+
+
+def _anchor_document(digest, signature, receipt):
+    return {
+        "format": ANCHOR_FORMAT,
+        "bundle_digest_hex": digest.hex(),
+        "commitment": _COMMITMENT_FORMULA,
+        "commitment_hex": bind_signature(digest, signature).hex(),
+        "receipt": receipt,
+    }
+
+
+def _load_anchor(path, digest, signature):
+    """The receipt in ``path``, refused unless it is this bundle's."""
+    data = _read_json(path, "anchor receipt")
+    if not isinstance(data, dict) or data.get("format") != ANCHOR_FORMAT:
+        raise CliError(f"{path} is not a {ANCHOR_FORMAT} anchor receipt")
+    if set(data) != {"format", "bundle_digest_hex", "commitment",
+                     "commitment_hex", "receipt"}:
+        raise CliError(f"anchor receipt {path} has unexpected or "
+                       "missing fields")
+    if data["commitment"] != _COMMITMENT_FORMULA:
+        raise CliError(f"anchor receipt {path} names a commitment "
+                       f"this tool does not make: {data['commitment']!r}")
+    if data["bundle_digest_hex"] != digest.hex():
+        raise CliError("the anchor receipt is for a different bundle "
+                       "digest than this message's; a receipt proves "
+                       "nothing about a message it was not made for")
+    commitment = bind_signature(digest, signature)
+    if data["commitment_hex"] != commitment.hex():
+        raise CliError("the anchor receipt's commitment is not "
+                       "SHA-256(digest || signature) for this bundle; "
+                       "the signature, the digest or the receipt was "
+                       "changed after anchoring")
+    if not isinstance(data["receipt"], dict):
+        raise CliError(f"anchor receipt {path} carries no calendar "
+                       "receipt")
+    # A rewritten receipt must be a sentence, never a traceback.
+    for field in ("calendars", "failures"):
+        value = data["receipt"].get(field, [])
+        if not isinstance(value, list) or not all(
+                isinstance(item, dict) for item in value):
+            raise CliError(f"anchor receipt {path} has a malformed "
+                           f"{field} list")
+    try:
+        verdict = ots_anchor.status(data["receipt"], commitment)
+    except ots_anchor.OtsError as exc:
+        raise CliError(f"anchor receipt {path} does not check out: "
+                       f"{exc}") from None
+    return data["receipt"], verdict
+
+
+def _print_anchor(path, receipt, verdict) -> None:
+    state = verdict["state"]
+    print(f"\nPublic anchor ({path}):")
+    if state == "pending":
+        print("  PENDING -- a calendar promise, NOT proof of time.")
+        print(f"  {verdict['independent_groups_answered']} independent "
+              "calendar group(s) returned a pending attestation. "
+              "Calendars batch digests and mine on their own "
+              "schedule, usually hours; run anchor-upgrade later. "
+              "Until a path ends in a checked block, this receipt "
+              "only lets the submitter notice omission or delay -- "
+              "the pending attestation is unsigned, and the "
+              "submission time in it is the submitter's own clock.")
+    elif state in ("bitcoin_attested_unverified",
+                   "litecoin_attested_unverified"):
+        chain = "Bitcoin" if state.startswith("bitcoin") else "Litecoin"
+        print(f"  {chain.upper()} ATTESTATION PRESENT, BLOCK NOT "
+              "CHECKED -- not yet proof of time in this tool.")
+        for calendar in verdict["calendars"]:
+            for att in calendar["attestations"]:
+                if att["type"] in ("bitcoin", "litecoin"):
+                    print(f"  {att['type']} height {att['height']}: the "
+                          "replayed path ends at commitment "
+                          f"{att['commitment_hex']}")
+        print("  That commitment must equal the Merkle root (bytes "
+              "36:68) of a header at that height which the verifier "
+              "obtained and proof-of-work-checked itself, continuous "
+              "with its own checkpoint -- the class of check "
+              "production_verifier.py does for FE3 issuance bundles, "
+              "and it does not consume this sidecar yet. No header "
+              "was fetched or checked here, so no time is declared "
+              "proved. Even after that check the bound is existence "
+              "no later than the block, a window with block-stamp "
+              "slop, never the instant of signing and never a person.")
+    else:
+        print(f"  {state}: the proof bytes carry no usable attestation.")
+    for calendar in verdict["calendars"]:
+        print(f"  - {calendar['calendar']}: {calendar['state']}")
+    for failure in receipt.get("failures", []):
+        print(f"  - {failure.get('calendar')}: no answer "
+              f"({failure.get('error')})")
+
+
+def _confirm_network(args) -> None:
+    if args.yes:
+        return
+    try:
+        answer = input("\nType yes to use the network, anything else "
+                       "to stop: ")
+    except EOFError:
+        raise CliError("no confirmation given, so nothing was sent. "
+                       "Re-run with --yes if you mean it.") from None
+    if answer.strip().lower() != "yes":
+        raise CliError("not confirmed, so nothing was sent.")
+
+
+def _checked_bundle_for_anchor(path):
+    bundle = _load_bundle(path)
+    digest, _salt, public, signature = _bundle_crypto(bundle)
+    if not author_verify_ed25519(public, digest, signature):
+        raise CliError("the bundle's signature does not verify under "
+                       "its public key, so there is nothing here "
+                       "worth anchoring. Verify the message first.")
+    return bundle, digest, signature
+
+
+def command_anchor(args) -> int:
+    _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
+    commitment = bind_signature(digest, signature)
+    out = Path(args.out) if args.out else _default_anchor_path(args.bundle)
+    if out.exists() and not args.force:
+        raise CliError(f"{out} already exists. Run anchor-upgrade to "
+                       "advance that receipt, or --force to submit "
+                       "again and replace it.")
+    calendars = tuple(args.calendar or ots_anchor.DEFAULT_CALENDARS)
+    if args.timeout <= 0:
+        raise CliError("--timeout must be positive")
+
+    print("This is a network step, and it happens only because you "
+          "ran this command. Signing and verifying never use the "
+          "network.\n")
+    print("What will leave this machine, exactly:")
+    print(f"  32 bytes: {_COMMITMENT_FORMULA}")
+    print(f"            {commitment.hex()}")
+    print("  The signature-bound leaf, not the raw digest: a raw hash "
+          "anchored today could be signed later with a key obtained "
+          "later; this leaf commits to these signature bytes.")
+    print("What will NOT leave: the message, its headers, attachment "
+          "names or bytes, the salt, the signature itself, or any key.")
+    print("\nTo these public OpenTimestamps calendars:")
+    for calendar in calendars:
+        print(f"  - {calendar}")
+    print("\nEach calendar still learns those 32 bytes, your IP address "
+          "and the time of submission, so a per-message submission "
+          "leaks that something was anchored then, from that address; "
+          "anyone later given the bundle can recompute the same 32 "
+          "bytes. Calendars are trusted for liveness only, at least "
+          "two independent operator groups must answer, and the "
+          "answer will be a PENDING promise -- they mine on their own "
+          "schedule, usually hours. Pending is not proof of time.")
+    _confirm_network(args)
+
+    met_rule = True
+    try:
+        receipt = ots_anchor.submit(
+            commitment, calendars=calendars, timeout=args.timeout,
+            transport=getattr(args, "transport", None))
+    except ots_anchor.InsufficientCalendarsError as exc:
+        receipt, met_rule = exc.receipt, False
+        print(f"\nNot enough calendars answered: {exc}")
+    except ots_anchor.OtsError as exc:
+        raise CliError(f"submission refused before any receipt: "
+                       f"{exc}") from None
+    _write_json_atomic(out, _anchor_document(digest, signature, receipt))
+    print(f"\nReceipt written to {out}"
+          + ("" if met_rule else
+             " (partial: it does NOT meet the two-independent-"
+             "calendars rule; re-run with --force later, or upgrade "
+             "what did answer)") + ".")
+    _print_anchor(out, receipt, ots_anchor.status(receipt, commitment))
+    print("\nKeep the receipt with the bundle. In some hours: "
+          f"cronohash.py anchor-upgrade {args.bundle}")
+    return 0 if met_rule else 1
+
+
+def command_anchor_upgrade(args) -> int:
+    _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
+    path = (Path(args.anchor) if args.anchor
+            else _default_anchor_path(args.bundle))
+    if not path.exists():
+        raise CliError(f"no anchor receipt at {path}. Run "
+                       f"cronohash.py anchor {args.bundle} first.")
+    receipt, verdict = _load_anchor(path, digest, signature)
+    if args.timeout <= 0:
+        raise CliError("--timeout must be positive")
+
+    print("This is a network step, and it happens only because you "
+          "ran this command.\n")
+    print("What will leave this machine, exactly: for each pending "
+          "attestation, the commitment hex that calendar itself "
+          "produced, in a request for the continuation of its own "
+          "proof. Not the message, headers, names, salt, signature "
+          "or any key. Each calendar learns that commitment, your IP "
+          "address and the time you asked.")
+    print("\nCalendars in this receipt:")
+    for calendar in verdict["calendars"]:
+        print(f"  - {calendar['calendar']}: {calendar['state']}")
+    print("\nA calendar whose batch is not mined yet answers 404 and "
+          "the promise is kept untouched; that is the expected "
+          "answer for the first hours, not a failure of the message.")
+    _confirm_network(args)
+
+    calendars = tuple(args.calendar or ots_anchor.DEFAULT_CALENDARS)
+    try:
+        upgraded = ots_anchor.upgrade(
+            receipt, calendars=calendars, timeout=args.timeout,
+            transport=getattr(args, "transport", None))
+    except ots_anchor.OtsError as exc:
+        raise CliError(f"upgrade refused: {exc}") from None
+    _write_json_atomic(path,
+                       _anchor_document(digest, signature, upgraded))
+    verdict = ots_anchor.status(upgraded,
+                                bind_signature(digest, signature))
+    print(f"\nReceipt updated: {path}")
+    _print_anchor(path, upgraded, verdict)
+    for entry in upgraded.get("calendars", []):
+        for error in entry.get("upgrade_errors", []):
+            print(f"  not yet ({entry.get('calendar')}): {error}")
+    if verdict["state"] == "pending":
+        print("\nStill pending. Try again in some hours; nothing about "
+              "the message is proved or disproved by waiting.")
+    return 0
+
+
 def command_verify(args) -> int:
     raw = _read_file(args.message, "message")
     _read_file(args.bundle, "bundle")   # missing is an input error
     try:
         bundle = _load_bundle(args.bundle)
-        digest = _hex_bytes(bundle["digest_hex"], 32, "digest")
-        salt = _hex_bytes(bundle["salt_hex"], 32, "salt")
-        public = _hex_bytes(bundle["public_key_hex"], 32,
-                            "public key")
-        signature = _hex_bytes(bundle["signature_hex"], 64,
-                               "signature")
+        digest, salt, public, signature = _bundle_crypto(bundle)
     except CliError as exc:
         print(f"FAILED: {exc}")
         return 1
@@ -345,6 +640,34 @@ def command_verify(args) -> int:
               "do not trust this bundle's description.")
         return 1
 
+    anchor = None
+    if not args.no_anchor:
+        path = (Path(args.anchor) if args.anchor
+                else _default_anchor_path(args.bundle))
+        if args.anchor and not path.exists():
+            raise CliError(f"anchor receipt not found: {path}")
+        if path.exists():
+            try:
+                receipt, verdict = _load_anchor(path, digest, signature)
+            except CliError as exc:
+                print(f"FAILED: the signature itself verifies, but "
+                      f"the anchor presented with it does not: {exc}")
+                print("Re-run with --no-anchor to judge the signature "
+                      "alone; do not read any time claim from that "
+                      "receipt.")
+                return 1
+            if (verdict["state"] in ("invalid", "no_known_attestation")
+                    or any(c["state"] == "invalid"
+                           for c in verdict["calendars"])):
+                print("FAILED: the signature itself verifies, but the "
+                      f"anchor receipt {path} is "
+                      f"{verdict['state']} with a broken or empty "
+                      "proof in it, so it is not displayed beside "
+                      "an OK. Re-run with --no-anchor to judge the "
+                      "signature alone.")
+                return 1
+            anchor = (path, receipt, verdict)
+
     print(f"OK: the signature verifies ({hash_format}).\n")
     _print_summary(summary, hash_format)
     print(f"\nPublic key fingerprint: {_fingerprint(public)}")
@@ -354,6 +677,8 @@ def command_verify(args) -> int:
               "know it is the key you mean, compare the "
               "fingerprint above with one you got another way, "
               "or re-run with --public-key.")
+    if anchor is not None:
+        _print_anchor(*anchor)
     print("\nWhat this proves:")
     print("  Whoever held the private key for that public key "
           "signed exactly this canonical content"
@@ -365,29 +690,54 @@ def command_verify(args) -> int:
     print("\nWhat this does not prove:")
     print("  - Which person held the key. Possession is not "
           "identity; a copied or stolen key signs just as well.")
-    print(f"  - When it was signed. The bundle claims "
-          f"{bundle['signer_clock_claim_utc']}, but that is only "
-          "the signer's clock; without a public anchor there is "
-          "no proof of time.")
+    if anchor is None:
+        print(f"  - When it was signed. The bundle claims "
+              f"{bundle['signer_clock_claim_utc']}, but that is only "
+              "the signer's clock; without a public anchor there is "
+              "no proof of time. cronohash.py anchor is the opt-in "
+              "step that starts one.")
+    elif anchor[2]["state"] == "pending":
+        print("  - When it was signed. A pending calendar promise is "
+              "not proof of time, and the bundle's "
+              f"{bundle['signer_clock_claim_utc']} is still only the "
+              "signer's clock.")
+    else:
+        print("  - When it was signed, yet. The attestation above is "
+              "unchecked against any header here; after a verifier "
+              "checks it against its own headers the result would be "
+              "existence no later than that block -- a window, never "
+              "the instant of signing.")
     print("  - That the message was sent or received, or that "
           "the From header tells the truth.")
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, transport=None) -> int:
+    # ``transport`` is for offline tests only; the command line has
+    # no way to set it, and no other command can reach it.
     parser = argparse.ArgumentParser(
         prog="cronohash.py",
-        description="Sign your own e-mail (.eml) and verify it "
-                    "later. No network, standard library only.",
+        description="Sign your own e-mail (.eml), verify it later, "
+                    "and optionally anchor it in public. Standard "
+                    "library only; only anchor and anchor-upgrade "
+                    "use the network, and they ask first.",
         epilog="Example:\n"
                "  python3 cronohash.py keygen\n"
                "  python3 cronohash.py sign message.eml\n"
                "  python3 cronohash.py verify message.eml "
-               "message.eml.cronohash.json\n\n"
+               "message.eml.cronohash.json\n"
+               "  python3 cronohash.py anchor "
+               "message.eml.cronohash.json   # opt-in, network\n"
+               "  python3 cronohash.py anchor-upgrade "
+               "message.eml.cronohash.json   # hours later\n\n"
                "A signature proves possession of the key, not "
-               "which person held it, and without an anchor it "
-               "proves nothing about when. See FE4.md.",
+               "which person held it. A pending calendar promise "
+               "is not proof of time, and an unchecked block "
+               "attestation is not either. See FE4.md and "
+               "OTS_ANCHOR.md.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version",
+                        version=f"cronohash.py {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     keygen = commands.add_parser(
@@ -428,9 +778,58 @@ def main(argv=None) -> int:
                              "obtained another way; without it the "
                              "bundle's own key is used and the "
                              "output says so")
+    verify.add_argument("--anchor", default=None,
+                        help="anchor receipt to check with the bundle "
+                             "(default: <bundle>.ots.json, if it "
+                             "exists). Checking it is offline")
+    verify.add_argument("--no-anchor", action="store_true",
+                        help="judge the signature alone, ignoring any "
+                             "anchor receipt beside the bundle")
     verify.set_defaults(run=command_verify)
 
+    def network_options(parser):
+        parser.add_argument("--yes", action="store_true",
+                            help="you have read what this command "
+                                 "sends and to where; do not ask")
+        parser.add_argument("--calendar", action="append", default=None,
+                            metavar="URL",
+                            help="calendar base URL, repeatable "
+                                 "(default: the four public calendars; "
+                                 "at least two independent operator "
+                                 "groups must answer a submission)")
+        parser.add_argument("--timeout", type=float,
+                            default=ots_anchor.DEFAULT_TIMEOUT,
+                            help="seconds per calendar (default "
+                                 f"{ots_anchor.DEFAULT_TIMEOUT:g}; "
+                                 "aggregation is server-paced)")
+
+    anchor = commands.add_parser(
+        "anchor",
+        help="opt-in, network: submit 32 bytes to public "
+             "OpenTimestamps calendars and keep the pending receipt")
+    anchor.add_argument("bundle", help="the .cronohash.json bundle")
+    anchor.add_argument("--out", default=None,
+                        help="receipt to write (default "
+                             "<bundle>.ots.json)")
+    anchor.add_argument("--force", action="store_true",
+                        help="submit again and replace an existing "
+                             "receipt")
+    network_options(anchor)
+    anchor.set_defaults(run=command_anchor)
+
+    upgrade = commands.add_parser(
+        "anchor-upgrade", aliases=["upgrade"],
+        help="opt-in, network: ask the calendars for the "
+             "continuation of a pending receipt")
+    upgrade.add_argument("bundle", help="the .cronohash.json bundle")
+    upgrade.add_argument("--anchor", default=None,
+                         help="receipt to advance (default "
+                              "<bundle>.ots.json)")
+    network_options(upgrade)
+    upgrade.set_defaults(run=command_anchor_upgrade)
+
     args = parser.parse_args(argv)
+    args.transport = transport
     try:
         return args.run(args)
     except CliError as exc:

@@ -160,7 +160,13 @@ def test_refusals_are_sentences_not_tracebacks():
 def test_help_shows_the_whole_path():
     r = _run(HERE, "--help")
     assert r.returncode == 0
-    for word in ("keygen", "sign", "verify", "possession"):
+    for word in ("keygen", "sign", "verify", "anchor", "possession"):
         assert word in r.stdout
     r = _run(HERE, "verfy")
     assert r.returncode == 2
+    # One release number, in the tool and in ../VERSION, or neither
+    # can be believed.
+    r = _run(HERE, "--version")
+    assert r.returncode == 0
+    assert r.stdout.strip() == "cronohash.py " + \
+        (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()

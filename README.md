@@ -10,17 +10,24 @@
 
 ---
 
-## Status: v1.0 complete — and what that honestly means
+## Status: v1.1.0 — and what that honestly means
 
-Version 1.0 of this proposal is complete and published: specification, architecture, threat model, legal analysis (Brazil, US, EU), and a working, dependency-free proof of concept with 333 tests (count verified 2026-12-17 against base `ad57f97`; run `proof-of-concept/run_tests.py` for the current count) — including the display attacks (text that exhibits as one thing on screen and hashes as another) that a forensic exhibit must reject.
+Version 1.0 of this proposal was complete and published: specification, architecture, threat model, legal analysis (Brazil, US, EU), and a working, dependency-free proof of concept — including the display attacks (text that exhibits as one thing on screen and hashes as another) that a forensic exhibit must reject. **v1.1.0 (2026-12-17, `VERSION`)** adds the three things a person actually touches, with **379 tests** (count verified 2026-12-17; run `proof-of-concept/run_tests.py` for the current count). It is a minor release, not a major one, because nothing already signed changes meaning: FE3 hashes, FE3 bundles and the production verifier are byte-identical.
 
-"100%" here means the package in code, specification, and labelled emulation is complete. It does **not** mean the world has adopted it. Honest post-v1.0 limits:
+What v1.1.0 adds:
 
-- **No live public-chain anchor yet** — anchoring is designed and emulated, not running against a public chain in production.
-- **No independent review** — no outside cryptographer has audited this design.
-- **No real-world email diversity testing** — real clients, encodings, and providers in the wild will find things a test suite cannot.
-- **No non-technical use yet** — nobody's grandmother has verified a forensic email. There is no sign-your-own-email button: the demo signs hardcoded sample messages, and the production verifier is an expert tool that needs a pinned author key, checkpoint and header file supplied out of band.
-- **Attachment names and types are not bound** — the hash binds attachment bytes, not the `Content-Disposition` filename or declared type, so a presenter can rename `invoice.pdf` to `invoice.pdf.exe` (or relabel its type) under a verified message. Binding part metadata belongs to a future freeze under a new tag (ARCHITECTURE.md, round 136).
+- **FE4, which binds what the reader exhibits** ([proof-of-concept/FE4.md](proof-of-concept/FE4.md)). FE3 binds the body, the covered headers and attachment *bytes*, so the same bytes re-labelled `invoice.pdf.exe`, re-typed, re-dispositioned or moved to another container verified under FE3. FE4 is a new format beside the freeze, under its own tag: the same body and headers plus the whole MIME tree — every part's name, type, disposition, parameters, Content-ID, order and nesting. Renaming an attachment now fails verification. **FE3 still does not bind names or types, and `production_verifier.py` still carries the FE3 triple** — which format a verdict is in is part of the verdict.
+- **A command to sign your own e-mail** (`proof-of-concept/cronohash.py`): `keygen`, `sign message.eml` (FE4 by default), `verify`, plus `public-key`. It is a command line in English, **not a graphical button**, standard library only, and those commands never touch the network. Every verdict states what it does not prove: possession of the key, not which person held it; and, without a checked anchor, nothing about when.
+- **An opt-in public anchor** (`cronohash.py anchor` / `anchor-upgrade`, [proof-of-concept/OTS_ANCHOR.md](proof-of-concept/OTS_ANCHOR.md)). Only because you ran it, after it says exactly what will leave and to where and asks: 32 bytes, the signature-bound leaf `SHA-256(digest || signature)` — deliberately not the raw digest, which a key obtained later could sign later — to public OpenTimestamps calendars, at least two independent operator groups required, receipt kept in a sidecar file so old bundles verify exactly as before. It was **tested live on 2026-12-17, with a test hash, as far as `pending` on all four public calendars**. The Bitcoin branch has **not yet been observed live**: calendars batch and mine on their own schedule, usually hours. A pending attestation is a calendar's promise, **not proof of time**, and a path ending in a block height is not proof in this tool either — checking that block needs the verifier's own headers, proof of work and checkpoint, which is a separate step (`production_verifier.py` does that class of check for FE3 issuance bundles and does not consume this sidecar yet). Even checked, the CLI anchor is one-sided: existence **no later than** the block, a window with block-stamp slop, never an instant. It carries no freshness commitment, so it is not the §8 issuance window.
+
+"100%" here meant the package in code, specification, and labelled emulation is complete. It does **not** mean the world has adopted it, and v1.1.0 changes none of that. Honest limits, current:
+
+- **No adoption, no deployment, no anchor service.** No provider runs this, no court has accepted a bundle, and the live §8 issuance anchor (Signet/mainnet, real confirmations) has still not been run. A pending OpenTimestamps promise for a test hash is a client measurement, not a public anchor in production.
+- **No independent review** — no outside cryptographer has audited this design, FE4 or the anchor client included. The tests are written by the same project that wrote the code.
+- **No real-world email diversity testing** — real clients, encodings, and providers in the wild will find things a test suite cannot. FE4's compatibility costs are real and recorded: an extended `name*=` or encoded-word name in `Content-Type` rejects (FE3's frozen parser, the largest cost), as do a plain `filename=` beside `filename*=`, raw non-ASCII or encoded-word disposition names, `name` and `filename` disagreeing, paths and colons in a name, and HTML-only mail (no form in either format). Detail and evidence: FE4.md.
+- **No non-technical use yet** — nobody's grandmother has verified a forensic email. There is now a CLI a technical person can use on a real `.eml`, in English; there is still no button in a mail client, no Portuguese interface, and the production verifier is an expert tool that needs a pinned author key, checkpoint and header file supplied out of band.
+- **FE4 is not wired into the anchored production bundle.** The CLI anchors an FE4 bundle one message at a time through OpenTimestamps; the strict production path — freshness, Merkle batch, anchor transaction, own headers, difficulty schedule — still carries FE3, whose attachment names and types are unbound. Joining them is integration work, not new cryptography, and it has not been done.
+- **What no format here binds:** uncovered headers (`Reply-To`, `Sender`, transport headers), unknown part headers, multipart preamble and epilogue, remote content an HTML part points at, how a reader sanitizes a name on save, and deception inside an exact name (homoglyphs, `invoice.pdf.exe` signed *as* `invoice.pdf.exe`). FE4 stops a name being changed; it does not certify a name is honest. And nothing here proves which person held a key, that a message was sent or received, or that `From` tells the truth.
 
 **This is a message in a bottle.** If you build mail clients, work on digital evidence, or do cryptography: take it, attack it, improve it, build the next stage — a client, an anchor service, a public verifier. Open an issue; the design is stronger for criticism. No permission needed (MIT).
 
@@ -58,7 +65,7 @@ No message content ever goes to the public chain. Only a 32-byte hash — and, p
 
 Everything in this project rests on two proofs, and both ideas are technically sound — with one precision each:
 
-- **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte in a *covered* field (canonical body, attachment bytes, covered header) makes the hash fail, short of a SHA-256 collision. Bytes outside the covered set are not protected by it — attachment filenames and declared types, transport headers and rendering are the named examples above. The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
+- **The hash proves the content itself was not altered.** Recompute `H` from the message and compare it with the signed `H`: one changed byte in a *covered* field (canonical body, attachment bytes, covered header) makes the hash fail, short of a SHA-256 collision. Bytes outside the covered set are not protected by it — transport headers and rendering in every format, and attachment filenames and declared types in FE3 (FE4 binds those; see Status above). The limit: a hash detects alteration *after* hashing; it cannot detect content that was already altered *before* hashing, and it says nothing about who wrote it or when — that is what the signature and the anchor add.
 - **The timechain bounds the date and time — it does not prove the real instant** — and it must live on an external public blockchain.** The hash and the time are stored outside every party that could forge the email: a provider-run chain or log does not count. The anchor proves the hash existed **no later than** the anchor time `A`. In the basic form a claimed send time `S ≤ A` is merely *not contradicted* — any earlier date passes, so a new fabrication claiming 2010 and anchored today is "consistent"; and `S > A` against a raw, miner-chosen block stamp can even false-reject an honest claim stamped low (HASH_TIME_BINDING.md §8.5). Only the issuance form (freshness commitment plus a maximum anchor gap) gives a two-sided window `[F, A]` that a backdated claim outside it fails. With the reference 10-minute anchor period and six confirmations, the provable window is on the order of one to three hours — not the exact second, and not nothing; under fee-market congestion it widens further if the anchorer defers rather than pays. See WHITEPAPER.md §3.5 and ARCHITECTURE.md §5.7.
 
 Together: *whoever held this key signed this exact content, and this exact content existed no later than this public time*. That is key possession, not proof of personal authorship — a third party with the key or its password produces an identical signature. Break any link in the chain — signature → hash → Merkle proof → anchor — and verification fails.
@@ -122,7 +129,7 @@ Inserting a hash into a *past* batch would require rewriting the public chain fr
 
 ## Proof of concept
 
-[`proof-of-concept/`](proof-of-concept/) contains a small, dependency-free Python demo:
+[`proof-of-concept/`](proof-of-concept/) contains dependency-free Python — the `cronohash.py` command above, and a demo of the batch mechanism that:
 
 - builds a salted hash for a message,
 - signs it (Ed25519, standing in for a hardware key),
@@ -132,8 +139,13 @@ Inserting a hash into a *past* batch would require rewriting the public chain fr
 
 ```bash
 cd proof-of-concept
+python3 cronohash.py keygen                  # your own key, offline
+python3 cronohash.py sign message.eml        # FE4: names and types bound
+python3 cronohash.py verify message.eml message.eml.cronohash.json
+python3 cronohash.py anchor message.eml.cronohash.json   # opt-in, network, asks first
+python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
 python3 merkle_demo.py
-python3 run_tests.py   # full suite, standard library only — no pytest needed
+python3 run_tests.py   # full suite (379 tests), standard library only — no pytest needed
 ```
 
 It demonstrates and tests the *mechanism*; tests are evidence, not a proof of correctness, and they say nothing about the *deployment*. Deployment needs the provider, the client, and the standard — that is what this proposal asks for.
@@ -160,7 +172,7 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full path. In short:
 | `THREAT_MODEL.md` | Adversaries, capabilities, and what each pillar does — and does not — defend against |
 | `LEGAL.md` | Criminal-law and procedural implications (Brazil, US, EU) and evidentiary standards |
 | `IMPLEMENTATION.md` | Implementation suggestions, rollout phases, costs, open questions |
-| `proof-of-concept/` | Working Merkle-tree / signing demo in Python |
+| `proof-of-concept/` | Working Python: `cronohash.py` (sign, verify and optionally anchor your own `.eml`), FE3/FE4 canonicalization (`FE4.md`), the opt-in OpenTimestamps client (`OTS_ANCHOR.md`), Merkle anchoring, labs and the strict production verifier |
 | `CONTRIBUTING.md` | How to contribute, attack, or improve the proposal |
 
 ## Open questions — we need your help
