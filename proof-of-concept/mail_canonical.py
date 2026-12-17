@@ -611,6 +611,28 @@ Frozen rules (FE3; see ARCHITECTURE.md section 2):
   at any nesting depth, attachment-marked or not.  Honest
   cost: a replacement stream forwarded as mail has no FE3
   form until a future freeze binds replacement semantics).
+  No entity is a header set (round 192: a
+  ``multipart/header-set`` at top level bound its first
+  ``text/plain`` part as the body and the second as
+  attachment bytes, although the first part is descriptor
+  information about the parts that follow and the user
+  data is what an aware reader processes -- so the bound
+  body was the descriptor, not the data it describes;
+  nested beside a plain body it bound descriptor and data
+  as co-present attachment bytes, while the descriptor's
+  own type, which says how the data is to be read, is
+  unbound part metadata, so swapping the descriptor and
+  data types re-labelled which bytes describe and which
+  are described under an unchanged hash -- although the
+  IANA-registered subtype's specification (an expired
+  1993 Internet-Draft, never an RFC) makes the first
+  sub-part the header providing descriptive information
+  about the remaining sub-parts, the user data an aware
+  processor handles even without understanding the
+  header.  The entity rejects at any nesting depth,
+  attachment-marked or not.  Honest cost: a header set
+  forwarded as mail has no FE3 form until a future freeze
+  binds the descriptor metadata).
   Multipart requires a boundary and its closing delimiter
   (round 137: without one the last part was silently dropped, so
   a truncated presentation hashed like the shorter message); the
@@ -2274,6 +2296,48 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             "previous, so the exhibited part is the "
             "last, not the first text/plain leaf the "
             "freeze would bind as the body")
+    if maintype == "multipart/header-set":
+        # Round 192: the entity is a descriptor plus the
+        # data it describes, not co-present parts.  At
+        # top level the first text/plain part bound as
+        # the body and the second as attachment bytes --
+        # although the first sub-part is the header
+        # providing descriptive information about the
+        # remaining sub-parts, and the user data after
+        # it is what an aware processor processes, even
+        # without understanding the header (the
+        # IANA-registered subtype's specification, an
+        # expired 1993 Internet-Draft, never an RFC):
+        # the bound body was the descriptor, not the
+        # data.  Nested beside a plain body it bound
+        # descriptor and data as attachment bytes in
+        # order, while the descriptor's own type --
+        # which says how the following data is to be
+        # read -- is unbound part metadata (round 136),
+        # so swapping the descriptor and data types
+        # re-labelled which bytes describe and which
+        # are described under an unchanged hash (probe
+        # before the fix: identical triple both ways,
+        # and top level bound "DESCRIPTOR" as the body
+        # with "USERDATA" as an attachment).  The
+        # freeze binds a body and attachment bytes, not
+        # a descriptor/data split it cannot label, so
+        # the entity rejects at any nesting depth,
+        # marked attachment or not.  The same bytes as
+        # ordinary parts of a mixed bind as before,
+        # their order being the presentation order.
+        # Honest cost, recorded: a header set forwarded
+        # as mail has no FE3 form until a future freeze
+        # binds the descriptor metadata -- binding it
+        # here would move hash inputs under the same
+        # tag.
+        raise ValueError(
+            "multipart/header-set entity is a descriptor "
+            "plus the data it describes: its first part "
+            "is header information, not the body, and "
+            "the descriptor type is unbound, so the same "
+            "bytes re-label which part describes and "
+            "which is described under an unchanged hash")
     if maintype.startswith(("multipart/", "message/")):
         # Identity encodings only (round 136, RFC 2045 section
         # 6.4): a base64/quoted-printable label on a multipart or

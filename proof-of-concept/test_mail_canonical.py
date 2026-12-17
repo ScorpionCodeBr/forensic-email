@@ -2310,6 +2310,52 @@ def test_x_mixed_replace_binds_no_superseded_body():
     assert attachments == [b"rejected"]
 
 
+def test_header_set_binds_no_descriptor_as_body():
+    # Round 192: a multipart/header-set at top level
+    # bound its first text/plain part as the body and
+    # the second as attachment bytes, although the
+    # first sub-part is descriptor information about
+    # the remaining sub-parts and the user data after
+    # it is what an aware reader processes; nested
+    # beside a plain body, swapping the descriptor
+    # and data types re-labelled which bytes describe
+    # and which are described under an unchanged hash,
+    # the descriptor's type being unbound metadata.
+    head = (b"From: alice@example.org\r\n"
+            b"Date: 17 Dec 2026 08:00:00 -0300\r\n")
+    parts = (b"--B\r\nContent-Type: %s\r\n\r\n"
+             b"DESCRIPTOR\r\n--B\r\n"
+             b"Content-Type: %s\r\n\r\n"
+             b"USERDATA\r\n--B--\r\n")
+    _rejects(head + b"Content-Type: "
+             b"multipart/header-set; boundary=B\r\n\r\n"
+             + parts % (b"text/plain", b"text/plain"))
+    for first, second in (
+            (b"application/x-descriptor",
+             b"text/plain"),
+            (b"text/plain",
+             b"application/x-descriptor")):
+        _rejects(head + b"Content-Type: "
+                 b"multipart/mixed; boundary=M\r\n\r\n"
+                 b"--M\r\nContent-Type: text/plain"
+                 b"\r\n\r\nbody\r\n--M\r\n"
+                 b"Content-Type: "
+                 b"MULTIPART/HEADER-SET; boundary=B\r\n"
+                 b"Content-Disposition: attachment"
+                 b"\r\n\r\n"
+                 + parts % (first, second)
+                 + b"--M--\r\n")
+    # Deliberately unchanged: the same bytes as
+    # ordinary parts of a mixed bind as before, their
+    # order being the presentation order.
+    body, _, attachments = canonicalize_mail(
+        head + b"Content-Type: multipart/mixed; "
+        b"boundary=B\r\n\r\n"
+        + parts % (b"text/plain", b"text/plain"))
+    assert body.strip() == "DESCRIPTOR"
+    assert attachments == [b"USERDATA"]
+
+
 def test_golden_vector_fe3():
     # Frozen vector: any change to the canonicalization rules that
     # moves this hash is a new freeze (new tag), never a silent edit.
