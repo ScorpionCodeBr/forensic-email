@@ -26,7 +26,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.6.2"
+  !define VERSION "1.6.3"
 !endif
 
 Name "CronoHash"

@@ -115,6 +115,13 @@ from production_verifier import parse_strict_json
 # hostile-input cost falls at the anchor, verifier and script
 # doors with equivalence proof, and a response-speed ruler
 # measures the main paths -- no new cap invented, golden
+# vectors unchanged.  v1.6.3 is a patch (round 211): hidden
+# rigorous clients' defects fixed -- an output never destroys
+# its input (key, message or bundle, hardlink and symlink
+# included), the unsigned date written in the bundle says it
+# is not signed everywhere it is shown, no stale verdict or
+# silent failure on screen, usage errors stop saying FAILED
+# where they are clearly usage -- no format change, golden
 # vectors unchanged.
 # Minor,
 # not major,
@@ -125,7 +132,7 @@ from production_verifier import parse_strict_json
 # nested trust root or non-canonical nested hex stops passing,
 # which no honest bundle ever carried.  Format versions below are
 # a different thing and do not move with it.
-__version__ = "1.6.2"
+__version__ = "1.6.3"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"

@@ -10,8 +10,8 @@ same manual is a tab inside the app.*
 
 ## Install it on Windows, or run it from source
 
-**Windows:** [`../download/CronoHash-Setup-1.6.2.exe`](../download/CronoHash-Setup-1.6.2.exe)
-— 9,684,925 bytes, SHA-256 `cb680cdea1c475e726e951551ef937595163a509c97e400c8460276a76896e7d`
+**Windows:** [`../download/CronoHash-Setup-1.6.3.exe`](../download/CronoHash-Setup-1.6.3.exe)
+— 9,687,178 bytes, SHA-256 `1bbaa946a047e5e4d7908019703803d49e731c2bc723e7b53d07e63b29022729`
 (also in the `.sha256` beside it). A Portuguese step-by-step
 wizard, per-user, no administrator, embedded Python so nothing
 else needs installing, a **CronoHash** icon on the desktop and in
@@ -144,7 +144,7 @@ escaped before it reaches the page.
     python3 app/test_app.py
 
 Those 11 tests also run inside the project's one suite
-(`proof-of-concept/run_tests.py`, 510 tests at v1.6.2, the installer's 9 included), and
+(`proof-of-concept/run_tests.py`, 517 tests at v1.6.3, the installer's 9 included), and
 `python3 app/cronohash_app.py --version` prints the same release
 as `../VERSION` and the command line.
 

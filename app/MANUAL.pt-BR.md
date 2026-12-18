@@ -8,7 +8,7 @@ Quando um e-mail vira prova, hoje somos obrigados a acreditar no servidor que gu
 
 ## Como abrir
 
-**No Windows**, baixe o instalador `CronoHash-Setup-1.6.2.exe` da pasta `download/` do projeto, confira o SHA-256 publicado ao lado do download e abra o arquivo: o assistente é em português, passo a passo, não pede administrador e não exige nenhum outro programa — tudo vem dentro dele. Ao final, o ícone **CronoHash** fica na área de trabalho e no menu Iniciar; é só clicar. O programa abre na janela dele, em português, só nesta máquina, sem terminal e sem endereço para digitar.
+**No Windows**, baixe o instalador `CronoHash-Setup-1.6.3.exe` da pasta `download/` do projeto, confira o SHA-256 publicado ao lado do download e abra o arquivo: o assistente é em português, passo a passo, não pede administrador e não exige nenhum outro programa — tudo vem dentro dele. Ao final, o ícone **CronoHash** fica na área de trabalho e no menu Iniciar; é só clicar. O programa abre na janela dele, em português, só nesta máquina, sem terminal e sem endereço para digitar.
 
 O instalador **não tem assinatura digital**, então o SmartScreen do Windows pode mostrar uma tela azul dizendo que impediu um aplicativo não reconhecido de iniciar. Isso quer dizer "nunca vi este programa", não "este programa é um vírus" — mas também não é um atestado de segurança. Só continue (**Mais informações** → **Executar assim mesmo**) com uma cópia baixada da página do projeto e com o SHA-256 conferido. Limite dito inteiro: o instalador foi testado como usuário no Wine em modo Windows 11; o Windows 11 real ainda não foi retestado pelo autor.
 

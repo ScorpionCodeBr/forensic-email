@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 510 tests at v1.6.2 (2026-12-18, ../app and the installer included), standard library only; the runner prints the current count
+python3 run_tests.py          # 517 tests at v1.6.3 (2026-12-18, ../app and the installer included), standard library only; the runner prints the current count
 ```
 
 `bench_response.py` (round 210) measures the main paths a person
