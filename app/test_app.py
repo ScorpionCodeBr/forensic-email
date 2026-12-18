@@ -11,6 +11,7 @@ and the HTTP tests talk to the app's own loopback server.  Run:
 import base64
 import hashlib
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -349,6 +350,100 @@ def test_a_hostile_subject_stays_data():
     assert verdict["summary"]["subject"] == "<script>alert(1)</script>"
     # It leaves the server as JSON data; ui.html escapes it (tested
     # above) and the CSP forbids every script but the page's own.
+
+
+def test_a_presenter_summary_of_any_shape_never_crashes_a_screen():
+    _key, signed = _signed()
+    bundle = json.loads(signed["bundle_text"])
+    for summary in ({"parts": 123}, {"parts": "x"},
+                    {"parts": [None, 7, {"filename": 9,
+                                          "size_bytes": True}]},
+                    {"from": ["a"], "subject": {"x": 1},
+                     "attachment_sizes_bytes": "no"},
+                    {"parts": [{"filename": "f" * 2000}] * 1500}, {}):
+        raw = json.dumps(dict(bundle, summary=summary)).encode()
+        # Mismatch: a named failure with a reading aid, not a 500.
+        verdict = app.verify_email(OTHER, raw)
+        assert verdict["verdict"] == "failed", summary
+        assert verdict["failure"] == "content_mismatch"
+        assert isinstance(verdict["differences"], list)
+        # The matching message: sanitising for display never
+        # turns an altered description into a pass.
+        assert app.verify_email(MESSAGE, raw)["failure"] == \
+            "summary_altered"
+        # Anchor preview: only displayable shapes leave.
+        shown = app.anchor_preview(raw)["summary"]
+        assert isinstance(shown, dict)
+        assert isinstance(shown.get("parts", []), list)
+        assert all(isinstance(x, dict) for x in shown.get("parts", []))
+        assert len(shown.get("parts", [])) <= 1000
+    assert app._safe_summary("nope") == {}
+    assert app._safe_summary(None) == {}
+
+
+def test_malformed_requests_get_a_clean_refusal_not_a_crash():
+    server, token = app.serve(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    host = f"Host: 127.0.0.1:{port}\r\n".encode()
+
+    def raw_request(data):
+        with socket.create_connection(("127.0.0.1", port),
+                                      timeout=5) as conn:
+            conn.sendall(data)
+            return conn.recv(4096)
+
+    try:
+        for declared in (b"abc", b"1_0", b"-5", b"5.5", b""):
+            answer = raw_request(
+                b"POST /api/keygen HTTP/1.1\r\n" + host
+                + f"X-CronoHash-Token: {token}\r\n".encode()
+                + b"Content-Length: " + declared
+                + b"\r\nConnection: close\r\n\r\n")
+            assert answer.startswith(b"HTTP/1.0 400") or \
+                answer.startswith(b"HTTP/1.1 400"), (declared, answer)
+        # Non-ASCII where a token belongs: 403, not TypeError.
+        answer = raw_request(b"GET /?t=\xe9\xff HTTP/1.1\r\n" + host
+                             + b"Connection: close\r\n\r\n")
+        assert b" 403 " in answer.split(b"\r\n")[0], answer
+        answer = raw_request(
+            b"POST /api/keygen HTTP/1.1\r\n" + host
+            + b"X-CronoHash-Token: \xe9\xff\r\n"
+            + b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
+        assert b" 403 " in answer.split(b"\r\n")[0], answer
+        # A probe with a malformed nonce is refused, and a good
+        # one proves the server without carrying the token.
+        answer = raw_request(b"GET /probe?n=zz HTTP/1.1\r\n" + host
+                             + b"Connection: close\r\n\r\n")
+        assert b" 400 " in answer.split(b"\r\n")[0], answer
+        nonce = "ab" * 32
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/probe?n={nonce}",
+                timeout=5) as resp:
+            proof = json.loads(resp.read())["proof"]
+        assert proof == app.probe_proof(token, port, nonce)
+        assert token not in proof
+        # The handler does not wait forever on a silent client.
+        assert app.make_handler(token).timeout == 30
+    finally:
+        server.shutdown()
+
+
+def test_technical_detail_carries_no_temporary_path():
+    # A bundle the core refuses by path: the sentence keeps the
+    # reason, never our scratch directory (on Windows %TEMP%
+    # carries the account name).
+    try:
+        app.anchor_preview(b'{"format": "something-else"}')
+        raise AssertionError("accepted")
+    except app.AppError as exc:
+        assert "<temporary>" in exc.detail, exc.detail
+        assert tempfile.gettempdir() not in exc.detail or \
+            tempfile.gettempdir() == "/tmp" and "/tmp/" not in exc.detail
+    ui = (HERE / "ui.html").read_text(encoding="utf-8")
+    # Green only for an attestation, never for a broken receipt.
+    assert 'a.state.includes("attested")?"good"' in ui
+    assert 'a.state==="pending"?"warn":"good"' not in ui
 
 
 if __name__ == "__main__":

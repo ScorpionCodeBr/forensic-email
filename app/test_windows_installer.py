@@ -24,6 +24,9 @@ import json
 import re
 import sys
 import tempfile
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import zipfile
 from pathlib import Path
 
@@ -290,6 +293,61 @@ def test_readme_first_keeps_the_ceilings():
                    "SmartScreen", "SHA-256",
                    "never delivery observed"):
         assert needle in text, needle
+
+
+def test_a_squatter_on_the_stale_port_gets_no_token_and_no_window():
+    """The round-208 defect, pinned: the old probe fetched the
+    page with the token in the address and believed a public
+    <title>, so a local process on a stale session's port was
+    handed the token and opened as CronoHash.  Now it must prove
+    it holds the token by HMAC, and the token never crosses."""
+    seen = []
+    real, token = app.serve(0)
+    threading.Thread(target=real.serve_forever, daemon=True).start()
+    real_port = real.server_address[1]
+
+    class Squatter(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path + " " + str(dict(self.headers)))
+            if self.path.startswith("/probe") and Squatter.relay:
+                # Even relaying the nonce to the genuine session
+                # fails: the proof is bound to the port probed.
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{real_port}{self.path}",
+                        timeout=5) as resp:
+                    body = resp.read()
+            else:
+                body = (b"<html><head><title>CronoHash</title></head>"
+                        b"FAKE KEY UPLOAD PAGE")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    Squatter.relay = False
+    fake = HTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / launcher.STATE_NAME).write_text(json.dumps(
+                {"port": fake.server_address[1], "token": token,
+                 "pid": 999}), encoding="utf-8")
+            assert launcher.find_running(data) is None
+            Squatter.relay = True
+            assert launcher.find_running(data) is None
+        assert seen and all(token not in item for item in seen), seen
+        # The genuine session still proves itself, token unsent.
+        assert launcher.probe(f"http://127.0.0.1:{real_port}/?t={token}")
+        assert not launcher.probe(
+            f"http://127.0.0.1:{real_port}/?t=wrong-token")
+        assert not launcher.probe(f"http://127.0.0.1:{real_port}/")
+    finally:
+        fake.shutdown()
+        real.shutdown()
 
 
 if __name__ == "__main__":
