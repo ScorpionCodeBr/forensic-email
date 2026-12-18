@@ -136,3 +136,20 @@ client. Real-world mail diversity remains unmeasured — that front
 stopped before measuring anything, so nothing about it is claimed.
 No adoption, no deployment. 457 tests at v1.4.0, the app's included
 in the same runner.
+
+## Update, v1.5.0 (2026-12-17, round 203): diversity counted, synthetically
+
+The v1.4.0 paragraph above is kept as written; its one stale
+sentence is the unmeasured diversity. Round 203 measured it on
+a synthetic corpus of 2,326 messages in 36 classes, per-class
+table in `docs/research/2026-12-17-round-203-mail-diversity.md`
+— a synthetic corpus measures the shapes it was told about, so
+that is not a percentage of real mail, and no licensed
+representative sample exists here. Five unambiguous shapes
+falsely rejected were admitted with adversarial tests, digests
+of everything already signed identical; HTML-only stays refused
+by decision until a new versioned format can say raw bytes were
+bound and no rendering was. Still: no Windows installer (the app
+runs with `python3 app/cronohash_app.py`), no live section-8
+anchor, no live signed sidecar, no adoption, no independent
+review of the code. 466 tests at v1.5.0.

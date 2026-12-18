@@ -435,7 +435,7 @@ proves the code checks what it says it checks and nothing about fees,
 congestion or anyone else's headers, and the OpenTimestamps client has been
 observed live as far as a checked Bitcoin branch for an unsigned test leaf
 (`OTS_ANCHOR.md`), never a signed one. There is no adoption, no deployment,
-real-world mail diversity is unmeasured, and no independent review --
+mail diversity was measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail (HTML-only refused by decision, above), and no independent review --
 v1.4.0's adversarial code audit closed six real holes and is internal. A
 Portuguese-first local app (`../app/`) signs FE4 in a window; no Windows
 installer yet. FE4 still binds no `Reply-To`, unknown part header, preamble or

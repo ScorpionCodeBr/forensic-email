@@ -107,7 +107,7 @@ escaped before it reaches the page.
     python3 app/test_app.py
 
 Those 11 tests also run inside the project's one suite
-(`proof-of-concept/run_tests.py`, 457 tests at v1.4.0), and
+(`proof-of-concept/run_tests.py`, 466 tests at v1.5.0), and
 `python3 app/cronohash_app.py --version` prints the same release
 as `../VERSION` and the command line.
 
@@ -116,4 +116,4 @@ in `proof-of-concept/test_ots_anchor.py`. The live calendar
 measurement is in `proof-of-concept/OTS_ANCHOR.md` -- the Bitcoin
 branch observed and checked for an unsigned test leaf, one calendar
 of four, never a signed anchor; nothing was submitted live again to
-make this app, and real-world mail diversity is unmeasured.
+make this app. Mail diversity was measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail; HTML-only mail stays refused by decision until a new versioned format can say raw bytes were bound and no rendering was. There is still no Windows installer: this app runs with `python3 app/cronohash_app.py`.

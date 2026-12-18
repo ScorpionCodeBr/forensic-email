@@ -1,4 +1,5 @@
-"""Document-consistency pins (v1.3.0 audit correction, v1.4.0 round).
+"""Document-consistency pins (v1.3.0 audit correction, v1.4.0 and
+v1.5.0 rounds).
 
 The audit's real lesson was drift: a formula corrected in one
 document stayed copyable in another, a header was required and
@@ -148,7 +149,10 @@ def test_v140_claims_present_and_the_old_ones_gone():
     # an unsigned test leaf, never a signed or section-8 anchor; a
     # receipt attestation in a regtest lab, never delivery
     # observed; an internal audit, never an independent one; a
-    # window, never an installer; diversity unmeasured.
+    # window, never an installer.  v1.5.0 (round 203) counted
+    # mail diversity on a synthetic corpus: the caveat travels in
+    # the same sentence as the number, never a percentage of real
+    # mail, and HTML-only stays refused by decision.
     banned = [
         "no Full verdict in the production verifier",
         "No delivery receipt and no Full verdict",
@@ -160,6 +164,12 @@ def test_v140_claims_present_and_the_old_ones_gone():
         "no Portuguese interface",
         "nem interface em português",
         "what ships is Lite and Standard",
+        "diversity remains unmeasured",
+        "diversity is unmeasured",
+        "diversidade continua não medida",
+        "No real-world email diversity testing",
+        "Sem teste com a diversidade real",
+        "name*=` in `Content-Type` rejects",
     ]
     for needle in banned:
         assert not list(_lines_with(needle)), needle
@@ -171,13 +181,22 @@ def test_v140_claims_present_and_the_old_ones_gone():
     assert "cronohash-bundle/3" in readme and "UTXO" in readme
     assert "not an independent audit" in readme
     assert "no Windows installer" in readme
-    assert "unmeasured" in readme
+    # The synthetic caveat in the same line as every corpus count
+    # in the READMEs: a number without it would read as real mail.
+    for name, number, line in _lines_with("2,326"):
+        assert "synthetic" in line, (name, number)
+    for name, number, line in _lines_with("2.326 mensagens"):
+        assert "sintético" in line, (name, number)
+    assert "not a percentage of real mail" in readme
+    assert "HTML-only mail stays refused" in readme
     assert "never delivery observed" in readme
     assert "one calendar of four" in ots
     pt = _text(ROOT / "README.pt-BR.md")
     assert "980581" in pt and "não assinada" in pt
     assert "não é auditoria independente" in pt
     assert "sem instalador Windows" in pt
+    assert "não é um percentual do e-mail real" in pt
+    assert "só-HTML continua recusado" in pt
     # One release number: VERSION, the CLI and the app.
     core = _text(ROOT / "proof-of-concept" / "cronohash.py")
     app = _text(ROOT / "app" / "cronohash_app.py")

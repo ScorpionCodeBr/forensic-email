@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 457 tests at v1.4.0 (2026-12-17, ../app included), standard library only; the runner prints the current count
+python3 run_tests.py          # 466 tests at v1.5.0 (2026-12-17, ../app included), standard library only; the runner prints the current count
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -73,8 +73,14 @@ subtypes whose unbound metadata changed the exhibit, ending
 with a NUL under a 7bit/8bit label (333 tests at round 193;
 index in `HASH_TIME_BINDING.md` section 7, one log per round
 in `docs/research/`, and retrospective logs 194-197 for what
-followed unlogged). A freeze that rejects this much has not
-been measured against real-world mail diversity.
+followed unlogged). A freeze that rejects this much was then
+counted in round 203 (v1.5.0), measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail:
+FE3 1,623 and FE4 1,533 of those 2,326 synthetic messages before, 1,836 and 1,746
+after five corrections of unambiguous shapes falsely rejected,
+digests of everything already signed identical; HTML-only stays
+refused by decision (raw HTML needs a new versioned format whose
+verdict says raw bytes were bound and no rendering was), and huge
+nesting remains slow, with numbers in that log.
 
 The external-audit correction, v1.3.0 (round 198,
 `../AUDIT_RESPONSE.md`), adds `cronohash-bundle/2`: FE4
@@ -119,8 +125,8 @@ hostile JSON field name in the verdict's voice, four hostile
 strict-JSON spellings), observed the live calendar Bitcoin
 branch for an unsigned test leaf (below), and added the
 Portuguese-first local app in `../app/`, no Windows installer
-yet. Real-world mail diversity remains unmeasured: that front
-stopped before measuring anything. One-sided Lite (anchor
+yet. Mail diversity was counted afterwards, in v1.5.0
+(round 203), measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail. One-sided Lite (anchor
 only) is deliberately not a production path. An honest
 `cronohash-bundle/1` verifies with the same meaning, FE3 and
 its limits included; v1.3.0 closed its nested shape, so a
@@ -193,15 +199,17 @@ OpenTimestamps client below is one-sided -- its Bitcoin branch
 was observed live for an unsigned test leaf, never a signed
 one -- and closes none of that, and a
 regtest chain this project mines itself closes none of it
-either), any form for HTML-only mail, real-world mail
-diversity (unmeasured), a client (Level 2) receipt, a Windows installer for the app, adoption, and an independent audit of the code.
+either), any form for HTML-only mail (refused by decision in
+round 203 until a new versioned format can say raw bytes were
+bound and no rendering was), a licensed representative sample
+of real mail (diversity so far measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail), a client (Level 2) receipt, a Windows installer for the app, adoption, and an independent audit of the code.
 None of it gates v1.0, and none of it weakens the legacy-mail
 claim: mail issued outside the protocol still carries nothing
 in its artifacts showing the operator did not fabricate it.
 
-## FE4, signing your own e-mail, the optional public anchor (v1.1.0), strict verification (v1.2.0), bundle/2 + Lite (v1.3.0), and Full + the app (v1.4.0)
+## FE4, signing your own e-mail, the optional public anchor (v1.1.0), strict verification (v1.2.0), bundle/2 + Lite (v1.3.0), Full + the app (v1.4.0), and ordinary mail counted (v1.5.0)
 
-`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes relabeled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and `cronohash-bundle/1` still carries FE3 with that limit; since v1.2.0 `production_verifier.py verify-signed` (`signed_bundle_verifier.py`) checks the CLI FE4 bundle and its anchor sidecar strictly against the verifier's own headers -- one-sided, not the section-8 window -- and `cronohash-bundle/2`, above, is the separate form that puts FE4 inside that window, on regtest only so far. Format, decisions, compatibility costs (an extended `name*=` in `Content-Type` rejects, among others) and the honest unbound list: `FE4.md`.
+`mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes relabeled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and `cronohash-bundle/1` still carries FE3 with that limit; since v1.2.0 `production_verifier.py verify-signed` (`signed_bundle_verifier.py`) checks the CLI FE4 bundle and its anchor sidecar strictly against the verifier's own headers -- one-sided, not the section-8 window -- and `cronohash-bundle/2`, above, is the separate form that puts FE4 inside that window, on regtest only so far. Format, decisions, compatibility costs (HTML-only, encoded-word and raw filenames and a plain fallback beside the extended value still refuse; an extended RFC 2231 `name*=` in `Content-Type` binds since round 203) and the honest unbound list: `FE4.md`.
 
 `cronohash.py` is the command a person uses on a real `.eml`, in English — a command line, not a graphical button:
 
