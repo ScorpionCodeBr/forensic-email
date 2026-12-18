@@ -102,7 +102,13 @@ from production_verifier import parse_strict_json
 # makes that app installable on Windows (packaging/windows/, an
 # unsigned Portuguese installer with embedded Python, tested as
 # a user under Wine in Windows 11 mode and not yet retested by
-# the author on real Windows 11), formats and verdicts intact.
+# the author on real Windows 11), formats and verdicts intact;
+# v1.6.1 is a patch: round 208's hostile-input fixes (a phrase
+# ReDoS, quadratic encoded-word and nesting costs), the launcher
+# making the server prove itself before any token is sent, and
+# the documents saying canonical covered content, not byte
+# identity -- rebuilt into the installer so nobody retests a
+# binary with a known defect, golden vectors unchanged.
 # Minor,
 # not major,
 # each time:
@@ -112,7 +118,7 @@ from production_verifier import parse_strict_json
 # nested trust root or non-canonical nested hex stops passing,
 # which no honest bundle ever carried.  Format versions below are
 # a different thing and do not move with it.
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"
