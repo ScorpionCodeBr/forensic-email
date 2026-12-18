@@ -255,17 +255,23 @@ def test_rfc2231_ambiguity_rejects():
             b"attachment; filename=a b.pdf",                # unquoted
             ):
         _rejects(_msg(_att(disposition)))
-    # In Content-Type, RFC 2231 keeps the FE3 explicit rejection:
-    # never silently ignored, in either format.
-    raw = _msg(_att(ctype=b"application/pdf; "
-                          b"name*=UTF-8''relat%C3%B3rio.pdf"))
-    _rejects(raw)
-    try:
-        canonicalize_mail(raw)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("FE3 accepted a 2231 Content-Type")
+    # In Content-Type, every RFC 2231 parameter that decides how
+    # bytes are read keeps the FE3 explicit rejection: never
+    # silently ignored, in either format.  Round 203 measured the
+    # one exception, ``name`` -- it decides no extraction, and the
+    # ordinary accented attachment was 0 of 100 without it -- and
+    # test_mail_corpus.py carries its decoding and its attacks.
+    for ctype in (b"text/plain; charset*=UTF-8''utf-8",
+                  b"application/pdf; boundary*0=abc",
+                  b"text/plain; format*=UTF-8''flowed"):
+        raw = _msg(_att(ctype=ctype))
+        _rejects(raw)
+        try:
+            canonicalize_mail(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("FE3 accepted a 2231 Content-Type")
 
 
 def test_displayed_filename_attacks_reject():

@@ -800,7 +800,11 @@ def test_body_bidi_and_invisible_format_reject():
     hidden = "".join(chr(0xE0000 + ord(c)) for c in "DENIED")
     for bad in ("pay \u202etxt.exe approved", "a\u202ab",
                 "a\u2066b\u2069", "approved" + hidden,
-                "\ufeffapproved", "ap\u2060proved",
+                # Round 203: one leading mark is a signature and
+                # is stripped (test_mail_corpus.py); a second one,
+                # or one inside, is still invisible format.
+                "\ufeff\ufeffapproved", "ap\ufeffproved",
+                "ap\u2060proved",
                 "3\u20611/2", "a\ufff9b\ufffab\ufffbc",
                 "a\u206ab"):
         _rejects(mail(bad))

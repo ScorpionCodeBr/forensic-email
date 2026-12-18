@@ -385,7 +385,8 @@ def _split_charset_language(text: str, what: str):
     return charset, language.lower(), rest
 
 
-def _decode_disposition_params(segments: list) -> dict:
+def _decode_disposition_params(segments: list,
+                               field="Content-Disposition") -> dict:
     """``; key=value`` segments -> {name: (language, text)}.
 
     RFC 2231 in full for this field: a plain parameter, a single
@@ -412,10 +413,10 @@ def _decode_disposition_params(segments: list) -> dict:
         match = _PARAM_KEY.match(key)
         if not sep or not match:
             raise ValueError(
-                f"malformed Content-Disposition parameter "
+                f"malformed {field} parameter "
                 f"{segment.strip()!r}")
         base, index, segment_star, star = match.groups()
-        what = f"Content-Disposition parameter {key!r}"
+        what = f"{field} parameter {key!r}"
         value = _param_value_text(raw, what)
         entry = grouped.setdefault(base, {})
         form = ("plain" if index is None and not star else
@@ -431,7 +432,7 @@ def _decode_disposition_params(segments: list) -> dict:
 
     params = {}
     for base, entry in grouped.items():
-        what = f"Content-Disposition parameter {base!r}"
+        what = f"{field} parameter {base!r}"
         forms = {k if isinstance(k, str) else "continuation"
                  for k in entry}
         if len(forms) > 1:
@@ -645,6 +646,29 @@ def _walk(fields: list, body: bytes, leaves: list,
     # unknown parameters bind as written, and this is one.
     boundary = (raw_params.pop("boundary", None)
                 if maintype.startswith("multipart/") else None)
+    # Round 203: RFC 2231 ``name`` in Content-Type, decoded by the
+    # disposition's own decoder so the two fields can never drift:
+    # extended and continuation forms, a plain fallback beside the
+    # extended value rejecting as two forms, gaps and leading
+    # zeroes rejecting, the charset unbound and the language bound.
+    # FE3 admits only this parameter's RFC 2231 forms (it decides
+    # no extraction); here the decoded name is checked as an
+    # exhibited file name and must still agree with ``filename``
+    # below, so the accented attachment ordinary producers emit
+    # binds with its name in the hash, never around it.
+    name_keys = [key for key in raw_params
+                 if key == "name" or key.startswith("name*")]
+    decoded_name = None
+    if any("*" in key for key in name_keys):
+        segments = []
+        for key in name_keys:
+            value = raw_params.pop(key)
+            segments.append(f"{key}={value}" if _TOKEN.match(value)
+                            else f'{key}="{value}"')
+        language, text = _decode_disposition_params(
+            segments, field="Content-Type")["name"]
+        decoded_name = (language, _check_filename(
+            text, "Content-Type name"))
     params = {}
     for key, value in raw_params.items():
         value = _checked_header_text(value)
@@ -653,6 +677,8 @@ def _walk(fields: list, body: bytes, leaves: list,
         if key == "name":
             value = _check_filename(value, "Content-Type name")
         params[key] = ("", value)
+    if decoded_name is not None:
+        params["name"] = decoded_name
     entity = Entity(content_type=maintype, ct_params=params,
                     **_entity_fields(fields))
     if (entity.disposition
@@ -681,7 +707,8 @@ def _walk(fields: list, body: bytes, leaves: list,
             line = match.group()
             if not line:
                 continue
-            content = line.rstrip(b"\r\n")
+            content = line.rstrip(b"\r\n") \
+                if line.startswith(marker) else b""
             if content.rstrip(b" \t") in (marker, marker + b"--"):
                 if current is not None:
                     part = b"".join(current)

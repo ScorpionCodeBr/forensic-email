@@ -732,8 +732,22 @@ CHARSET_ALLOWLIST = frozenset({
     "koi8-u", "shift-jis", "euc-jp", "iso-2022-jp", "gbk", "big5",
     "euc-kr",
 })
+# Round 203, measured on the synthetic corpus: ordinary producers
+# also write iso8859-1, latin-1 and cp1252 for allowlisted charsets.
+# Each alias below names exactly one allowlisted charset in the
+# IANA registry or in universal producer practice, so accepting it
+# decodes the same bytes the same way for every reader; no alias
+# whose target readers dispute (a bare "latin", "ansi", "default")
+# is here, and the allowlist itself is unchanged.
 _CHARSET_ALIASES = {"utf8": "utf-8", "ascii": "us-ascii",
-                    "latin1": "iso-8859-1", "sjis": "shift-jis"}
+                    "latin1": "iso-8859-1", "sjis": "shift-jis",
+                    "iso8859-1": "iso-8859-1",
+                    "iso8859-2": "iso-8859-2",
+                    "iso8859-15": "iso-8859-15",
+                    "latin-1": "iso-8859-1",
+                    "cp1250": "windows-1250",
+                    "cp1251": "windows-1251",
+                    "cp1252": "windows-1252"}
 
 _ENCODED_WORD = re.compile(
     r"=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=")
@@ -921,6 +935,12 @@ def _checked_header_text(text: str) -> str:
     # raw literal ``=?`` already rejects as malformed above, so
     # only a decoded one can reach here; rejecting it costs no
     # well-formed message its hash.
+    # Round 203, speed only: every check below is a per-character
+    # predicate, so judging the distinct characters answers the
+    # same boolean in the same order, with the same reason.  A
+    # 900 KB folded subject has a few dozen distinct characters
+    # and was paying some fifteen passes over all of it.
+    distinct = set(text)
     if "=?" in text:
         raise ValueError("decoded header value contains an "
                          "encoded-word manufactured by decoding")
@@ -935,7 +955,7 @@ def _checked_header_text(text: str) -> str:
     # produce (iso-8859-1 0x85 is U+0085 NEL): no C0 control except
     # tab, no DEL, no C1 control.
     if any(ord(c) < 32 and c != "\t" or 127 <= ord(c) <= 159
-           for c in text):
+           for c in distinct):
         raise ValueError("decoded header value carries a control "
                          "character")
     # Round 147: explicit bidi formatting (embeddings/overrides
@@ -951,7 +971,7 @@ def _checked_header_text(text: str) -> str:
     # (U+200C/U+200D) and U+200B bind as written -- they are
     # load-bearing in real orthographies and cannot reorder.
     if any(0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069
-           or ord(c) in (0x2060, 0xFEFF) for c in text):
+           or ord(c) in (0x2060, 0xFEFF) for c in distinct):
         raise ValueError("decoded header value carries a bidi or "
                          "invisible format control")
     # Round 148: the rest of the purely invisible format space.
@@ -969,7 +989,7 @@ def _checked_header_text(text: str) -> str:
     # cannot hide text.
     if any(ord(c) == 0xE0001 or 0xE0020 <= ord(c) <= 0xE007F
            or 0xFFF9 <= ord(c) <= 0xFFFB
-           or 0x206A <= ord(c) <= 0x206F for c in text):
+           or 0x206A <= ord(c) <= 0x206F for c in distinct):
         raise ValueError("decoded header value carries an "
                          "invisible tag or deprecated format "
                          "control")
@@ -989,7 +1009,7 @@ def _checked_header_text(text: str) -> str:
     # operator.  Visible math signs and the soft hyphen
     # (U+00AD, a visible hyphen where the break falls) bind
     # as written.
-    if any(0x2061 <= ord(c) <= 0x2064 for c in text):
+    if any(0x2061 <= ord(c) <= 0x2064 for c in distinct):
         raise ValueError("decoded header value carries an "
                          "invisible math operator")
     # Round 150: code points with no shared meaning at all.
@@ -1013,7 +1033,7 @@ def _checked_header_text(text: str) -> str:
     # deliberate freeze decision.  Every assigned character
     # -- rare scripts, symbols, emoji -- binds as written.
     if any(unicodedata.category(c) in ("Cn", "Co", "Cs")
-           for c in text):
+           for c in distinct):
         raise ValueError("decoded header value carries an "
                          "unassigned or private-use code point")
     # Round 151: the Unicode line and paragraph separators
@@ -1033,7 +1053,7 @@ def _checked_header_text(text: str) -> str:
     # as written: they are content spaces, not line breaks,
     # and the freeze already records Unicode whitespace as
     # content.
-    if any(unicodedata.category(c) in ("Zl", "Zp") for c in text):
+    if any(unicodedata.category(c) in ("Zl", "Zp") for c in distinct):
         raise ValueError("decoded header value carries a Unicode "
                          "line or paragraph separator")
     # Round 152: the Hangul fillers U+115F (choseong filler),
@@ -1054,7 +1074,7 @@ def _checked_header_text(text: str) -> str:
     # braille blank U+2800 (a real braille cell, readable as
     # such, not a placeholder).
     if any(ord(c) in (0x115F, 0x1160, 0x3164, 0xFFA0)
-           for c in text):
+           for c in distinct):
         raise ValueError("decoded header value carries a Hangul "
                          "filler")
     # Round 153: the remaining default-ignorable structural
@@ -1085,7 +1105,7 @@ def _checked_header_text(text: str) -> str:
            or 0x1BCA0 <= ord(c) <= 0x1BCA3
            or 0x1D173 <= ord(c) <= 0x1D17A
            or ord(c) in (0x034F, 0x17B4, 0x17B5)
-           for c in text):
+           for c in distinct):
         raise ValueError("decoded header value carries a "
                          "default-ignorable structural format "
                          "control")
@@ -1519,7 +1539,7 @@ _DATE_TIME = re.compile(
     r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) *, *)?"
     r"(\d{1,2}) +(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
     r" +(\d{2}|\d{4,}) +(\d{2}):(\d{2})(?::(\d{2}))?"
-    r" +([+-]\d{4}|UT|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT"
+    r" +([+-]\d{4}|UTC|UT|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT"
     r"|[A-Za-z])$",
     re.IGNORECASE)
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
@@ -1536,6 +1556,12 @@ def _check_date_field(value: str) -> None:
     rounds 141/143 with letters in it.  Checked on the decoded
     value with comments (CFWS) removed, so ``... +0000 (UTC)``
     binds as before; the bound string itself is unchanged.
+    Round 203: a bare ``UTC`` zone binds too.  It is not in RFC
+    5322's obs-zone list, but ordinary producers emit it and it
+    names exactly one offset, the same one ``UT`` and ``GMT``
+    already bind; no other alphabetic zone is added, the local
+    abbreviations (``BRT``, ``CET``) being read at different
+    offsets by different readers and across daylight saving.
     """
     text = re.sub(r"[ \t]+", " ",
                   _outside_comments(value)).strip(" ")
@@ -1601,7 +1627,7 @@ def _check_date_field(value: str) -> None:
         # actually received one is IERS's table, not the
         # freeze's; the shape is what every reader agrees
         # on, as with the day-of-week spelling.
-        offsets = {"UT": 0, "GMT": 0, "EST": -300, "EDT": -240,
+        offsets = {"UT": 0, "UTC": 0, "GMT": 0, "EST": -300, "EDT": -240,
                    "CST": -360, "CDT": -300, "MST": -420,
                    "MDT": -360, "PST": -480, "PDT": -420}
         if zone[0] in "+-":
@@ -1659,21 +1685,24 @@ def _parse_header_block(block: bytes) -> list:
     if b"\r" in block.replace(b"\r\n", b""):
         raise ValueError("lone CR in header block")
     lines = block.replace(b"\r\n", b"\n").split(b"\n")
+    # Round 203, speed only: continuation pieces accumulate in a
+    # list and join once.  Concatenating per line copied the whole
+    # value per fold, so a 900 KB folded subject was quadratic in
+    # its own length; the unfolded bytes are identical.
     fields = []
     for line in lines:
         if line[:1] in (b" ", b"\t"):
             if not fields:
                 raise ValueError("continuation line before any field")
-            name, value = fields[-1]
-            fields[-1] = (name, value + b" " + line.strip(b" \t"))
+            fields[-1][1].append(line.strip(b" \t"))
             continue
         name, sep, value = line.partition(b":")
         if not sep or not name or any(
                 not (33 <= b <= 57 or 59 <= b <= 126) for b in name):
             raise ValueError(f"malformed header line {line!r}")
         fields.append((name.decode("ascii").lower(),
-                       value.strip(b" \t")))
-    return fields
+                       [value.strip(b" \t")]))
+    return [(name, b" ".join(pieces)) for name, pieces in fields]
 
 
 def _split_head_body(raw: bytes):
@@ -1729,8 +1758,33 @@ _BOUNDARY = re.compile(r"^[A-Za-z0-9'()+_,\-./:=? ]{0,69}"
                        r"[A-Za-z0-9'()+_,\-./:=?]$")
 
 
+def _split_parameters(value: str) -> list:
+    """Split on ``;`` outside quoted-strings (round 203).
+
+    The split was naive, so ``name="ata; versao final.pdf"`` -- a
+    quoted-string RFC 2045 defines exactly so a semicolon can be
+    content -- rejected as a malformed parameter, although the
+    same name in a disposition already bound.  Quote-aware
+    splitting changes no accepted message: a value that bound
+    before carried no quoted semicolon, and an unbalanced quote
+    still fails the token/quoted-string check below.
+    """
+    out, current, in_quote = [], [], False
+    for char in value:
+        if char == '"':
+            in_quote = not in_quote
+            current.append(char)
+        elif char == ";" and not in_quote:
+            out.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    out.append("".join(current))
+    return out
+
+
 def _parse_content_type(value: str):
-    parts = value.split(";")
+    parts = _split_parameters(value)
     maintype = parts[0].strip().lower()
     if "/" not in maintype or not all(
             _TOKEN.match(p) for p in maintype.split("/", 1)):
@@ -1744,11 +1798,27 @@ def _parse_content_type(value: str):
         if not sep or not _TOKEN.match(key):
             raise ValueError(f"malformed Content-Type parameter "
                              f"{part!r}")
-        if "*" in key:
+        if "*" in key and not re.fullmatch(
+                r"name\*(?:\d+\*?)?", key):
             # RFC 2231 extended (charset*=...) and continuation
             # (boundary*0=...) parameters (round 138): undefined by
             # the freeze, and ignoring one lets an RFC 2231-aware
             # extractor override the charset/boundary used here.
+            # Round 203, the one measured exception: ``name``.
+            # The corpus's ordinary desktop shape -- an accented
+            # attachment as ``name*=UTF-8''...`` beside
+            # ``filename*=UTF-8''...`` -- was 0 of 100 in both
+            # formats, the largest compatibility cost FE4.md
+            # recorded.  ``name`` decides no extraction: FE3 never
+            # bound it in any spelling, so admitting its RFC 2231
+            # forms here changes no FE3 triple and opens nothing
+            # FE3 had closed, while FE4 decodes, checks and binds
+            # it with the disposition's own decoder and still
+            # rejects a name and a filename that disagree.  Every
+            # parameter that decides how bytes are read --
+            # charset, boundary, format, any other -- keeps the
+            # round-138 rejection in extended and continuation
+            # form alike.
             raise ValueError(f"RFC 2231 Content-Type parameter "
                              f"{key!r} is not in the frozen set")
         if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
@@ -2443,7 +2513,11 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
             line = match.group()
             if not line:
                 continue
-            content = line.rstrip(b"\r\n")
+            # Round 203, speed only: a delimiter line begins with
+            # the marker, so a line that does not is content
+            # without the strips.  Same lines, same parts.
+            content = line.rstrip(b"\r\n") \
+                if line.startswith(marker) else b""
             if content.rstrip(b" \t") in (marker, marker + b"--"):
                 if current is not None:
                     part = b"".join(current)
@@ -2661,6 +2735,24 @@ def canonicalize_mail(raw: bytes):
             text = _decode_charset(data,
                                    params.get("charset", "us-ascii"))
             body_text = unicodedata.normalize("NFC", text)
+            if body_text.startswith("\ufeff"):
+                # Round 203: one leading byte-order mark is a
+                # signature, not content.  Unicode defines U+FEFF
+                # at the start of a stream as the mark of its
+                # encoding, readers strip it, and ordinary
+                # producers emit it; the corpus class was 0 of 40
+                # for a character no reader exhibits.  Exactly one
+                # is stripped, here and nowhere else: a second
+                # mark, or one anywhere inside the body, still
+                # rejects below as invisible format, so the mark
+                # cannot become a hidden alphabet, and a body with
+                # and without its signature -- one exhibit -- now
+                # hashes one way, which is canonicalization's job.
+                body_text = body_text[1:]
+            # Round 203, speed only, as in _checked_header_text:
+            # per-character predicates judged on the distinct
+            # characters, same booleans, same reasons, same order.
+            distinct = set(body_text)
             # Round 154: display-rewriting controls in the body.
             # Rounds 142-153 closed this defect in covered
             # headers, but the body -- the main exhibit -- still
@@ -2675,7 +2767,7 @@ def canonicalize_mail(raw: bytes):
             # admits and render as structure, not rewriting.
             # Attachment leaves are raw bytes and unchanged.
             if any((ord(c) < 32 and c not in "\t\r\n\x0b\x0c")
-                   or 127 <= ord(c) <= 159 for c in body_text):
+                   or 127 <= ord(c) <= 159 for c in distinct):
                 raise ValueError("body text carries a "
                                  "display-rewriting control "
                                  "character")
@@ -2708,7 +2800,7 @@ def canonicalize_mail(raw: bytes):
                    or ord(c) == 0xE0001
                    or 0xE0020 <= ord(c) <= 0xE007F
                    or 0xFFF9 <= ord(c) <= 0xFFFB
-                   for c in body_text):
+                   for c in distinct):
                 raise ValueError("body text carries a bidi or "
                                  "invisible format control")
             # Round 156: code points with no character or no
@@ -2739,7 +2831,7 @@ def canonicalize_mail(raw: bytes):
             if any(unicodedata.category(c) in ("Cn", "Cs")
                    or ord(c) in (0x115F, 0x1160, 0x3164, 0xFFA0,
                                  0x034F, 0x17B4, 0x17B5)
-                   for c in body_text):
+                   for c in distinct):
                 raise ValueError("body text carries an unassigned "
                                  "code point, Hangul filler or "
                                  "invisible mark")

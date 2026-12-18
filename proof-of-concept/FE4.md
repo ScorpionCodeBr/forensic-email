@@ -132,15 +132,21 @@ charset over non-ASCII bytes, malformed percent escapes, a charset off the
 FE3 allowlist, more than 100 segments. *Cost:* a mailer that sends both
 `filename=` and `filename*=` has no FE4 form.
 
-**In Content-Type, RFC 2231 keeps the FE3 explicit rejection.** FE3 already
-rejects `name*=` and `boundary*0=` rather than ignoring them, and FE4
-inherits that rather than reopening the frozen parser. Never silently
-ignored, in either format. *Cost, the largest compatibility one here:* a
-mailer that puts an extended or encoded-word `name` in Content-Type — some
-do, for non-ASCII attachments — produces mail FE4 cannot sign until a
-future format reopens Content-Type parsing deliberately. The same
-inheritance means a semicolon inside a quoted Content-Type parameter
-rejects, while `filename="a;b.pdf"` in the disposition works.
+**In Content-Type, RFC 2231 keeps the FE3 explicit rejection — except
+`name`, since round 203.** Every parameter that decides how bytes are read
+(`charset*=`, `boundary*0=`, `format*=`, any other) still rejects rather
+than being ignored, in either format. Round 203 measured the cost this
+paragraph used to record as the largest one here: the ordinary accented
+attachment, `name*=UTF-8''...` beside `filename*=UTF-8''...`, was 0 of 100
+in both formats. `name` decides no extraction and FE3 never bound it in any
+spelling, so FE3 admits its RFC 2231 forms without changing any FE3 triple,
+and FE4 decodes it with the disposition's own decoder, checks it as an
+exhibited file name, binds it, and still rejects a name and a filename that
+disagree, a plain fallback beside the extended value, and every filename
+attack in the new spelling. A semicolon inside a quoted Content-Type
+parameter is content since the same round, as it always was in a
+disposition. *Remaining cost:* an encoded-word or raw non-ASCII `name`
+still has no form, for the reasons below.
 
 **Encoded-words and raw non-ASCII in a disposition reject.** RFC 2047 §5
 forbids an encoded-word in a parameter value, and RFC 2231 exists precisely
