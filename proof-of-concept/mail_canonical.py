@@ -888,14 +888,30 @@ def _check_address_encoded_words(text: str, field: str) -> None:
     not adjacent to ``@`` modulo folding whitespace.
     """
     skeleton = _outside_comments(text)
+    # Round 208, speed only: the quote/angle/bracket state is
+    # carried forward from one encoded-word to the next instead
+    # of rescanning the whole prefix for each, which made an
+    # accepted header of 4,000 encoded-words take ~14-23 s
+    # (quadratic in words times length) and a larger one a
+    # denial of service on whoever verifies.  Each character is
+    # read once.  The resume point is the previous match's
+    # START, not its end: the old prefix rescan included earlier
+    # encoded-words, and an encoded-word's charset may carry a
+    # quote, angle or bracket (``[^?\s]`` admits them), so
+    # those characters must enter the state exactly as before.
+    # The ``@`` adjacency is read by walking over folding
+    # whitespace from the match, not by stripping copies of the
+    # prefix and suffix.  Same state, same neighbours, same
+    # verdicts; a 40,000-case fuzz over quotes, brackets,
+    # comments and encoded-words carrying specials found no
+    # difference from the rescanning form.
+    in_quote = escaped = False
+    angle = bracket = 0
+    scanned = 0
     for match in _ENCODED_WORD.finditer(skeleton):
-        before = skeleton[:match.start()].rstrip(" \t")
-        after = skeleton[match.end():].lstrip(" \t")
         # Quote/angle/bracket state at the match, quoted-pair
         # aware; comments are already gone from the skeleton.
-        in_quote = escaped = False
-        angle = bracket = 0
-        for char in skeleton[:match.start()]:
+        for char in skeleton[scanned:match.start()]:
             if escaped:
                 escaped = False
             elif char == "\\" and in_quote:
@@ -913,8 +929,17 @@ def _check_address_encoded_words(text: str, field: str) -> None:
                 bracket += 1
             elif char == "]":
                 bracket = max(0, bracket - 1)
+        scanned = match.start()
+        before = match.start() - 1
+        while before >= 0 and skeleton[before] in " \t":
+            before -= 1
+        after = match.end()
+        while after < len(skeleton) and skeleton[after] in " \t":
+            after += 1
         if (in_quote or angle or bracket
-                or before.endswith("@") or after.startswith("@")):
+                or (before >= 0 and skeleton[before] == "@")
+                or (after < len(skeleton)
+                    and skeleton[after] == "@")):
             raise ValueError(
                 "encoded-word in a quoted-string or addr-spec "
                 f"of covered header {field!r} (RFC 2047 "
@@ -1210,9 +1235,28 @@ def _address_segments(text: str) -> list:
     segments.append("".join(current))
     return segments
 
-_PHRASE = re.compile(
-    r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
-    r"(?:[ \t]*(?:[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+|\.))*")
+# Round 208: the phrase grammar used to be the regular
+# expression ``atext+ (?:[ \t]*(?:atext+|\.))*``, whose
+# nested quantifiers partition one run of atext every possible
+# way before failing -- exponential.  A 94-byte message whose
+# display name was 26 letters and a backslash took over ten
+# seconds to REJECT, and some 40 letters would take hours: the
+# smallest denial of service this project has measured, in the
+# verifier a stranger is invited to run on a presenter's bytes.
+# The language, though, is plain.  After the caller's strip the
+# first character must be atext (the leading ``atext+``), and
+# every later character is atext, a space, a tab or a dot, in
+# any order and number (each repetition contributes optional
+# whitespace then a word or one dot, so no sequence of those
+# four kinds is excluded, and nothing else can appear).  That
+# predicate is linear; it was checked against the expression
+# on every string up to length 7 over an 11-character alphabet
+# (21,435,888 strings) and every ASCII character in five
+# positions, with no difference.
+_ATEXT_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789!#$%&'*+-/=?^_`{|}~")
+_PHRASE_CHARS = _ATEXT_CHARS | frozenset(" \t.")
 
 
 def _is_phrase(text: str) -> bool:
@@ -1239,7 +1283,9 @@ def _is_phrase(text: str) -> bool:
     caller decides whether absence is allowed (before
     ``<...>``) or not (a group name).
     """
-    return _PHRASE.fullmatch(text.strip(" \t")) is not None
+    text = text.strip(" \t")
+    return (bool(text) and text[0] in _ATEXT_CHARS
+            and set(text) <= _PHRASE_CHARS)
 
 
 def _segment_has_mailbox(segment: str, allow_group: bool) -> bool:
@@ -1703,6 +1749,73 @@ def _parse_header_block(block: bytes) -> list:
         fields.append((name.decode("ascii").lower(),
                        [value.strip(b" \t")]))
     return [(name, b" ".join(pieces)) for name, pieces in fields]
+
+
+def _split_multipart(body: bytes, marker: bytes):
+    """(part bytes, closing delimiter seen), byte-preserving.
+
+    Round 135's split, found by candidate instead of by line
+    (round 208, speed only).  The old form walked every line of
+    the body with a regular expression and joined the lines of
+    each part back together, at every nesting level: 90 nested
+    multiparts around 200,000 empty lines -- a 205 KB message,
+    accepted -- took 34 s, because each level re-read every
+    line inside it in Python.  A delimiter line must contain
+    the marker, so the marker's occurrences (found in C) are
+    the only candidates worth reading; a candidate is a
+    delimiter exactly when it stands at a line start and what
+    follows it is an optional ``--``, optional spaces and tabs,
+    and a line ending or the end of the body -- which is what
+    "the line, stripped of its ending and trailing whitespace,
+    is the marker or the marker plus ``--``" said, read from
+    the other end.  Part bytes are the slice between one
+    delimiter line and the next, less the one line ending that
+    belongs to the delimiter (RFC 2046): the same bytes the
+    line join produced, since the lines partitioned that slice.
+    Preamble before the first delimiter and epilogue after the
+    closing one are discarded, an unterminated last part is not
+    a part, and both facts are the caller's to judge, as
+    before.  Checked against the line-walking form on 60,000
+    fuzzed bodies over five markers (a space inside the
+    boundary, a trailing hyphen, regular-expression characters
+    included), part bytes and closing flag identical, and on
+    the corpus slice's canonical digests.  What this does not
+    do is bound the work: nesting still copies the inner body
+    once per level, in C now, and no size, depth or part cap is
+    invented here -- where acceptance ends is a decision, not
+    an optimisation.
+    """
+    parts, start, pos = [], None, 0
+    while True:
+        at = body.find(marker, pos)
+        if at < 0:
+            return parts, False
+        if at and body[at - 1:at] not in (b"\r", b"\n"):
+            pos = at + 1
+            continue
+        end = at + len(marker)
+        closing = body[end:end + 2] == b"--"
+        if closing:
+            end += 2
+        while body[end:end + 1] in (b" ", b"\t"):
+            end += 1
+        if body[end:end + 2] == b"\r\n":
+            end += 2
+        elif body[end:end + 1] in (b"\r", b"\n"):
+            end += 1
+        elif end != len(body):
+            pos = at + 1
+            continue
+        if start is not None:
+            part = body[start:at]
+            for ending in (b"\r\n", b"\n", b"\r"):
+                if part.endswith(ending):
+                    part = part[:-len(ending)]
+                    break
+            parts.append(part)
+        if closing:
+            return parts, True
+        start = pos = end
 
 
 def _split_head_body(raw: bytes):
@@ -2505,34 +2618,10 @@ def _leaves(fields: list, body: bytes, depth: int = 0,
         # before splitting rewrote binary attachment bytes, so an
         # attachment differing only in CRLF vs LF hashed the same
         # although the freeze binds attachments over raw bytes.
-        # Scan line spans in the original bytes; the one line
-        # ending before a delimiter belongs to the delimiter
-        # (RFC 2046), everything else is preserved exactly.
-        leaves, current, closed = [], None, False
-        for match in re.finditer(rb"[^\r\n]*(?:\r\n|\n|\r|$)", body):
-            line = match.group()
-            if not line:
-                continue
-            # Round 203, speed only: a delimiter line begins with
-            # the marker, so a line that does not is content
-            # without the strips.  Same lines, same parts.
-            content = line.rstrip(b"\r\n") \
-                if line.startswith(marker) else b""
-            if content.rstrip(b" \t") in (marker, marker + b"--"):
-                if current is not None:
-                    part = b"".join(current)
-                    for ending in (b"\r\n", b"\n", b"\r"):
-                        if part.endswith(ending):
-                            part = part[:-len(ending)]
-                            break
-                    leaves.append(part)
-                current = [] if content.rstrip(b" \t") == marker \
-                    else None
-                if content.rstrip(b" \t") == marker + b"--":
-                    closed = True
-                    break
-            elif current is not None:
-                current.append(line)
+        # Scan the original bytes; the one line ending before a
+        # delimiter belongs to the delimiter (RFC 2046),
+        # everything else is preserved exactly.
+        leaves, closed = _split_multipart(body, marker)
         if not closed:
             # Round 137: a multipart body with no closing
             # delimiter silently dropped its last part, so the

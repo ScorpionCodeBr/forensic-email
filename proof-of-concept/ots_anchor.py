@@ -588,6 +588,26 @@ def _receipt_digest(receipt, expected_digest=None) -> bytes:
 
 
 def _entry_proof(entry) -> bytes:
+    encoded = entry.get("proof_b64") if isinstance(entry, dict) \
+        else None
+    # Round 208: the 64 KiB proof cap was read in _parse_tree,
+    # after the base64 had been decoded whole and hashed, so a
+    # receipt could make the verifier allocate and hash however
+    # many megabytes it carried before the cap spoke.  Base64
+    # of MAX_PROOF_BYTES is at most 4 * ceil(MAX_PROOF_BYTES / 3)
+    # characters (87,384 for 65,536 bytes: 21,846 groups, and
+    # one group more decodes to at least 65,539 bytes even with
+    # full padding), so anything longer cannot be a proof inside
+    # the cap and rejects before decoding.  Same cap, same
+    # verdicts; only the reason for an over-long string that was
+    # also malformed base64 or checksum-mismatched now names the
+    # length first.  A non-string still falls through to the
+    # decoder's refusal below.
+    if (isinstance(encoded, (str, bytes))
+            and len(encoded) > 4 * ((MAX_PROOF_BYTES + 2) // 3)):
+        raise OtsError(
+            f"proof_b64 of {len(encoded)} characters cannot be a "
+            f"proof within the {MAX_PROOF_BYTES}-byte cap")
     try:
         raw = base64.b64decode(entry["proof_b64"], validate=True)
     except Exception as exc:
