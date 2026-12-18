@@ -69,8 +69,12 @@ headline, never hidden.
   not identity, in every verdict, in both languages.
 - Without an anchor there is **no proof of time**; pending is not
   anchored; a window is never an instant.
-- No delivery receipt, no sending, no mail-client button, no
-  account, no cloud, no telemetry.
+- No delivery receipt in this window, no sending, no mail-client
+  button, no account, no cloud, no telemetry. (Since v1.4.0 the
+  server receipt and Full exist in the production verifier,
+  `cronohash-bundle/3`, in a regtest laboratory only -- an expert
+  tool with pinned keys and headers, not a screen here; a receipt
+  is a signed attestation, never delivery observed or reading.)
 - The private key is never stored by the server and has no
   password. Its protection is where you keep it. The Ed25519 is
   the proof of concept's: real, strict, pure Python, not
@@ -81,7 +85,10 @@ headline, never hidden.
 `cronohash_app.py` imports `proof-of-concept/cronohash.py` and
 calls its exact functions — FE4 canonicalization, the strict
 bundle/key/anchor readers, Ed25519, the OpenTimestamps client. No
-cryptography is reimplemented and the core was not edited; the app
+cryptography is reimplemented; at integration the three core
+helpers the app needs were given public names (`load_key`,
+`fingerprint`, `safe_display`, same functions, no behaviour
+change), and the app
 and the command line sign and verify each other's bundles, tested
 both ways. Uploaded files live in memory, plus a temporary
 directory deleted with the request when the core's strict readers
@@ -99,7 +106,14 @@ escaped before it reaches the page.
 
     python3 app/test_app.py
 
+Those 11 tests also run inside the project's one suite
+(`proof-of-concept/run_tests.py`, 457 tests at v1.4.0), and
+`python3 app/cronohash_app.py --version` prints the same release
+as `../VERSION` and the command line.
+
 Offline: calendar answers come from the independent wire builder
 in `proof-of-concept/test_ots_anchor.py`. The live calendar
-measurement already exists in `proof-of-concept/OTS_ANCHOR.md`;
-nothing was submitted live again to make this app.
+measurement is in `proof-of-concept/OTS_ANCHOR.md` -- the Bitcoin
+branch observed and checked for an unsigned test leaf, one calendar
+of four, never a signed anchor; nothing was submitted live again to
+make this app, and real-world mail diversity is unmeasured.

@@ -1,4 +1,4 @@
-"""Document-consistency pins (v1.3.0, external-audit correction).
+"""Document-consistency pins (v1.3.0 audit correction, v1.4.0 round).
 
 The audit's real lesson was drift: a formula corrected in one
 document stayed copyable in another, a header was required and
@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # quoting the corrected formulas is its whole job.
 CURRENT = sorted(
     [p for p in ROOT.glob("*.md") if p.name != "AUDIT_RESPONSE.md"]
-    + [p for p in (ROOT / "proof-of-concept").glob("*.md")])
+    + [p for p in (ROOT / "proof-of-concept").glob("*.md")]
+    + [p for p in (ROOT / "app").glob("*.md")])
 
 
 def _text(path):
@@ -121,7 +122,8 @@ def test_documented_lab_commands_exist_in_the_code():
     lab = _text(ROOT / "proof-of-concept" / "acceptance_lab.py")
     verifier = _text(ROOT / "proof-of-concept"
                      / "production_verifier.py")
-    for command in ("run-v2", "run-lite", "emit-v2", "emit-lite"):
+    for command in ("run-v2", "run-lite", "emit-v2", "emit-lite",
+                    "run-full", "emit-full"):
         assert f"acceptance_lab.py {command}" in readme, command
         assert f'"{command}"' in lab, command
     for command in ("verify", "verify-lite"):
@@ -129,9 +131,58 @@ def test_documented_lab_commands_exist_in_the_code():
         assert f'"{command}"' in verifier
     for flag in ("--bundle", "--headers", "--author-key",
                  "--checkpoint", "--chain", "--digest-format",
-                 "--pow-limit-bits"):
+                 "--pow-limit-bits", "--receipt-key",
+                 "--recipient", "--expected-receipt-status",
+                 "--status"):
         assert flag in readme, flag
         assert flag in lab + verifier, flag
-    # The receipt non-claim the audit correction hardened: no
-    # current document may quietly restore a Full verdict.
-    assert "no Full verdict in the" in readme
+    # The app command is documented where the lab commands are.
+    assert "app/cronohash_app.py" in readme
+
+
+def test_v140_claims_present_and_the_old_ones_gone():
+    # v1.4.0 integrated four fronts and deliberately not a fifth.
+    # The stale sentences must not survive in any current document
+    # (AUDIT_RESPONSE.md is history, excluded above, and carries a
+    # dated update), and the new claims must keep their ceilings:
+    # an unsigned test leaf, never a signed or section-8 anchor; a
+    # receipt attestation in a regtest lab, never delivery
+    # observed; an internal audit, never an independent one; a
+    # window, never an installer; diversity unmeasured.
+    banned = [
+        "no Full verdict in the production verifier",
+        "No delivery receipt and no Full verdict",
+        "sem veredito Completo no verificador",
+        "models no UTXO set",
+        "has not been observed live yet",
+        "no live calendar block checked yet",
+        "ainda não foi observado ao vivo",
+        "no Portuguese interface",
+        "nem interface em português",
+        "what ships is Lite and Standard",
+    ]
+    for needle in banned:
+        assert not list(_lines_with(needle)), needle
+    readme = _text(ROOT / "README.md")
+    poc = _text(ROOT / "proof-of-concept" / "README.md")
+    ots = _text(ROOT / "proof-of-concept" / "OTS_ANCHOR.md")
+    for text in (readme, poc, ots):
+        assert "980581" in text and "unsigned" in text
+    assert "cronohash-bundle/3" in readme and "UTXO" in readme
+    assert "not an independent audit" in readme
+    assert "no Windows installer" in readme
+    assert "unmeasured" in readme
+    assert "never delivery observed" in readme
+    assert "one calendar of four" in ots
+    pt = _text(ROOT / "README.pt-BR.md")
+    assert "980581" in pt and "não assinada" in pt
+    assert "não é auditoria independente" in pt
+    assert "sem instalador Windows" in pt
+    # One release number: VERSION, the CLI and the app.
+    core = _text(ROOT / "proof-of-concept" / "cronohash.py")
+    app = _text(ROOT / "app" / "cronohash_app.py")
+    release = _text(ROOT / "VERSION").strip()
+    assert f'__version__ = "{release}"' in core
+    assert "core.__version__" in app and "--version" in app
+    # The app reaches into no private core name.
+    assert not re.search(r"core\._[a-z]", app)

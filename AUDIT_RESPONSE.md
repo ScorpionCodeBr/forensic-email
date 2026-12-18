@@ -79,7 +79,9 @@ payload, never a raw `H`. And the 354-versus-373 test count of F-11
 above was found by writing the retrospective, not by the audit,
 which had no log to find it in.
 
-## What still does not exist
+## What still did not exist at v1.3.0
+
+(Kept as written then; v1.4.0's update is at the end.)
 
 No delivery receipt and no Full verdict in the production verifier:
 `/1`, `/2` and Lite carry no receipt field (a presented one rejects
@@ -93,3 +95,44 @@ deployment, no independent audit of the code — this audit read
 documents and ran nothing — no real-world mail diversity, no button
 in a mail client. Possession is not identity, in every mode and
 every verdict.
+
+## Update, v1.4.0 (2026-12-17): the named slice, closed; the rest, still open
+
+The receipt slice the section above left named and unclaimed is
+closed, in a regtest laboratory and nowhere live.
+`cronohash-bundle/3` is `/2` plus exactly three mandatory fields
+(a server, Level 1, receipt under the unchanged `FE-RECEIPT-3`,
+its Merkle proof and its anchor); the composition was extracted
+into `verify_receipt_against_issued`, decoupled from FE3 without
+changing a signed byte; the lab chain carries a real UTXO set, so
+the receipt anchor spends the issuance anchor's change instead of
+re-spending its coin (scripts and signatures still unmodeled).
+Pins are enforced in both directions, claimed time is mandatory
+under the 7-day/24-hour caps, non-delivery verifies as its own
+attestation, and `FE-RECEIPT-3` has no reason code — named, not
+filled with unsigned prose. The ceiling is a passing test: the lab
+delivers no mail, a pinned server key signs "delivered" anyway and
+every check passes, so Full credits a signed attestation, never
+delivery observed, reading, identity or operator independence. No
+client (Level 2) receipt in production yet.
+
+Beside it, honestly labeled: an **internal** adversarial code
+audit executed real attacks with the code open and closed six real
+holes, each reproduced before fixing (a 10^12 attestation height
+hanging the strict verifier; SHA-1/RIPEMD-160 steps replaying to a
+checked anchor; a receipt authorising its own host, and redirects
+leaving the named host; invented calendar labels counting as
+independent groups; a hostile JSON field name speaking in the
+verdict's voice; four hostile strict-JSON spellings). It is not an
+independent audit of the code, and none has been done — this
+external audit read documents, that one was the project attacking
+itself. The live calendar Bitcoin branch was observed for an
+unsigned test leaf (height 980581, one calendar of four, checked
+offline against a checkpoint frozen before the digest existed);
+that is not a signed anchor and not §8, and no §8 anchor has ever
+been run live, in any format. A Portuguese-first local app exists
+in `app/`; there is no Windows installer and no button in a mail
+client. Real-world mail diversity remains unmeasured — that front
+stopped before measuring anything, so nothing about it is claimed.
+No adoption, no deployment. 457 tests at v1.4.0, the app's included
+in the same runner.

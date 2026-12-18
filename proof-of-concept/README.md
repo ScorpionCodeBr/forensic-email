@@ -25,7 +25,7 @@ The *mechanism* of Pillars B and D of the proposal:
 
 ```bash
 python3 merkle_demo.py
-python3 run_tests.py          # 407 tests at v1.3.0 (2026-12-17), standard library only; the runner prints the current count
+python3 run_tests.py          # 457 tests at v1.4.0 (2026-12-17, ../app included), standard library only; the runner prints the current count
 ```
 
 `run_tests.py` is the test runner: pytest is not installed in this
@@ -85,13 +85,42 @@ production verifier as a two-sided `[F, A]` window, and
 digest, freshness mandatory, verified with no author key,
 existence of the committed form only. Both are exercised on
 the locally mined regtest chain and never anchored live.
-There is no delivery receipt and no Full verdict in the
-production verifier at all: `/1`, `/2` and Lite carry no
-receipt field (a presented one rejects as unknown), the
-receipt composition lives only in
-`merkle_demo.verify_issued_bundle`, coupled to the FE3 form,
-and the lab models no UTXO set, so a receipt anchor beside
-the issuance anchor is not modeled. One-sided Lite (anchor
+That receipt slice closed in v1.4.0 (rounds 201-206, one
+parallel round integrated whole): `cronohash-bundle/3` is
+`/2` plus exactly three mandatory fields (`receipt`,
+`receipt_merkle_proof`, `receipt_anchor`), a server (Level 1)
+receipt under the unchanged `FE-RECEIPT-3`, the composition
+extracted into `verify_receipt_against_issued` and decoupled
+from FE3, on a lab chain that now carries a real UTXO set --
+the receipt anchor spends the issuance anchor's change, a
+refused block changes nothing, scripts and signatures still
+unmodeled. `/1`, `/2` and Lite still reject a presented
+receipt as unknown. The server key and recipient are pinned
+out of band and the expectation is enforced in both
+directions (a `/3` without the pins: configuration error, no
+verdict; any receipt pin beside `/1` or `/2`: rejection),
+claimed time is mandatory under the 7-day generic / 24-hour
+server caps, never bundle- or CLI-widened, non-delivery
+verifies as its own attestation, and `FE-RECEIPT-3` carries
+no reason code -- named, not filled with unsigned prose. The
+ceiling is a passing test: the lab delivers no mail, a pinned
+server key signs "delivered" anyway and every check passes,
+so Full credits the signed attestation of whoever held that
+key, delay and backdating room stated -- never delivery
+observed, reading, identity or operator independence. No
+client (Level 2) receipt in production yet. The same release
+closed six real holes from an internal adversarial code audit
+(not an independent audit; each reproduced before fixing: a
+10^12 attestation height hanging the strict verifier,
+SHA-1/RIPEMD-160 steps replaying to a checked anchor, a
+receipt authorising its own host and redirects leaving the
+named host, invented calendar labels as independent groups, a
+hostile JSON field name in the verdict's voice, four hostile
+strict-JSON spellings), observed the live calendar Bitcoin
+branch for an unsigned test leaf (below), and added the
+Portuguese-first local app in `../app/`, no Windows installer
+yet. Real-world mail diversity remains unmeasured: that front
+stopped before measuring anything. One-sided Lite (anchor
 only) is deliberately not a production path. An honest
 `cronohash-bundle/1` verifies with the same meaning, FE3 and
 its limits included; v1.3.0 closed its nested shape, so a
@@ -104,7 +133,7 @@ K_A blocks past the anchor -- is reported stated-but-unchecked
 beside the verifier's own inclusive header count.
 
 Exact commands, flags checked against `--help` and run from a
-clean copy in round 198. The lab chain is local and worthless
+clean copy in round 198, the Full commands in rounds 202 and 206. The lab chain is local and worthless
 by construction; an emitted bundle proves the protocol path,
 never a real-world time, and `emit-*` refuses to overwrite
 an existing file:
@@ -113,6 +142,7 @@ an existing file:
 python3 acceptance_lab.py run        # /1 sample: issue + verify
 python3 acceptance_lab.py run-v2     # /2 sample: issue + verify
 python3 acceptance_lab.py run-lite   # Lite sample: issue + verify
+python3 acceptance_lab.py run-full   # /3 Full sample: heights, the two outpoints, verdict
 
 # Write real files (omit --message for the lab sample), then run
 # the verify command emit-v2 prints, with the lab author key and
@@ -129,10 +159,25 @@ python3 acceptance_lab.py emit-lite --message mail.eml \
 python3 production_verifier.py verify-lite --bundle lite.json \
     --headers lite-headers.json \
     --checkpoint <height>:<64 hex printed above> --chain regtest
+
+# Full: the lab delivers no mail -- a lab server key signs the
+# attestation, and emit-full says so and prints the exact command.
+python3 acceptance_lab.py emit-full --message mail.eml \
+    --bundle full.json --headers full-headers.json
+    # optional: --recipient <address>  --status non-delivered
+python3 production_verifier.py verify --bundle full.json \
+    --headers full-headers.json --author-key <64 hex printed above> \
+    --receipt-key <64 hex printed above> --recipient <address> \
+    --checkpoint <height>:<64 hex printed above> --chain regtest
+    # optional: --expected-receipt-status delivered|non-delivered
+
+python3 ../app/cronohash_app.py      # Portuguese-first window; --port, --no-browser, --version
 ```
 
 `verify` dispatches on the bundle format (`cronohash-bundle/1`
-FE3 or `/2` FE4) and requires `--author-key`; `verify-lite`
+FE3, `/2` FE4, or `/3` FE4 plus the server receipt, which also
+requires `--receipt-key` and `--recipient` and accepts
+`--expected-receipt-status`) and requires `--author-key`; `verify-lite`
 takes no key at all. Both require `--headers`, `--checkpoint`
 and `--chain`, accept `--pow-limit-bits` for a chain with no
 baked-in profile, print a JSON verdict naming the derived
@@ -144,16 +189,17 @@ and never values a lab printed beside the bundle it made. What remains
 open, honestly: a live section-8 issuance anchor
 (Signet/mainnet, with real cost, confirmations and
 third-party reorganization resistance -- the opt-in
-OpenTimestamps client below is one-sided, was measured live
-only as far as pending, and closes none of that, and a
+OpenTimestamps client below is one-sided -- its Bitcoin branch
+was observed live for an unsigned test leaf, never a signed
+one -- and closes none of that, and a
 regtest chain this project mines itself closes none of it
 either), any form for HTML-only mail, real-world mail
-diversity, adoption, and an independent audit of the code.
+diversity (unmeasured), a client (Level 2) receipt, a Windows installer for the app, adoption, and an independent audit of the code.
 None of it gates v1.0, and none of it weakens the legacy-mail
 claim: mail issued outside the protocol still carries nothing
 in its artifacts showing the operator did not fabricate it.
 
-## FE4, signing your own e-mail, the optional public anchor (v1.1.0), strict verification (v1.2.0), and bundle/2 + Lite (v1.3.0)
+## FE4, signing your own e-mail, the optional public anchor (v1.1.0), strict verification (v1.2.0), bundle/2 + Lite (v1.3.0), and Full + the app (v1.4.0)
 
 `mail_fe4.py` is a new format beside the FE3 freeze, not an edit to it: the same body and covered headers, plus the whole MIME tree — every part's name, type, disposition, parameters and order — so the same bytes relabeled `invoice.pdf.exe` no longer verify. FE3 still does not bind names or types, and `cronohash-bundle/1` still carries FE3 with that limit; since v1.2.0 `production_verifier.py verify-signed` (`signed_bundle_verifier.py`) checks the CLI FE4 bundle and its anchor sidecar strictly against the verifier's own headers -- one-sided, not the section-8 window -- and `cronohash-bundle/2`, above, is the separate form that puts FE4 inside that window, on regtest only so far. Format, decisions, compatibility costs (an extended `name*=` in `Content-Type` rejects, among others) and the honest unbound list: `FE4.md`.
 
@@ -169,4 +215,4 @@ python3 cronohash.py anchor-upgrade message.eml.cronohash.json  # hours later
 
 `keygen`, `public-key`, `sign` and `verify` never touch the network (pinned by a test that bans sockets). `anchor` is this command's only submission, and only because you ran it: it prints exactly what will leave and to where, asks for confirmation, and sends 32 bytes — the signature-bound leaf `SHA-256(digest || signature)`, not the raw digest a key obtained later could sign later, and never the message, headers, names, salt, signature or a key — to public OpenTimestamps calendars (`ots_anchor.py`), at least two independent operator groups required. The receipt is a sidecar (`<bundle>.ots.json`), so the bundle format does not change and old bundles verify exactly as before; `verify` recomputes the commitment and replays the proof bytes offline, and a receipt for another digest is refused. `anchor-upgrade` (alias `upgrade`) asks the calendars for the continuation of a pending proof.
 
-What the anchor does not do, in the verdict's own words: `pending` is a calendar promise, **not proof of time** — the client was tested live on 2026-12-17 with a test hash as far as pending on all four public calendars, and the Bitcoin branch has not been observed live yet, because calendars mine on their own schedule, usually hours. A path ending in a block height is `bitcoin_attested_unverified`: no header is fetched or checked here, so no time is declared proved. Checking it needs the verifier's own headers, proof of work and checkpoint, and since v1.2.0 that step exists: `production_verifier.py verify-signed` reuses the FE3 path's chain, work, schedule and checkpoint code over the verifier's own header file (never fetched, never the presenter's; ten blocks before the attestation, six confirmations past it, the checkpoint span, a difficulty period's first block for any boundary inside -- outside that coverage, present but unchecked; inside it, a wrong Merkle root is false and rejects). Even checked the bound is commitment in that block, the height hard and any time reading carrying block-stamp slop, one-sided (no freshness commitment, so not the section-8 window), never an instant and never which person held the key. Offline-tested with mined regtest-format headers; no live calendar block checked yet. Possession is not identity, in every verdict. Detail, trust, cost, privacy and the live measurement: `OTS_ANCHOR.md`.
+What the anchor does not do, in the verdict's own words: `pending` is a calendar promise, **not proof of time** — the client was tested live on 2026-12-17 with an unsigned test hash as far as pending on all four public calendars, and when the batch was mined the Bitcoin branch was observed live for that test leaf — one calendar of four, height 980581, checked offline against the verifier's own headers and a checkpoint frozen a week before the digest existed (`OTS_ANCHOR.md`). Not a signed anchor, not section 8. A path ending in a block height is `bitcoin_attested_unverified`: no header is fetched or checked here, so no time is declared proved. Checking it needs the verifier's own headers, proof of work and checkpoint, and since v1.2.0 that step exists: `production_verifier.py verify-signed` reuses the FE3 path's chain, work, schedule and checkpoint code over the verifier's own header file (never fetched, never the presenter's; ten blocks before the attestation, six confirmations past it, the checkpoint span, a difficulty period's first block for any boundary inside -- outside that coverage, present but unchecked; inside it, a wrong Merkle root is false and rejects). Even checked the bound is commitment in that block, the height hard and any time reading carrying block-stamp slop, one-sided (no freshness commitment, so not the section-8 window), never an instant and never which person held the key. Offline-tested with mined regtest-format headers, and its attestation core has checked that one real live calendar block; the full signed verification has still never run on a live signed sidecar. Possession is not identity, in every verdict. Detail, trust, cost, privacy and the live measurement: `OTS_ANCHOR.md`.

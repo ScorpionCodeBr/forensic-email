@@ -167,6 +167,7 @@ Across all three jurisdictions, the pattern is consistent:
 
 - It does not create a new crime, a new cause of action, or a new privilege.
 - It does not make a verified email conclusive proof of authorship, delivery or an instant of time. At most, under stated cryptographic and chain assumptions: covered bytes unchanged since hashing, signed by whoever held the key, attested by whoever held the receipt key, committed by a public bound or inside a stated window. The content may still be false, mistaken, or taken out of context.
+- It is not, today, a deployed exhibit anyone can file: since v1.4.0 the server receipt and Full verdict exist in the production verifier (`cronohash-bundle/3`), but in a regtest laboratory only — no live §8 anchor, no live signed anchor (the one live observation is an unsigned test leaf in a real block), no adoption, no independent review, real-world mail diversity unmeasured. The legal argument above is about the design and the verdict's ceiling, which the code now states exactly: a receipt credits the signed attestation of whoever held the pinned key, delay and backdating room included, never delivery observed or reading.
 - It does not replace the judge. A verification bundle is evidence; the judge decides what it proves, in the context of all the evidence.
 - It does not solve the problem of a person who is coerced into signing. That is a matter for duress doctrines and corroboration, in every jurisdiction.
 

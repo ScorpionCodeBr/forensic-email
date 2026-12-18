@@ -298,9 +298,12 @@ rather than displayed beside an OK.
 
 And the states are named so they cannot be inflated. `pending` is a
 calendar's unsigned promise, **not proof of time**; the client was
-tested live on 2026-12-17 with a test hash as far as pending on all four
-public calendars, and the Bitcoin branch has not been observed live yet,
-calendars mining on their own schedule, usually hours.
+tested live on 2026-12-17 with an unsigned test hash as far as pending on
+all four public calendars, and when the batch was mined the Bitcoin branch
+was observed live for that test leaf -- one calendar of four, height
+980581, checked offline against the verifier's own headers and a
+checkpoint frozen before the digest existed. Not a signed anchor, not
+section 8; calendars mine on their own schedule, usually hours.
 `bitcoin_attested_unverified` is a replayed path ending in a height whose
 header nobody here has checked — also not proof of time in this tool.
 Checking that block needs the verifier's own headers, proof of work and
@@ -355,8 +358,11 @@ reported times carry slop and none is the instant of signing. No
 freshness commitment, so one-sided and not the HASH_TIME_BINDING.md section-8 window; pending
 is a promise; possession is not identity; nothing proves sending,
 delivery or `From`. Every verdict carries `proved` and `not_proved`.
-Tested offline with mined regtest-format headers and mocked calendars;
-no live calendar Bitcoin branch has been observed or checked yet.
+Tested offline with mined regtest-format headers and mocked calendars,
+and its attestation core has checked one real live calendar block (the
+unsigned test leaf above; the real vectors found confirmations counting
+header presence past the checked span, fixed and pinned). The full
+`verify-signed` has still never run on a live signed sidecar.
 
 ## FE4 inside the issuance bundle: `cronohash-bundle/2` (v1.3.0)
 
@@ -394,13 +400,25 @@ a third, separate artifact and stay one-sided: no freshness commitment, so a
 checked calendar attestation is existence no later than that block, not the
 window above.
 
-There is no delivery receipt and no Full verdict in the production verifier
-at all. `cronohash-bundle/1`, `cronohash-bundle/2` and `cronohash-lite/1`
-carry no receipt field -- a presented one rejects as an unknown field -- the
-receipt composition exists only inside `merkle_demo.verify_issued_bundle`,
-coupled to the FE3 form, and the lab models no UTXO set, so a receipt anchor
-beside the issuance anchor is not modeled either. A `/2` verdict is Standard
-at most, and delivery is not claimed by it however complete its window.
+Since v1.4.0 there is a receipt and a Full verdict in the production
+verifier, in the regtest laboratory only. `cronohash-bundle/3` is `/2` plus
+exactly three mandatory fields (`receipt`, `receipt_merkle_proof`,
+`receipt_anchor`); `/1`, `/2` and `cronohash-lite/1` still carry no receipt
+field and reject a presented one as unknown, so a `/2` verdict is Standard
+at most, however complete its window. The receipt composition was decoupled
+from the FE3 form (`verify_receipt_against_issued`, `FE-RECEIPT-3` unchanged
+byte for byte -- the FE3/FE4 tag is inside the digest, so a receipt over one
+format's digest is a receipt over no other format's message, tested), and
+the lab chain carries a real UTXO set, so the receipt anchor spends the
+issuance anchor's change (scripts and signatures unmodeled). Server receipt
+only, claimed time mandatory under the 7-day/24-hour caps, the server key
+and recipient pinned out of band with the expectation enforced in both
+directions, non-delivery its own attestation, no reason code in the signed
+object. The ceiling is a passing test: the lab delivers no mail and a pinned
+key signing "delivered" passes every check -- the attestation of whoever
+held the key, never delivery observed, reading or identity. Commands:
+`acceptance_lab.py run-full` and `emit-full`; no client (Level 2) receipt in
+production yet.
 
 The honest limits that remain. The Ed25519 is real but pure Python and not
 constant-time, as `merkle_demo.py` records: a proof of concept, not a
@@ -409,9 +427,12 @@ transaction broadcast by this project, on any chain; the issuance math is
 verified on frozen real headers and on a locally mined regtest chain, which
 proves the code checks what it says it checks and nothing about fees,
 congestion or anyone else's headers, and the OpenTimestamps client has been
-observed live only as far as a calendar's pending promise on a test hash
-(`OTS_ANCHOR.md`). There is no adoption, no deployment and no independent
-review. FE4 still binds no `Reply-To`, unknown part header, preamble or
+observed live as far as a checked Bitcoin branch for an unsigned test leaf
+(`OTS_ANCHOR.md`), never a signed one. There is no adoption, no deployment,
+real-world mail diversity is unmeasured, and no independent review --
+v1.4.0's adversarial code audit closed six real holes and is internal. A
+Portuguese-first local app (`../app/`) signs FE4 in a window; no Windows
+installer yet. FE4 still binds no `Reply-To`, unknown part header, preamble or
 epilogue, or remote content, it judges no name honest, and no bundle here
 shows which person held a key, that a message was sent or received, or that
 `From` tells the truth.

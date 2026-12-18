@@ -87,14 +87,21 @@ from production_verifier import parse_strict_json
 # FE4 bundle and its sidecar to the strict verifier's own headers
 # (signed_bundle_verifier.py); v1.3.0 is the external-audit
 # correction (bundle/2, Lite, one leaf-payload set, the /1 nested
-# shape closed, AUDIT_RESPONSE.md).  Minor, not major, each time:
+# shape closed, AUDIT_RESPONSE.md); v1.4.0 is the parallel round
+# integrated whole (the receipt decoupled and cronohash-bundle/3
+# Full in the production verifier over a lab chain with a real
+# UTXO set, six holes from an internal adversarial code audit
+# closed -- not an independent audit -- the live calendar Bitcoin
+# branch observed for an unsigned test leaf, and the Portuguese
+# local app in app/, no Windows installer yet).  Minor, not major,
+# each time:
 # FE3 hashes, FE4 digests and honest bundles and sidecars keep
 # their meaning, the new formats are additive, and nothing already
 # signed changes meaning -- a /1 exhibit carrying nested junk, a
 # nested trust root or non-canonical nested hex stops passing,
 # which no honest bundle ever carried.  Format versions below are
 # a different thing and do not move with it.
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"
@@ -214,6 +221,15 @@ def _load_key(path):
         raise CliError(f"key file {path} is inconsistent: the "
                        "public key does not match the private seed")
     return seed, public
+
+
+# The local app (app/cronohash_app.py) is a second front end over
+# this exact core, so the three helpers it needs carry public
+# names: same functions, no behaviour change, and no front end
+# reaching into private names that a refactor could quietly move.
+load_key = _load_key
+fingerprint = _fingerprint
+safe_display = _safe_display
 
 
 def summary_and_digest(raw: bytes, hash_format: str, salt: bytes):

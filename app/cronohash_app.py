@@ -186,7 +186,7 @@ def _load_key(raw: bytes, tmp):
     if _peek_format(raw) == core.BUNDLE_FORMAT:
         raise AppError("that_is_a_bundle")
     try:
-        return core._load_key(tmp.put("key.json", raw))
+        return core.load_key(tmp.put("key.json", raw))
     except core.CliError as exc:
         raise AppError("key_invalid", str(exc)) from None
 
@@ -212,14 +212,14 @@ def make_key() -> dict:
                 "public_key_hex": public.hex()}
     return {"key_text": json.dumps(document, indent=2) + "\n",
             "public_key_hex": public.hex(),
-            "fingerprint": core._fingerprint(public)}
+            "fingerprint": core.fingerprint(public)}
 
 
 def key_info(raw: bytes) -> dict:
     with _TempFiles() as tmp:
         _seed, public = _load_key(raw, tmp)
     return {"public_key_hex": public.hex(),
-            "fingerprint": core._fingerprint(public)}
+            "fingerprint": core.fingerprint(public)}
 
 
 def inspect_email(raw: bytes, name: str = "") -> dict:
@@ -249,7 +249,7 @@ def sign_email(raw: bytes, key_raw: bytes, name: str = "") -> dict:
     return {"bundle_text": json.dumps(bundle, indent=2,
                                       ensure_ascii=False) + "\n",
             "summary": summary,
-            "fingerprint": core._fingerprint(public),
+            "fingerprint": core.fingerprint(public),
             "public_key_hex": public.hex(),
             "clock_claim": bundle["signer_clock_claim_utc"]}
 
@@ -297,7 +297,7 @@ def verify_email(raw, bundle_raw, anchor_raw=None, pinned="",
             bundle_raw, tmp)
         fmt = bundle["hash_format"]
         base = {"hash_format": fmt,
-                "fingerprint": core._fingerprint(public),
+                "fingerprint": core.fingerprint(public),
                 "public_key_hex": public.hex(),
                 "clock_claim": bundle["signer_clock_claim_utc"],
                 "pinned": bool(pinned.strip())}
@@ -314,7 +314,7 @@ def verify_email(raw, bundle_raw, anchor_raw=None, pinned="",
                 return {**base, "verdict": "failed",
                         "failure": "different_key",
                         "pinned_fingerprint":
-                            core._fingerprint(expected)}
+                            core.fingerprint(expected)}
 
         try:
             summary, recomputed = core.summary_and_digest(raw, fmt, salt)
@@ -360,7 +360,7 @@ def _anchor_view(verdict, receipt):
         "state": verdict["state"],
         "groups": verdict.get("independent_groups_answered"),
         "calendars": [
-            {"calendar": core._safe_display(c["calendar"]),
+            {"calendar": core.safe_display(c["calendar"]),
              "state": c["state"],
              "attestations": [
                  {"type": a["type"], "height": a.get("height")}
@@ -368,8 +368,8 @@ def _anchor_view(verdict, receipt):
                  if a["type"] in ("bitcoin", "litecoin")]}
             for c in verdict["calendars"]],
         "failures": [
-            {"calendar": core._safe_display(f.get("calendar")),
-             "error": core._safe_display(f.get("error"))}
+            {"calendar": core.safe_display(f.get("calendar")),
+             "error": core.safe_display(f.get("error"))}
             for f in receipt.get("failures", [])],
     }
 
@@ -669,6 +669,8 @@ def main(argv=None) -> int:
         prog="cronohash_app.py",
         description="CronoHash in a window: sign and verify e-mail "
                     "in Portuguese (English one tap away), locally.")
+    parser.add_argument("--version", action="version",
+                        version=f"cronohash_app.py {core.__version__}")
     parser.add_argument("--port", type=int, default=0,
                         help="port on 127.0.0.1 (default: a free one)")
     parser.add_argument("--no-browser", action="store_true",

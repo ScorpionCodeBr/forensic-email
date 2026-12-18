@@ -107,9 +107,11 @@ height hard, time readings with block-stamp slop, one-sided, no
 freshness, not the HASH_TIME_BINDING.md section-8 window, never an instant or a person.
 Pending stays a promise however it is labeled, and
 `--require-checked-anchor` refuses anything shorter. Offline-tested
-with mined regtest-format headers and mocked calendars; the live
-Bitcoin branch below has still not been observed, so no live calendar
-block has been checked yet.
+with mined regtest-format headers and mocked calendars, and the
+attestation core has checked one real live calendar block -- the
+unsigned test leaf below, height 980581. The full `verify-signed` has
+still never run on a live signed sidecar, because no signed leaf has
+been anchored live, and section 8 has never been anchored live at all.
 
 This client therefore proves, alone and offline: the proof bytes parse
 strictly (no trailing bytes, no non-minimal varuints, capped sizes),
@@ -128,8 +130,14 @@ Also not implemented, deliberately: detached `.ots` file read/write
 (parsed and reported as `litecoin_attested_unverified`, matching
 ARCHITECTURE.md §5.4's candidate status), Keccak-256 operations
 (`hashlib.sha3_256` is FIPS SHA-3, not Keccak; refused rather than
-guessed — public Bitcoin calendar paths do not use it), and any
-automatic retry or scheduling.
+guessed — public Bitcoin calendar paths do not use it), SHA-1 and
+RIPEMD-160 operations (recognised and refused since v1.4.0's internal
+adversarial audit: a hand-built 160-bit step replayed to a checked
+anchor, and demonstrated SHA-1 chosen-prefix collisions reopen exactly
+the equivocation the SHA-256 signature-bound leaf exists to prevent;
+the honest cost is that a proof some other client built with such a
+step no longer verifies here, and no receipt this project recorded
+carries one), and any automatic retry or scheduling.
 
 ## Trust in the calendars
 
@@ -156,7 +164,18 @@ non-repudiation that a calendar received anything. The receipt's
 Pending URIs come out of proof bytes, so `upgrade()` fetches them only
 over HTTPS and only if the host is an allowed calendar: a rewritten
 receipt pointing at an internal address gets a recorded refusal, not a
-request.
+request. Two holes there were real until v1.4.0, reproduced before
+fixing: the receipt's own calendar entries were added to the allowed
+list, so a receipt relabelled to an attacker host *and* pointed there
+authorised itself -- only the caller's calendar list authorises a host
+now, and a custom calendar must be named again to be upgraded -- and
+the default opener followed redirects anywhere, so redirects now stay
+on the named host over HTTPS. Offline corroboration was the same shape
+of error: every distinct calendar *label* counted as an independent
+operator group, so one proof copied under ten invented hosts reported
+ten groups; only recognised groups count now, and even a known label
+is only a label -- nothing offline proves that operator answered. That
+audit is internal, not independent, and says so.
 
 ## Cost and privacy
 
@@ -209,19 +228,57 @@ promises kept untouched, errors recorded. First contact also measured
 why the default timeout is 30 s: all four initially held `POST /digest`
 past 15 s, then answered in about 1–2 s on retry.
 
-Honest limit of this measurement: the Bitcoin branch has **not yet been
-observed live** — calendars anchor on their own schedule and
-confirmations take hours. It is covered offline by independently built
-synthetic proofs, and alice's verbatim test proof is kept as a labeled
-fixture in `test_ots_anchor.py` precisely so anyone can upgrade that
-same pending leaf later and observe the real continuation.
+At that point the Bitcoin branch had not been observed -- calendars
+anchor on their own schedule and confirmations take hours; a read-only
+re-check inside the first hours got HTTP 404 again, state still
+`pending`. Alice's verbatim test proof was kept as a labeled fixture in
+`test_ots_anchor.py` precisely so the same pending leaf could be
+upgraded later and the real continuation observed, never invented.
 
-Re-checked read-only later on 2026-12-17 (the alice pending leaf above,
-only the commitment that calendar itself produced): HTTP 404 again,
-state still `pending`. That is the expected answer inside the first
-hours and it is recorded as what it is -- no Bitcoin branch observed
-live yet, and therefore no live block checked by `verify-signed` yet.
-The fixture stays in `test_ots_anchor.py` so the same leaf can be
-upgraded and observed when the batch is mined; a scheduled
-read-only check keeps asking, and will record the real
-continuation, never to invent one.
+## The branch, observed (2026-12-17, round 205)
+
+It was mined. Read-only -- nothing submitted, broadcast or paid for, no
+account or identity -- one GET of the commitment alice itself had
+produced answered HTTP 200 at 2026-12-17T23:31:08+00:00, 1,035 bytes.
+Only alice's pending proof had been kept, so only alice could be
+re-asked: **one calendar of four**, the other three continuations not
+recoverable read-only. Spliced at the pending leaf by this project's
+own `upgrade()` and replayed offline, the proof is 1,116 bytes, 77
+operations, round-trips byte-identically, and ends in exactly one
+attestation: Bitcoin, height **980581**. The client alone still reports
+`bitcoin_attested_unverified`, as designed -- it checked no header.
+
+The strict verifier's attestation core then checked it `checked`
+against headers fetched read-only for exactly the design's coverage
+(979574..980587, plus 977760 for the 979776 retarget) and a
+**non-circular checkpoint**: height 979574 from the frozen 2026-12-10
+real-header vector, a week before the test digest existed, the fetched
+header there byte-identical to the frozen one. One linked,
+work-checked, schedule-conforming chain over the whole span, the
+retarget exact, the replayed commitment equal to bytes 36:68 of the
+header at 980581. The height is the hard bound; the stamps carry miner
+slop (block stamp 20:40:14+00:00, 3 h 23 min after the recorded
+submission claim -- a calendar batch on its own schedule, not a latency
+promise). This project ran no node: the headers are a public API's, and
+the checkpoint hash is the trust root a reader must confirm out of band
+against their own node. Six confirmations are pinned; nineteen heights
+of depth were observed at the tip. The real vectors also found a defect,
+reproduced before fixing: confirmations counted mere header presence
+past the checked span, so twenty all-zero headers turned six checked
+confirmations into twenty-six; the count is now the checked span's own
+depth.
+
+What that proves: the wire format, strict parser, upgrade splice and
+replay work on a real public-calendar Bitcoin path, the header,
+checkpoint, work and schedule code accepts a real calendar block, and
+the committed 32 test bytes existed no later than block 980581, given
+the checkpoint. What it does not: a live *signed* anchor. The anchored
+bytes are a hash of a test string, not a message and not the
+signature-bound leaf, so the full `verify-signed` cannot honestly run
+on them; section 8 has still never been anchored live, there is no
+freshness commitment here, the bound is one-sided and no window follows,
+one calendar is not two independent groups, and there is no instant, no
+person, no sending or delivery, no adoption, no independent review. A
+pending promise elsewhere is still a promise. Vectors:
+`test-vectors/live-anchor-2026-12-17.json`, five offline tests in
+`test_live_anchor_vectors.py`; no test touches the network.

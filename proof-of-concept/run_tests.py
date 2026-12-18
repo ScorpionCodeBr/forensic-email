@@ -5,9 +5,11 @@ pytest is not installed in this environment, and the test files are
 plain `test_*` functions (not unittest.TestCase classes), so
 `python3 -m unittest` silently runs ZERO tests — the "41/41 passing"
 claim in the research logs was only verifiable with pytest, which
-isn't here. This runner discovers every `test_*.py` in this directory,
-calls each `test_*` function, and reports a real pass/fail count with
-a non-zero exit code on any failure.
+isn't here. This runner discovers every `test_*.py` in this directory and in
+`../app/` (the local app is a front end over this core, so its tests
+belong to the same suite and the same count, never a second number
+nobody adds up), calls each `test_*` function, and reports a real
+pass/fail count with a non-zero exit code on any failure.
 
 Usage:
     python3 run_tests.py            # all tests
@@ -24,8 +26,10 @@ HERE = Path(__file__).resolve().parent
 
 def collect() -> list:
     sys.path.insert(0, str(HERE))
+    sys.path.insert(0, str(HERE.parent / "app"))
     tests = []
-    for path in sorted(HERE.glob("test_*.py")):
+    for path in sorted(HERE.glob("test_*.py")) + sorted(
+            (HERE.parent / "app").glob("test_*.py")):
         module = importlib.import_module(path.stem)
         for name in sorted(dir(module)):
             if name.startswith("test_"):
