@@ -209,6 +209,7 @@ stdout), 2 = verifier-configuration / usage error (no verdict).
 
 import argparse
 import hashlib
+import heapq
 import json
 import re
 import sys
@@ -470,6 +471,15 @@ def _canonical_hex_bytes(value, nbytes=None):
     """Strict hex decode: lowercase, even length, exact size if given."""
     if not isinstance(value, str) or not value or len(value) % 2:
         return None
+    # Round 210: an exact-size field is exactly twice that many
+    # characters in canonical form, so the size is read before
+    # the text is lowercased, decoded and re-spelled -- a
+    # 20,000,000-character salt was three whole copies of itself
+    # on its way to not being 32 bytes.  Same language: anything
+    # of another length was refused below, spaces included,
+    # because the re-spelling never matched it.
+    if nbytes is not None and len(value) != 2 * nbytes:
+        return None
     if value != value.lower():
         return None
     try:
@@ -560,13 +570,23 @@ def _shape_reason(bundle, allowed_keys):
             + "; author key, checkpoint and chain configuration are "
               "pinned by the verifier out of band, never by the "
               "presenter")
-    unknown = sorted(set(bundle) - allowed_keys)
+    unknown = set(bundle) - allowed_keys
     if unknown:
         # repr, not raw: a field name is presenter text, and a
         # newline or terminal escape in it must not speak in the
         # verdict's voice for a caller that prints the reason.
+        # Bounded echo (round 210, the round-208 bundle rule at
+        # this door too): 500,000 junk keys made a 5.4 MB reason,
+        # sorted whole.  The first eight names in the same order,
+        # each cut at sixty characters, and the count of the
+        # rest; an ordinary handful prints as it always did.
+        shown = heapq.nsmallest(8, unknown)
         return ("bundle carries unknown field(s): "
-                + ", ".join(repr(name) for name in unknown))
+                + ", ".join(repr(name[:60])
+                            + ("..." if len(name) > 60 else "")
+                            for name in shown)
+                + (f", and {len(unknown) - len(shown)} more"
+                   if len(unknown) > len(shown) else ""))
     missing = sorted(allowed_keys - set(bundle))
     if missing:
         return "bundle is missing field(s): " + ", ".join(missing)

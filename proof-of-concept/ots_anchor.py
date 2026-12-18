@@ -329,10 +329,11 @@ def _apply_op(tag: int, argument, msg: bytes) -> bytes:
 # is ("attestation", attestation-dict) or ("op", tag, argument|None, node).
 # Entry order is preserved so serialization round-trips a parsed proof.
 
-def _parse_attestation(reader: _Reader, msg: bytes) -> dict:
+def _parse_attestation(reader: _Reader, msg: bytes,
+                       commitment_hex: str) -> dict:
     tag = reader.take(8)
     payload = reader.varbytes(MAX_ATTESTATION_PAYLOAD)
-    att = {"commitment_hex": msg.hex()}
+    att = {"commitment_hex": commitment_hex}
     if tag == _ATTESTATION_PENDING:
         # Payload is itself varbytes(uri) in the reference format.
         inner = _Reader(payload)
@@ -365,18 +366,6 @@ def _parse_attestation(reader: _Reader, msg: bytes) -> dict:
     return att
 
 
-def _parse_entry(reader: _Reader, tag: int, msg: bytes, depth: int, counter):
-    if tag == _TAG_ATTESTATION:
-        return ("attestation", _parse_attestation(reader, msg))
-    if tag == _TAG_FORK:
-        raise OtsError("fork tag where an entry was expected")
-    argument = reader.varbytes(MAX_OP_ARGUMENT) if tag in _BINARY_OPS else None
-    if tag in _BINARY_OPS and not argument:
-        raise OtsError("append/prepend with an empty argument")
-    child_msg = _apply_op(tag, argument, msg)
-    return ("op", tag, argument, _parse_node(reader, child_msg, depth + 1, counter))
-
-
 def _parse_node(reader: _Reader, msg: bytes, depth: int, counter) -> dict:
     if depth > MAX_DEPTH:
         raise OtsError("timestamp tree too deep")
@@ -384,13 +373,46 @@ def _parse_node(reader: _Reader, msg: bytes, depth: int, counter) -> dict:
     if counter[0] > MAX_NODES:
         raise OtsError("timestamp tree has too many nodes")
     entries = []
+    # Round 210, speed and memory only.  The node and node-count
+    # caps never bounded attestations: a fork entry is eleven
+    # bytes, so one node inside the 64 KiB proof cap can carry
+    # some five thousand of them, and each used to spell the
+    # node's message out in hex again -- measured, an 8,192-byte
+    # message under 5,100 unknown attestations turned a
+    # 64,265-byte proof into 86 MB of identical 16,384-character
+    # strings.  The hex is spelled once per node and the one
+    # string shared; the attestations, their order and every
+    # rejection are the ones the copying form gave (a verdict
+    # printed whole still prints the commitment per attestation,
+    # because that is what the record says).  Entries are read
+    # here rather than in a helper, so a tree at the depth cap
+    # costs one stack frame per level, not two: the two-frame
+    # form raised RecursionError on an accepted depth-256 proof
+    # read from a caller some 500 frames deep.
+    commitment_hex = None
     while True:
         tag = reader.byte()
-        if tag == _TAG_FORK:
-            entries.append(_parse_entry(reader, reader.byte(), msg, depth, counter))
-            continue
-        entries.append(_parse_entry(reader, tag, msg, depth, counter))
-        return {"msg": msg, "entries": entries}
+        forked = tag == _TAG_FORK
+        if forked:
+            tag = reader.byte()
+        if tag == _TAG_ATTESTATION:
+            if commitment_hex is None:
+                commitment_hex = msg.hex()
+            entry = ("attestation", _parse_attestation(
+                reader, msg, commitment_hex))
+        elif tag == _TAG_FORK:
+            raise OtsError("fork tag where an entry was expected")
+        else:
+            argument = (reader.varbytes(MAX_OP_ARGUMENT)
+                        if tag in _BINARY_OPS else None)
+            if tag in _BINARY_OPS and not argument:
+                raise OtsError("append/prepend with an empty argument")
+            child_msg = _apply_op(tag, argument, msg)
+            entry = ("op", tag, argument,
+                     _parse_node(reader, child_msg, depth + 1, counter))
+        entries.append(entry)
+        if not forked:
+            return {"msg": msg, "entries": entries}
 
 
 def _parse_tree(data: bytes, digest: bytes) -> dict:
@@ -630,8 +652,15 @@ def upgrade(receipt: dict, *, calendars=DEFAULT_CALENDARS,
     promise. A 404 (batch not mined yet) or any per-calendar error keeps
     the pending proof untouched and is recorded under that entry's
     ``upgrade_errors``; call again later. New pending leaves inside a
-    continuation are left for the next call, so one call is a bounded,
-    predictable number of requests.
+    continuation are left for the next call. The same request -- one
+    pending URI at one commitment, however many forked copies of the
+    promise the proof carries -- is made once per call (round 210:
+    a 40 KB proof of 1,000 identical pending forks made 1,000
+    identical requests, each allowed the full timeout). Distinct
+    URIs or commitments are still one request each, and a receipt
+    can carry thousands of those inside the proof cap; no cap on
+    that count is invented here, because where acceptance ends is
+    the author's decision, not an optimisation's.
 
     Pending URIs come out of proof bytes, so they are fetched only if
     their host is one of ``calendars`` -- the caller's list, never a
@@ -653,6 +682,13 @@ def upgrade(receipt: dict, *, calendars=DEFAULT_CALENDARS,
     allowed_hosts = {urllib.parse.urlsplit(_check_calendar_url(c)).hostname
                      for c in calendars}
 
+    # Round 210: (uri, commitment) -> continuation bytes, or the
+    # recorded error string.  One call asks a calendar each
+    # question once; a continuation is re-parsed per splice, so
+    # two splices never share a tree a later walk could rewrite
+    # under both, and a failure is recorded per promise exactly
+    # as the repeated requests recorded it.
+    fetched: dict = {}
     upgraded = dict(receipt)
     upgraded["calendars"] = []
     for entry in receipt.get("calendars", []):
@@ -680,10 +716,24 @@ def upgrade(receipt: dict, *, calendars=DEFAULT_CALENDARS,
                     uri = _check_calendar_url(att["uri"])
                     if urllib.parse.urlsplit(uri).hostname not in allowed_hosts:
                         raise OtsError(f"pending URI host not allowed: {uri}")
-                    _, _, continuation = _fetch_proof(
-                        transport, "GET",
-                        f"{uri}/timestamp/{node['msg'].hex()}",
-                        None, timeout, node["msg"])
+                    question = (uri, node["msg"])
+                    if question not in fetched:
+                        try:
+                            _, raw, _tree = _fetch_proof(
+                                transport, "GET",
+                                f"{uri}/timestamp/{node['msg'].hex()}",
+                                None, timeout, node["msg"])
+                        except Exception as exc:
+                            fetched[question] = \
+                                f"{type(exc).__name__}: {exc}"
+                        else:
+                            fetched[question] = raw
+                    answer = fetched[question]
+                    if isinstance(answer, str):
+                        errors.append(answer)
+                        new_entries.append(item)
+                        continue
+                    continuation = _parse_tree(answer, node["msg"])
                 except Exception as exc:
                     errors.append(f"{type(exc).__name__}: {exc}")
                     new_entries.append(item)  # promise kept, retry later
