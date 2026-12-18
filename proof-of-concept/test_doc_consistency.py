@@ -50,6 +50,16 @@ def test_no_old_copyable_formula_in_current_documents():
         "SHA-256(corpo canônico || anexos",
         "SHA-256( corpo_canônico || anexos",
         "hash + anchor only",
+        # Round 208: the freshness shorthand too, both languages.
+        # It omitted the domain tag, the length framing and the
+        # freshness flag, yet sat copyable in the PoC README and
+        # in HASH_TIME_BINDING (diagram, step 2, section 8.2)
+        # while the top README said there is deliberately no
+        # one-line formula.  Current documents point at the
+        # exact FE3/FE4 definitions instead; research logs and
+        # AUDIT_RESPONSE.md stay history, unscanned above.
+        "SHA-256(canonical ||",
+        "SHA-256(canônico ||",
     ]
     for needle in banned:
         assert not list(_lines_with(needle)), needle
@@ -102,6 +112,59 @@ def test_overclaims_stay_quoted_errors():
         assert ('"trustless"' in line
                 and ("avoids" in line or "evita" in line)), \
             (name, number)
+
+
+    # Round 208, canonicalization is not byte identity: CRLF
+    # becoming LF and an added Received: header verify, on
+    # purpose, so no current document may promise that one
+    # changed byte fails.  The plain-language showcases may not
+    # say byte-for-byte at all; the technical documents keep
+    # the phrase where it is exact (script equality, an
+    # unchanged receipt format), which is why the ban there is
+    # the overclaiming sentences, not the words.
+    for name in ("README.md", "README.pt-BR.md", "EXPLAINER.md",
+                 "EXPLAINER.pt-BR.md"):
+        text = _text(ROOT / name).lower()
+        for phrase in ("byte for byte", "byte-for-byte",
+                       "byte a byte"):
+            assert phrase not in text, (name, phrase)
+    for needle in ("one changed byte in a *covered* field",
+                   "Any covered byte changed",
+                   "Qualquer byte coberto alterado",
+                   "um único byte alterado num campo",
+                   "If a single byte changed after the hash",
+                   "Se um único byte mudou depois",
+                   # Key possession, never identity (the next
+                   # bullet always said so; this one contradicted
+                   # it), and no release parenthetical pointing
+                   # at VERSION, which moves on without it.
+                   "witnessed by the author key",
+                   "(2026-12-17, `VERSION`"):
+        assert not list(_lines_with(needle)), needle
+    # The enumerations of bundle forms carry /3 and Lite, in
+    # the sentences that enumerate -- pinned by their stable
+    # markers, so a new form forgotten in one place fails here
+    # instead of in a reader's head.
+    for name, marker in (("README.md", "new formats beside"),
+                         ("README.pt-BR.md",
+                          "formatos novos ao lado"),
+                         ("IMPLEMENTATION.md", "bundle form (")):
+        text = _text(ROOT / name)
+        assert text.count(marker) == 1, (name, marker)
+        # The enumerating sentence itself, not its line: the
+        # README status paragraph is one line and already named
+        # /3 elsewhere while this sentence forgot it.
+        at = text.index(marker)
+        start = max(text.rfind(". ", 0, at), text.rfind("\n", 0, at))
+        ends = [e for e in (text.find(". ", at), text.find("\n", at))
+                if e != -1]
+        sentence = text[start:min(ends)]
+        for form in ("cronohash-bundle/1", "cronohash-bundle/2",
+                     "cronohash-bundle/3", "cronohash-lite/1"):
+            assert form in sentence, (name, form)
+    verifier = _text(ROOT / "proof-of-concept"
+                     / "production_verifier.py")
+    assert "bundles /1, /2, /3 and Lite" in verifier.splitlines()[1]
 
 
 def test_status_titles_carry_the_release_in_version():
@@ -237,6 +300,12 @@ def test_v160_installer_claims_and_the_download_itself():
         assert name in text and digest in text
         assert "SmartScreen" in text
     assert f"{exe.stat().st_size:,} bytes" in readme
+    # Round 208: the app README states the size too, and the
+    # Portuguese manual names the installer a person downloads;
+    # both were true and unpinned, the usual way drift starts.
+    assert f"{exe.stat().st_size:,} bytes" in _text(
+        ROOT / "app" / "README.md")
+    assert name in _text(ROOT / "app" / "MANUAL.pt-BR.md")
     assert f"{exe.stat().st_size:,}".replace(",", ".") + " bytes" in pt
     # The limit in the same breath, in both languages, wherever
     # the installer is offered; unsigned never dressed up.

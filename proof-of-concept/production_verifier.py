@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict CronoHash verifier: §8 bundles /1, /2 and Lite, signed FE4 mail.
+"""Strict CronoHash verifier: §8 bundles /1, /2, /3 and Lite, signed FE4 mail.
 
 Marco-primeiro, production-verifier milestone. Until this round every
 production setting was an opt-in flag on ``verify_issued_bundle``
