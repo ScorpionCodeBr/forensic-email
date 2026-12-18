@@ -69,6 +69,7 @@ Test:
     standard-library runner — see its docstring.)
 """
 
+import functools
 import hashlib
 import hmac
 import json
@@ -3347,6 +3348,36 @@ _SECP256K1_ORDER = int(
     "BFD25E8CD0364141", 16)
 
 
+@functools.lru_cache(maxsize=8192)
+def _pubkey_bytes_possible(element: bytes) -> bool:
+    """`_pubkey_form_possible` on known bytes, once per key.
+
+    Round 210: the compressed form costs a Legendre
+    exponentiation, and the false-result simulation re-reads
+    the keys after every multisig, so one presented script
+    asked the same key thousands of times -- measured 6,666
+    exponentiations, the larger part of a 0.7 s-CPU input a
+    transaction can carry hundreds of.  Whether bytes name a
+    point is a fact about the bytes, so it is remembered,
+    bounded; a key never seen costs what it always did.
+    """
+    prime = _SECP256K1_FIELD_PRIME
+    if len(element) == 33 and element[0] in (0x02, 0x03):
+        x = int.from_bytes(element[1:], "big")
+        return x < prime and pow(
+            (pow(x, 3, prime) + 7) % prime,
+            (prime - 1) // 2, prime) == 1
+    if len(element) == 65 and element[0] in (0x04, 0x06, 0x07):
+        x = int.from_bytes(element[1:33], "big")
+        y = int.from_bytes(element[33:], "big")
+        if element[0] in (0x06, 0x07) and (
+                (y & 1) != (element[0] & 1)):
+            return False
+        return (x < prime and y < prime
+                and (y * y - pow(x, 3, prime) - 7) % prime == 0)
+    return False
+
+
 def _pubkey_form_possible(element) -> bool:
     """Could this element be a public key that verifies?
 
@@ -3370,21 +3401,7 @@ def _pubkey_form_possible(element) -> bool:
     """
     if element is None:
         return True
-    prime = _SECP256K1_FIELD_PRIME
-    if len(element) == 33 and element[0] in (0x02, 0x03):
-        x = int.from_bytes(element[1:], "big")
-        return x < prime and pow(
-            (pow(x, 3, prime) + 7) % prime,
-            (prime - 1) // 2, prime) == 1
-    if len(element) == 65 and element[0] in (0x04, 0x06, 0x07):
-        x = int.from_bytes(element[1:33], "big")
-        y = int.from_bytes(element[33:], "big")
-        if element[0] in (0x06, 0x07) and (
-                (y & 1) != (element[0] & 1)):
-            return False
-        return (x < prime and y < prime
-                and (y * y - pow(x, 3, prime) - 7) % prime == 0)
-    return False
+    return _pubkey_bytes_possible(element)
 
 
 def _signature_form_possible(element) -> bool:
@@ -7906,7 +7923,7 @@ def _known_stack_step(opcode: int, pushed, main: list,
                       tx_version=None, tx_locktime=None,
                       input_sequence=None,
                       sighash_single_bug: bool = False,
-                      false_result_fails: bool = False):
+                      false_result_fails=False):
     """Apply one necessarily-executed opcode to the known stacks.
 
     `main` / `alt` hold known elements as bytes and unknown
@@ -8341,10 +8358,23 @@ def _known_stack_step(opcode: int, pushed, main: list,
                 # because its false result can be
                 # negated and the later slot may
                 # never be encoding-checked.
+                # Round 210: the lookahead may arrive as a
+                # callable, and is asked only where its answer
+                # can change a slot -- strict DER enforced and
+                # a known non-empty non-DER signature past the
+                # first.  It used to be simulated for every
+                # plain multisig, 0-of-0 forms included, whose
+                # slots no answer could widen.  Same slots,
+                # same refusal, either way.
                 dersig_slots = (
                     signatures
                     if opcode == _OP_CHECKMULTISIGVERIFY
-                    or false_result_fails
+                    or (dersig_enforced
+                        and any(sig and not _strict_der_signature(sig)
+                                for sig in signatures[1:])
+                        and (false_result_fails()
+                             if callable(false_result_fails)
+                             else false_result_fails))
                     else signatures[:1])
                 for slot, sig in enumerate(dersig_slots):
                     if (dersig_enforced and sig
@@ -8662,6 +8692,60 @@ def _nested_witness_sigop_count(txin: dict) -> int:
     return 0
 
 
+def _script_within_ops_cap(script: bytes) -> bytes:
+    """The script up to its 202nd non-push operation (round 210).
+
+    The main reading refuses that operation the moment it reaches
+    it, but the false-result simulation a plain OP_CHECKMULTISIG
+    triggers (`_false_result_fails`, rounds 75-86) followed the
+    bytes after the form with no operation budget at all -- so
+    every multisig before the cap re-simulated a tail no
+    interpreter would ever execute, forks and all.  Measured: a
+    7,550-byte scriptSig of 100 0-of-0 multisigs before 150
+    unknown-result conditionals cost 6.3 s of CPU in that one
+    input, and nine such inputs fit a transaction's sigop and
+    weight budgets, near a minute of CPU for one presented anchor
+    whose branch had not even been read yet.  The simulation now
+    sees only the prefix the cap allows, counted exactly as the
+    main reading counts (every opcode above OP_16, push payloads
+    never, a truncated push ending the count where the main
+    reading refuses it).
+
+    No verdict moves.  A script inside the cap is handed over
+    whole, byte for byte.  A script past it is refused by the
+    main reading whatever the simulation says, and a prefix can
+    only lose a false-result claim, never invent one: the
+    simulation is deterministic, a fork that fails inside the
+    prefix fails in the whole, and one that runs off the prefix
+    claims nothing.  The one thing that can change is which
+    refusal a script carrying two violations is refused with --
+    the operation cap it certainly busts, rather than a signature
+    slot read out of bytes past that cap.
+    """
+    ops = 0
+    pos = 0
+    while pos < len(script):
+        opcode = script[pos]
+        pos += 1
+        if 0x01 <= opcode <= 0x4B:  # direct push
+            pos += opcode
+            if pos > len(script):
+                break
+        elif opcode in (0x4C, 0x4D, 0x4E):  # PUSHDATA1/2/4
+            width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[opcode]
+            if pos + width > len(script):
+                break
+            pos += width + int.from_bytes(
+                script[pos:pos + width], "little")
+            if pos > len(script):
+                break
+        elif opcode > _OP_16:
+            ops += 1
+            if ops > _MAX_OPS_PER_SCRIPT:
+                return script[:pos - 1]
+    return script
+
+
 def _script_sig_limit_violation(
         script: bytes,
         nulldummy_enforced: bool = False,
@@ -8818,6 +8902,9 @@ def _script_sig_limit_violation(
     if len(script) > _MAX_SCRIPT_SIZE:
         return (f"is {len(script)} bytes, past the "
                 f"{_MAX_SCRIPT_SIZE}-byte script size limit")
+    # Round 210: the false-result lookahead sees only the
+    # prefix the operation cap allows (see the helper).
+    simulated = _script_within_ops_cap(script)
     ops = 0
     conditional_depth = 0
     # Round 72: a witnessScript starts from the witness
@@ -9092,9 +9179,10 @@ def _script_sig_limit_violation(
                     # false result refuses the result
                     # an unreached later slot leaves.
                     false_result_fails=(
-                        opcode == _OP_CHECKMULTISIG
-                        and _false_result_fails(
-                            script, pos)))
+                        (lambda at=pos: _false_result_fails(
+                            simulated, at))
+                        if opcode == _OP_CHECKMULTISIG
+                        else False))
                 if violation:
                     return violation
                 if not still_known:

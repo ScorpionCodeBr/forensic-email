@@ -114,6 +114,7 @@ Exit codes: 0 = verified, 1 = rejected (JSON verdict on stdout),
 2 = verifier-configuration / usage error (no verdict).
 """
 
+import bisect
 import json
 import sys
 from pathlib import Path
@@ -220,8 +221,178 @@ def _chain_profile(headers, checkpoint, chain_name, pow_limit_bits):
     return pow_limit_bits, pow_max_target
 
 
+class _HeaderIndex:
+    """The verifier's own headers, read once per verification.
+
+    Round 210.  Attestations are presenter text -- a fork entry
+    in a 64 KiB proof is some eleven bytes, and calendar entries
+    in a receipt are not counted at all -- but every Bitcoin
+    attestation used to re-read the verifier's whole header file
+    (the height set, a sort, three chain checks each scanning
+    the list whole before scoping it, then the header and median
+    lookups) and re-hash its whole checkpoint span.  Measured in
+    CPU seconds on a shared machine: 200 identical attestations
+    over a 1,897-header span cost 8.6 s, 200 distinct heights
+    4.6 s, and 50 attestations at a small span beside 101,901
+    own headers 7.4 s -- the presenter chose the multiplier, the
+    verifier's own file chose the rest, and a proof inside the
+    cap carries thousands of attestations.
+
+    So the file is indexed once, coverage is a bisection, the
+    chain checks are handed only the headers they can read (the
+    span, the eleven predecessors the chain check's median
+    windows reach, and a difficulty boundary's period start),
+    and a check that has passed over a span is not run again
+    over any span inside it.  `verify_signed_bundle` also names
+    the union of the covered spans it is about to judge -- every
+    span contains the checkpoint, so the union is one span --
+    and that union is tried first: when it passes, each span
+    inside it passes, because the chain, work and schedule
+    checks judge headers and neighbours, and a sub-span's first
+    header was judged against the same predecessor either way;
+    when it fails, nothing is concluded and the exact span runs,
+    so a configuration error still names the span and the header
+    it always named.  Headers that are not one strictly
+    ascending list of integer heights -- the form the chain
+    checks refuse whole -- are handed over whole, exactly as
+    before, so their refusal is theirs to word.
+    """
+
+    def __init__(self, headers):
+        self.headers = headers
+        self.heights = {h["height"] for h in headers
+                        if isinstance(h, dict)
+                        and isinstance(h.get("height"), int)}
+        self.well_formed = all(
+            isinstance(h, dict)
+            and isinstance(h.get("height"), int)
+            and not isinstance(h["height"], bool)
+            for h in headers) and all(
+            headers[i]["height"] < headers[i + 1]["height"]
+            for i in range(len(headers) - 1))
+        self.sorted_heights = ([h["height"] for h in headers]
+                               if self.well_formed else [])
+        self.by_height = ({h["height"]: h for h in headers}
+                          if self.well_formed else {})
+        self.union = None       # covered spans, named by the caller
+        self._union_tried = set()
+        self._exact = {}        # (label, from, through) -> (ok, why)
+        self._passed = {}       # label -> [(from, through, why)]
+
+    def first_missing(self, span_from, span_through):
+        """The first height of the span not held, or None."""
+        if not self.well_formed:
+            present = sorted(h for h in self.heights
+                             if span_from <= h <= span_through)
+            expected = span_from
+            for held in present:
+                if held != expected:
+                    break
+                expected += 1
+            return expected if expected <= span_through else None
+        lo = bisect.bisect_left(self.sorted_heights, span_from)
+        hi = bisect.bisect_right(self.sorted_heights, span_through)
+        if hi - lo == span_through - span_from + 1:
+            return None
+        # Heights are unique and ascending, so the held prefix
+        # of the span is exactly where height == span_from + i;
+        # bisect that instead of walking a span a presenter can
+        # ask about thousands of times.
+        low, high = 0, hi - lo
+        while low < high:
+            mid = (low + high) // 2
+            if self.sorted_heights[lo + mid] == span_from + mid:
+                low = mid + 1
+            else:
+                high = mid
+        return span_from + low
+
+    def window(self, first, last):
+        """The held headers in [first, last], or the whole list
+        when it is not well formed and only the original reading
+        may judge it."""
+        if not self.well_formed:
+            return self.headers
+        lo = bisect.bisect_left(self.sorted_heights, first)
+        hi = bisect.bisect_right(self.sorted_heights, last)
+        return self.headers[lo:hi]
+
+    def _relevant(self, span_from, span_through):
+        if not self.well_formed:
+            return self.headers
+        picked = {h["height"]: h for h in
+                  self.window(span_from - 11, span_through)}
+        for boundary in _boundary_heights(span_from, span_through):
+            start = boundary - DIFFICULTY_ADJUSTMENT_INTERVAL
+            if start in self.by_height:
+                picked[start] = self.by_height[start]
+        return [picked[h] for h in sorted(picked)]
+
+    def check(self, label, run, span_from, span_through):
+        """One chain check over a span, once.  `run` takes the
+        header list and the span and returns (ok, why), the
+        merkle_demo checks' own shape."""
+        for first, last, why in self._passed.get(label, ()):
+            if first <= span_from and span_through <= last:
+                return True, why
+        if (self.union is not None and label not in self._union_tried
+                and self.union != (span_from, span_through)
+                and self.union[0] <= span_from
+                and span_through <= self.union[1]):
+            self._union_tried.add(label)
+            ok, why = self._run_exact(label, run, *self.union)
+            if ok:
+                return True, why
+            # A failed union concludes nothing about this span:
+            # the bad header may sit in another attestation's
+            # span, and the exact run below words any refusal.
+        return self._run_exact(label, run, span_from, span_through)
+
+    def _run_exact(self, label, run, span_from, span_through):
+        key = (label, span_from, span_through)
+        if key not in self._exact:
+            ok, why = run(self._relevant(span_from, span_through),
+                          span_from, span_through)
+            self._exact[key] = (ok, why)
+            if ok:
+                self._passed.setdefault(label, []).append(
+                    (span_from, span_through, why))
+        return self._exact[key]
+
+
+def _boundary_heights(span_from, span_through):
+    """Difficulty boundaries inside a span, by arithmetic.
+
+    The same heights the round-205 scan of the whole span found
+    (positive multiples of the interval), without walking a
+    span whose length the presenter's height chose.
+    """
+    interval = DIFFICULTY_ADJUSTMENT_INTERVAL
+    first = max(interval,
+                (span_from + interval - 1) // interval * interval)
+    return range(first, span_through + 1, interval)
+
+
+def _attestation_span(height, checkpoint):
+    relied_from = height - _HEADERS_BEFORE
+    return (relied_from, min(checkpoint[0], relied_from),
+            max(checkpoint[0], height + _CONFIRMATIONS))
+
+
+def _coverage(index, span_from, span_through):
+    """(first missing height or None, missing period starts)."""
+    missing = index.first_missing(span_from, span_through)
+    if missing is not None:
+        return missing, []
+    return None, [
+        h - DIFFICULTY_ADJUSTMENT_INTERVAL
+        for h in _boundary_heights(span_from, span_through)
+        if h - DIFFICULTY_ADJUSTMENT_INTERVAL not in index.heights]
+
+
 def _check_bitcoin_attestation(attestation, headers, checkpoint,
-                               pow_limit_bits, pow_max_target):
+                               pow_limit_bits, pow_max_target,
+                               index=None):
     """One Bitcoin attestation against the verifier's own headers.
 
     Returns the attestation record with ``status`` one of
@@ -246,40 +417,25 @@ def _check_bitcoin_attestation(attestation, headers, checkpoint,
             "verifier headers, checkpoint and chain were supplied, "
             "so no time is proved"))
         return record
-    relied_from = height - _HEADERS_BEFORE
-    relied_through = height + _CONFIRMATIONS
-    span_from = min(checkpoint[0], relied_from)
-    span_through = max(checkpoint[0], relied_through)
-    heights = {h["height"] for h in headers
-               if isinstance(h, dict)
-               and isinstance(h.get("height"), int)}
+    relied_from, span_from, span_through = _attestation_span(
+        height, checkpoint)
+    if index is None:
+        index = _HeaderIndex(headers)
     # Coverage is measured against the headers actually held,
     # never by walking the span (adversarial code audit,
     # 2026-12-17): the attestation height is presenter-written
     # varuint, up to 2**64, and range(span_from, span_through)
     # over a height of 10**12 hung the verifier on a receipt of
-    # a few hundred bytes.  The first missing height is found
-    # from the sorted heights in hand, so the work is bounded by
-    # the verifier's own header file, and the boundary scan below
-    # runs only on a span those headers fully cover.
-    present = sorted(h for h in heights
-                     if span_from <= h <= span_through)
-    missing = []
-    expected = span_from
-    for held in present:
-        if held != expected:
-            break
-        expected += 1
-    if expected <= span_through:
-        missing = [expected]
-    # A difficulty boundary inside the span is checkable only with
+    # a few hundred bytes.  Round 210 finds the first missing
+    # height by bisection and the boundaries by arithmetic, so
+    # asking thousands of times costs thousands of bisections,
+    # not thousands of walks over the verifier's own file.  A
+    # difficulty boundary inside the span is checkable only with
     # the previous period's first block; without it the schedule
     # is uncheckable, which is coverage, not a false attestation.
-    period_starts = [] if missing else [
-        h - DIFFICULTY_ADJUSTMENT_INTERVAL
-        for h in range(span_from, span_through + 1)
-        if h > 0 and h % DIFFICULTY_ADJUSTMENT_INTERVAL == 0
-        and h - DIFFICULTY_ADJUSTMENT_INTERVAL not in heights]
+    missing_height, period_starts = _coverage(
+        index, span_from, span_through)
+    missing = [] if missing_height is None else [missing_height]
     if relied_from < 0 or missing or period_starts:
         if relied_from < 0:
             why = (f"height {height} has no {_HEADERS_BEFORE}-block "
@@ -303,32 +459,35 @@ def _check_bitcoin_attestation(attestation, headers, checkpoint,
             "extend the header file and check again"))
         return record
 
-    for label, check in (
-            ("header chain", lambda: verify_header_chain(
-                headers, from_height=span_from,
-                through_height=span_through)),
-            ("proof of work", lambda: verify_header_pow(
-                headers, pow_max_target, from_height=span_from,
-                through_height=span_through)),
-            ("difficulty schedule", lambda: verify_difficulty_schedule(
-                headers, from_height=span_from,
-                through_height=span_through,
-                pow_limit_bits=pow_limit_bits))):
-        checked_ok, why = check()
+    for label, run in (
+            ("header chain", lambda held, first, last:
+                verify_header_chain(held, from_height=first,
+                                    through_height=last)),
+            ("proof of work", lambda held, first, last:
+                verify_header_pow(held, pow_max_target,
+                                  from_height=first,
+                                  through_height=last)),
+            ("difficulty schedule", lambda held, first, last:
+                verify_difficulty_schedule(
+                    held, from_height=first, through_height=last,
+                    pow_limit_bits=pow_limit_bits))):
+        checked_ok, why = index.check(label, run, span_from,
+                                      span_through)
         if not checked_ok:
             raise VerifierConfigError(
                 f"the verifier's own headers fail the {label} "
                 f"check over {span_from}..{span_through}: {why}; "
                 "fix the header file or the chain profile -- this "
                 "is no verdict about the bundle")
-    checkpoint_header = header_at(headers, checkpoint[0])
+    checkpoint_header = header_at(
+        index.window(checkpoint[0], checkpoint[0]), checkpoint[0])
     if checkpoint_header["hash"] != checkpoint[1]:
         raise VerifierConfigError(
             f"the verifier's own header at the checkpoint height "
             f"{checkpoint[0]} does not hash to the checkpoint "
             "hash; the header file and the checkpoint are not the "
             "same chain")
-    header = header_at(headers, height)
+    header = header_at(index.window(height, height), height)
     if not ots_anchor.merkle_root_matches_header(
             attestation["commitment_hex"], header["header_bytes"]):
         record.update(status="false", reason=(
@@ -349,8 +508,11 @@ def _check_bitcoin_attestation(attestation, headers, checkpoint,
         status="checked",
         block_hash_hex=header["hash"].hex(),
         block_time_unix=header["time"],
-        median_time_past_unix=median_time_past(headers, height),
-        delayed_anchor_time_unix=anchor_time(headers, height),
+        median_time_past_unix=median_time_past(
+            index.window(height - 10, height), height),
+        delayed_anchor_time_unix=anchor_time(
+            index.window(height + _CONFIRMATIONS - 10,
+                         height + _CONFIRMATIONS), height),
         confirmations_in_own_headers=confirmations,
         header_chain_checked=True, header_pow_checked=True,
         difficulty_schedule_checked=True, checkpoint_checked=True,
@@ -513,7 +675,27 @@ def verify_signed_bundle(message_path, bundle_path, *,
             return verdict
         # Every attestation, judged from replayed proof bytes only:
         # a receipt edited to claim "anchored" gains nothing, here
-        # or in ots_anchor.status.
+        # or in ots_anchor.status.  Round 210: the own headers are
+        # indexed once for the whole receipt, and the union of the
+        # covered checkpoint spans is named up front, so thousands
+        # of forked attestations cost one chain reading, not one
+        # per fork (see _HeaderIndex; a failed union concludes
+        # nothing and each exact span still words its own refusal).
+        index = _HeaderIndex(headers) if headers is not None else None
+        if index is not None:
+            covered = []
+            for calendar in receipt_verdict["calendars"]:
+                for attestation in calendar["attestations"]:
+                    if attestation["type"] != "bitcoin":
+                        continue
+                    relied, first, last = _attestation_span(
+                        attestation["height"], checkpoint)
+                    missing, starts = _coverage(index, first, last)
+                    if relied >= 0 and missing is None and not starts:
+                        covered.append((first, last))
+            if covered:
+                index.union = (min(first for first, _ in covered),
+                               max(last for _, last in covered))
         records = []
         for calendar in receipt_verdict["calendars"]:
             for attestation in calendar["attestations"]:
@@ -522,7 +704,7 @@ def verify_signed_bundle(message_path, bundle_path, *,
                 if attestation["type"] == "bitcoin":
                     records.append(_check_bitcoin_attestation(
                         attestation, headers, checkpoint,
-                        pow_limit_bits, pow_max_target))
+                        pow_limit_bits, pow_max_target, index=index))
                 elif attestation["type"] == "pending":
                     records.append({
                         "type": "pending",
