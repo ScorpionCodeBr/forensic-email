@@ -29,8 +29,9 @@ signed exactly this canonical content.  What it does not prove,
 and no output of this tool will claim: which *person* held the key
 (possession is not identity), that the message was ever sent or
 received, or that the From header tells the truth.  Time is the
-careful one.  Without an anchor the bundle's clock claim is only
-the signer's clock.  ``anchor`` submits the signature-bound leaf
+careful one.  Without an anchor the date written in the bundle
+proves nothing: it is not signed, anyone holding the file can
+change it, and at most it was the signer's clock.  ``anchor`` submits the signature-bound leaf
 ``SHA-256(digest || signature)`` -- 32 bytes, the ARCHITECTURE.md
 section 5.1 leaf, deliberately not the raw digest, because a raw
 hash anchored today could be signed later with a key obtained
@@ -221,6 +222,40 @@ def _read_file(path, what) -> bytes:
                        f"{exc.strerror or exc}") from None
 
 
+def _refuse_if_same_file(out, protected) -> None:
+    """An output never destroys one of its own inputs (round 211).
+
+    ``sign --force --out <the key>`` used to exit 0 with the
+    private key replaced by a bundle -- the one file with no
+    recovery, gone to a typo that --force was supposed to make
+    safe to type.  Same for the message, and for the bundle an
+    anchor or an upgrade was about to write beside.  Identity,
+    not spelling: ``os.path.samefile`` when both exist (so a
+    hardlink, a symlink and a case-insensitive filesystem's
+    other spelling are the same file), resolved paths otherwise.
+    --force does not override this; nothing here is a preference
+    a flag should be able to waive.  Honest limit: this is a
+    check before the write, not a lock -- a path swapped between
+    the two by another process is the operating system's race,
+    not something a sentence can close.
+    """
+    out = Path(out)
+    for path, what in protected:
+        path = Path(path)
+        try:
+            same = (os.path.samefile(out, path)
+                    if out.exists() and path.exists()
+                    else out.resolve() == path.resolve())
+        except OSError:
+            same = out.resolve() == path.resolve()
+        if same:
+            raise CliError(
+                f"refusing to write {out}: it is the same file as "
+                f"the {what} ({path}), and writing there would "
+                "destroy it. --force does not override this. "
+                "Give the output a different file.")
+
+
 def _read_json(path, what, raw=None):
     text = _read_file(path, what) if raw is None else raw
     try:
@@ -261,6 +296,20 @@ def _key_from_bytes(raw, source):
 
 
 def _load_key(path):
+    if not Path(path).exists():
+        # A usage error with the next step in it, never a verdict
+        # word (round 211): nothing was verified or signed, and
+        # the person needs to know what losing a key does and
+        # does not end.
+        raise CliError(
+            f"key file not found: {path}. If the file is "
+            "somewhere else, point --key at it. If it is lost, "
+            "there is no recovery -- nobody can give it back -- "
+            "but everything already signed with it stays "
+            "verifiable. cronohash.py keygen makes a new key for "
+            "future signatures; a new key is a different key "
+            "identity, with a different fingerprint, not the "
+            "old key back.")
     return _key_from_bytes(_read_file(path, "key file"), path)
 
 
@@ -424,6 +473,8 @@ def command_sign(args) -> int:
             datetime.timezone.utc).isoformat(timespec="seconds"),
         "summary": summary,
     }
+    _refuse_if_same_file(out, [(args.key, "private key file"),
+                               (args.message, "message")])
     if out.exists() and not args.force:
         raise CliError(f"{out} already exists. Use --out for "
                        "another name, or --force to replace it.")
@@ -649,6 +700,7 @@ def command_anchor(args) -> int:
     _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
     commitment = bind_signature(digest, signature)
     out = Path(args.out) if args.out else default_anchor_path(args.bundle)
+    _refuse_if_same_file(out, [(args.bundle, "bundle")])
     if out.exists() and not args.force:
         raise CliError(f"{out} already exists. Run anchor-upgrade to "
                        "advance that receipt, or --force to submit "
@@ -708,6 +760,7 @@ def command_anchor_upgrade(args) -> int:
     _bundle, digest, signature = _checked_bundle_for_anchor(args.bundle)
     path = (Path(args.anchor) if args.anchor
             else default_anchor_path(args.bundle))
+    _refuse_if_same_file(path, [(args.bundle, "bundle")])
     if not path.exists():
         raise CliError(f"no anchor receipt at {path}. Run "
                        f"cronohash.py anchor {args.bundle} first.")
@@ -754,6 +807,55 @@ def command_anchor_upgrade(args) -> int:
     return 0
 
 
+def _bundle_usage_error(raw, path):
+    """Why ``raw`` is plainly not a bundle, or None (round 211).
+
+    Only consulted after the strict reader has already refused,
+    so an honest bundle pays nothing and no second reading ever
+    decides a verdict: this only chooses the words and the exit
+    code of a refusal that already happened.  A file that is not
+    JSON at all (the .eml given twice, a truncated copy), a key,
+    a receipt, or JSON of some other format is a usage error --
+    nothing was verified, and saying FAILED would spend verdict
+    vocabulary on a swapped file.  Anything that does claim to
+    be this bundle format stays FAILED, duplicate keys and an
+    edited clock claim included: a presenter cannot launder a
+    broken exhibit into a usage error by breaking it further,
+    short of making it stop claiming to be a bundle at all, in
+    which case there is no exhibit left to judge.
+    """
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        return None        # hostile nesting: the strict refusal stands
+    except (ValueError, UnicodeDecodeError):
+        return (f"{path} is not valid JSON, so it is not a proof "
+                "bundle and nothing was verified. The bundle is "
+                "the .cronohash.json file written beside the "
+                "message at signing; the two files may have been "
+                "swapped, or this copy may be truncated.")
+    if not isinstance(data, dict):
+        return (f"{path} is JSON but not a proof bundle (a bundle "
+                "is one JSON object), so nothing was verified.")
+    fmt = data.get("format")
+    if fmt == KEY_FORMAT:
+        return (f"{path} is a private key file, not a proof "
+                "bundle. Send it to nobody; verification needs "
+                "the .cronohash.json bundle and never the key. "
+                "Nothing was verified.")
+    if fmt == ANCHOR_FORMAT:
+        return (f"{path} is an anchor receipt, not the proof "
+                "bundle. Give the .cronohash.json bundle here; "
+                "the receipt beside it is read on its own, or "
+                "name it with --anchor. Nothing was verified.")
+    if fmt != BUNDLE_FORMAT:
+        return (f"{path} is not a {BUNDLE_FORMAT} bundle, so "
+                "nothing was verified. Check that this is the "
+                ".cronohash.json file that travels with the "
+                "message.")
+    return None
+
+
 def command_verify(args) -> int:
     raw = _read_file(args.message, "message")
     # Read once (round 208): missing is an input error, raised
@@ -763,10 +865,30 @@ def command_verify(args) -> int:
     # the reads was not the one whose presence was established,
     # and a large hostile bundle was loaded twice over.
     bundle_raw = _read_file(args.bundle, "bundle")
+    if raw.lstrip()[:1] == b"{":
+        # The detectable swap the other way round: a bundle (or a
+        # key) where the message goes.  Cheap byte check first, so
+        # an ordinary .eml never pays for a JSON parse.
+        try:
+            presented = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            presented = None
+        if isinstance(presented, dict) and presented.get(
+                "format") in (BUNDLE_FORMAT, KEY_FORMAT,
+                              ANCHOR_FORMAT):
+            raise CliError(
+                f"{args.message} is a {presented['format']} file, "
+                "not an e-mail; the files look swapped. Order is: "
+                "cronohash.py verify <message.eml> "
+                "<message.eml.cronohash.json>. Nothing was "
+                "verified.")
     try:
         bundle = load_bundle(args.bundle, bundle_raw)
         digest, salt, public, signature = bundle_crypto(bundle)
     except CliError as exc:
+        usage = _bundle_usage_error(bundle_raw, args.bundle)
+        if usage is not None:
+            raise CliError(usage) from None
         print(f"FAILED: {exc}")
         return 1
     hash_format = bundle["hash_format"]
@@ -870,16 +992,19 @@ def command_verify(args) -> int:
     print("  - Which person held the key. Possession is not "
           "identity; a copied or stolen key signs just as well.")
     if anchor is None:
-        print(f"  - When it was signed. The bundle claims "
-              f"{bundle['signer_clock_claim_utc']}, but that is only "
-              "the signer's clock; without a public anchor there is "
+        print(f"  - When it was signed. The bundle carries the "
+              f"written date {bundle['signer_clock_claim_utc']}, "
+              "but that date is NOT signed: anyone holding the "
+              "file can change it, and at most it was the "
+              "signer's clock. Without a public anchor there is "
               "no proof of time. cronohash.py anchor is the opt-in "
               "step that starts one.")
     elif anchor[2]["state"] == "pending":
         print("  - When it was signed. A pending calendar promise is "
-              "not proof of time, and the bundle's "
-              f"{bundle['signer_clock_claim_utc']} is still only the "
-              "signer's clock.")
+              "not proof of time, and the date written in the "
+              f"bundle, {bundle['signer_clock_claim_utc']}, is NOT "
+              "signed: anyone holding the file can change it, and "
+              "at most it was the signer's clock.")
     else:
         print("  - When it was signed, yet. The attestation above is "
               "unchecked against any header here; after a verifier "
@@ -888,6 +1013,11 @@ def command_verify(args) -> int:
               "the instant of signing.")
     print("  - That the message was sent or received, or that "
           "the From header tells the truth.")
+    print("  - That the other headers are the original ones. The "
+          "covered set is from, to, cc, date, subject and the "
+          "conversation identifiers; headers outside it -- "
+          "Reply-To, Bcc, transport headers, X- fields -- may "
+          "have been added or changed afterwards.")
     return 0
 
 

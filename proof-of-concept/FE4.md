@@ -267,8 +267,9 @@ not bound.
 What a passing verification proves: **whoever held the private key signed
 exactly this canonical content.** What it does not prove, printed with
 every verdict: which person held the key (possession is not identity; a
-copied key signs just as well), when it was signed (the bundle's clock
-claim is only the signer's clock — time needs a public anchor), that the
+copied key signs just as well), when it was signed (the date written in
+the bundle is *not signed* — anyone holding the file can change it, and at
+most it was the signer's clock; time needs a public anchor), that the
 message was sent or received, or that `From` tells the truth.
 
 ## Anchoring it, if you choose (v1.1.0)

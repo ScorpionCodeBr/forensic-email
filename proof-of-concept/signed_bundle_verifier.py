@@ -643,9 +643,10 @@ def verify_signed_bundle(message_path, bundle_path, *,
             path = None
     if path is None:
         verdict["not_proved"].append(
-            "when it was signed: the bundle's clock claim is only "
-            "the signer's clock, and without an anchor there is no "
-            "proof of time")
+            "when it was signed: the date written in the bundle "
+            "is not signed -- anyone holding the file can change "
+            "it, and at most it was the signer's clock -- and "
+            "without an anchor there is no proof of time")
     else:
         try:
             _receipt, receipt_verdict = cronohash.load_anchor(
@@ -755,7 +756,9 @@ def verify_signed_bundle(message_path, bundle_path, *,
                 "carries no freshness commitment, so the content "
                 "may have existed any time before that block; this "
                 "is not the section-8 issuance window, and the "
-                "signer's clock claim stays unproved")
+                "unsigned date written in the bundle stays "
+                "unproved -- anyone holding the file can change "
+                "it")
         elif state == "pending":
             verdict["not_proved"].append(
                 "when it was signed: a pending calendar promise is "

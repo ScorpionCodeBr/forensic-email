@@ -41,7 +41,7 @@ No seu programa de e-mail, abra a mensagem e procure **“salvar como”**, **�
 
 ## O que uma assinatura prova — e o que não prova
 
-Prova que **quem tinha a chave assinou exatamente aquele conteúdo**. Não prova **qual pessoa** tinha a chave (posse não é identidade), não prova que o e-mail foi enviado ou recebido, não prova que o conteúdo é verdadeiro e, sozinha, não prova **quando** — a data no pacote é o relógio de quem assinou.
+Prova que **quem tinha a chave assinou exatamente aquele conteúdo**. Não prova **qual pessoa** tinha a chave (posse não é identidade), não prova que o e-mail foi enviado ou recebido, não prova que o conteúdo é verdadeiro e, sozinha, não prova **quando** — a data escrita no pacote não é assinada, qualquer pessoa com o arquivo pode mudá-la, e no máximo ela foi o relógio de quem assinou. Cabeçalhos fora dos principais cobertos (por exemplo Reply-To, Bcc, os de transporte e campos X-) também podem ter sido acrescentados ou mudados depois.
 
 Mesmo quando o recibo de tempo chega a um bloco público, esta janela não confere o cabeçalho desse bloco, então não declara tempo provado. Essa conferência existe no verificador técnico do projeto, com cabeçalhos obtidos pelo próprio verificador, e o resultado dela é sempre uma **janela** (“existia no máximo até aquele bloco”), nunca o instante da assinatura.
 
@@ -54,4 +54,5 @@ Isso prova que aqueles dois arquivos não combinam — não prova fraude, nem qu
 - Este programa é uma prova de conceito séria, não um produto auditado: não houve auditoria independente do código, nem adoção por provedor nenhum.
 - A chave não tem senha. A proteção dela é onde você a guarda.
 - Alguns e-mails são recusados de propósito — os que programas diferentes mostrariam de jeitos diferentes. Recusar é melhor que assinar uma ambiguidade. A tela diz o motivo em português e guarda o detalhe técnico exato, dobrado.
+- Esta janela aceita arquivos de até 25 MB; a linha de comando do projeto (`cronohash.py`) não tem esse teto.
 - Nada aqui conserta o passado: e-mail antigo sem assinatura continua sem esta prova.

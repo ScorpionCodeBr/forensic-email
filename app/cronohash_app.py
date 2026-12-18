@@ -536,7 +536,9 @@ def _file(payload, field, required=True):
         return b"", ""
     try:
         raw = base64.b64decode(item.get("data", ""), validate=True)
-    except (binascii.Error, ValueError, AttributeError):
+    except (binascii.Error, ValueError, AttributeError, TypeError):
+        # TypeError (round 211): data as 123, null or a list is a
+        # broken upload with a sentence, not a 500 "unexpected".
         raise AppError("upload_broken") from None
     if len(raw) > MAX_FILE:
         raise AppError("too_big")
