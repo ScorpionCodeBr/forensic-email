@@ -119,6 +119,7 @@ main{padding:28px 20px 60px}.columns{grid-template-columns:1fr}h1{font-size:29px
     <button id="lang-en" aria-pressed="false">English</button>
   </div>
   <p class="rail-foot" data-i="rail_foot"></p>
+  <p class="rail-foot" style="margin-top:10px">CronoHash __CRONOHASH_VERSION__</p>
 </aside>
 <main id="main"></main>
 </div>
@@ -728,8 +729,10 @@ async function busy(id,fn){S.busy=id;render();
  S.busy="";render()}
 
 const FILES={
- "s-email":async f=>{S.sign.email=f;S.sign.result=null;S.sign.err=null;
+ "s-email":async f=>{S.sign.result=null;S.sign.err=null;
    const r=await api("inspect",{email:f});
+   /* a refused file never sits in the green "chosen" box */
+   S.sign.email=r.ok?f:null;
    S.sign.inspect=r.ok?r:null; S.sign.inspectErr=r.ok?null:r},
  "s-key":async f=>{const r=await api("key-info",{key:f});
    if(r.ok){S.sign.keyFile=f;S.sign.keyInfo=r;S.sign.keyErr=null}
@@ -737,9 +740,10 @@ const FILES={
  "v-email":f=>{S.verify.email=f;S.verify.result=null;S.verify.err=null},
  "v-bundle":f=>{S.verify.bundle=f;S.verify.result=null;S.verify.err=null},
  "v-anchor":f=>{S.verify.anchor=f;S.verify.result=null},
- "t-bundle":async f=>{S.time.bundle=f;S.time.submitted=null;S.time.status=null;
+ "t-bundle":async f=>{S.time.submitted=null;S.time.status=null;
    S.time.upgraded=null;S.time.consent=false;
    const r=await api("anchor-preview",{bundle:f});
+   S.time.bundle=r.ok?f:null;
    S.time.preview=r.ok?r:null; S.time.err=r.ok?null:r},
  "t-receipt":f=>{S.time.receipt=f;S.time.status=null;S.time.upgraded=null;S.time.statusErr=null},
 };

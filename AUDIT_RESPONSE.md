@@ -153,3 +153,23 @@ bound and no rendering was. Still: no Windows installer (the app
 runs with `python3 app/cronohash_app.py`), no live section-8
 anchor, no live signed sidecar, no adoption, no independent
 review of the code. 466 tests at v1.5.0.
+
+## Update, v1.6.0 (2026-12-17, round 207): the app installs on Windows
+
+The paragraphs above are kept as written; their one stale
+sentence is the missing installer. Round 207 built it on the
+pipeline already proven by the sibling projects: an unsigned
+Portuguese step-by-step wizard, embedded Python pinned by
+SHA-256, a desktop icon, a windowless launcher and the exact
+same app in its own window, in `download/` with its size, hash
+and SmartScreen explanation. The exact artifact was installed
+and driven as a user under Wine in Windows 11 mode — clean
+prefix, wizard page by page, shortcut, sign, OK verdict,
+tampered and renamed failures in Portuguese, the time screen
+with nothing submitted, uninstall — and it is not yet retested
+by the author on real Windows 11, which remains the final proof.
+Formats, digests and verdicts are intact; possession of a key is
+never identity, a window never an instant, a receipt never
+delivery observed. Still: no live section-8 anchor, no live
+signed sidecar, no adoption, no independent review of the code,
+no non-technical user yet. 476 tests at v1.6.0.

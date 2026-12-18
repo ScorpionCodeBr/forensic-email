@@ -1,5 +1,5 @@
 """Document-consistency pins (v1.3.0 audit correction, v1.4.0 and
-v1.5.0 rounds).
+v1.5.0 and v1.6.0 rounds).
 
 The audit's real lesson was drift: a formula corrected in one
 document stayed copyable in another, a header was required and
@@ -149,7 +149,7 @@ def test_v140_claims_present_and_the_old_ones_gone():
     # an unsigned test leaf, never a signed or section-8 anchor; a
     # receipt attestation in a regtest lab, never delivery
     # observed; an internal audit, never an independent one; a
-    # window, never an installer.  v1.5.0 (round 203) counted
+    # window.  v1.5.0 (round 203) counted
     # mail diversity on a synthetic corpus: the caveat travels in
     # the same sentence as the number, never a percentage of real
     # mail, and HTML-only stays refused by decision.
@@ -180,7 +180,6 @@ def test_v140_claims_present_and_the_old_ones_gone():
         assert "980581" in text and "unsigned" in text
     assert "cronohash-bundle/3" in readme and "UTXO" in readme
     assert "not an independent audit" in readme
-    assert "no Windows installer" in readme
     # The synthetic caveat in the same line as every corpus count
     # in the READMEs: a number without it would read as real mail.
     for name, number, line in _lines_with("2,326"):
@@ -194,7 +193,6 @@ def test_v140_claims_present_and_the_old_ones_gone():
     pt = _text(ROOT / "README.pt-BR.md")
     assert "980581" in pt and "não assinada" in pt
     assert "não é auditoria independente" in pt
-    assert "sem instalador Windows" in pt
     assert "não é um percentual do e-mail real" in pt
     assert "só-HTML continua recusado" in pt
     # One release number: VERSION, the CLI and the app.
@@ -205,3 +203,51 @@ def test_v140_claims_present_and_the_old_ones_gone():
     assert "core.__version__" in app and "--version" in app
     # The app reaches into no private core name.
     assert not re.search(r"core\._[a-z]", app)
+
+
+def test_v160_installer_claims_and_the_download_itself():
+    # v1.6.0 (round 207) built the installer the documents used
+    # to say was missing.  The old sentences must not survive in
+    # any current document, the emulation limit travels with the
+    # claim, and the file in download/ is the file the READMEs
+    # describe -- same name, same size, same SHA-256 -- so a
+    # rebuilt installer with stale instructions fails here
+    # instead of on a person's machine.
+    banned = [
+        "no Windows installer",
+        "sem instalador Windows",
+        "nenhum instalador Windows",
+        "não há instalador Windows",
+        "ainda não existe instalador",
+        "a window, not an installer",
+        "uma janela, não um instalador",
+    ]
+    for needle in banned:
+        assert not list(_lines_with(needle)), needle
+    release = _text(ROOT / "VERSION").strip()
+    name = f"CronoHash-Setup-{release}.exe"
+    exe = ROOT / "download" / name
+    assert exe.is_file() and exe.read_bytes()[:2] == b"MZ"
+    digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+    checksum = _text(ROOT / "download" / (name + ".sha256")).strip()
+    assert checksum == f"{digest}  {name}"
+    readme = _text(ROOT / "README.md")
+    pt = _text(ROOT / "README.pt-BR.md")
+    for text in (readme, pt, _text(ROOT / "app" / "README.md")):
+        assert name in text and digest in text
+        assert "SmartScreen" in text
+    assert f"{exe.stat().st_size:,} bytes" in readme
+    assert f"{exe.stat().st_size:,}".replace(",", ".") + " bytes" in pt
+    # The limit in the same breath, in both languages, wherever
+    # the installer is offered; unsigned never dressed up.
+    assert ("tested as a user under Wine in Windows 11 mode, not "
+            "yet retested by the author on real Windows 11") in readme
+    assert ("testado como usuário no Wine em modo Windows 11; o "
+            "Windows 11 real ainda não foi retestado pelo autor") in pt
+    assert "unsigned" in readme and "sem assinatura digital" in pt
+    assert "Executar assim mesmo" in pt
+    # The ceilings survive the packaging.
+    assert "key possession is not identity" in readme
+    assert "posse de chave não é identidade" in pt
+    assert "never delivery observed" in readme
+    assert "nunca entrega observada" in pt

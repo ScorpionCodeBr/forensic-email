@@ -20,9 +20,13 @@ Run it today:
     python3 app/cronohash_app.py
 
 It opens its own window when a Chromium-family browser offers an
-app mode, and falls back to the default browser otherwise.  A
-signed Windows installer does not exist yet; app/README.md names
-that slice exactly instead of dressing this command up as one.
+app mode, and falls back to the default browser otherwise.  Since
+v1.6.0 there is also an unsigned Windows installer
+(``packaging/windows/``, the file in ``download/``): embedded
+Python, a Portuguese step-by-step wizard, a desktop icon and this
+exact app in its own window, no terminal -- tested as a user under
+Wine in Windows 11 mode, not yet retested by the author on real
+Windows 11, which app/README.md says in the same breath.
 
 Security shape, because a local server is still a server: bound to
 127.0.0.1 only, every API call must carry the per-run token in a
@@ -593,6 +597,8 @@ def make_handler(token):
                         "text/html; charset=utf-8")
                 page = (HERE / "ui.html").read_text(encoding="utf-8")
                 page = page.replace("__CRONOHASH_TOKEN__", token)
+                page = page.replace("__CRONOHASH_VERSION__",
+                                    core.__version__)
                 return self._send(200, page.encode("utf-8"),
                                   "text/html; charset=utf-8")
             if path == "/favicon.svg":
@@ -636,33 +642,64 @@ def serve(port=0, token=None):
     return server, token
 
 
-def open_own_window(url) -> bool:
-    """A Chromium-family app window when one exists: own window,
-    own name, no address bar.  False means the caller should use
-    the default browser -- said plainly, never faked."""
-    candidates = [shutil.which(n) for n in
-                  ("msedge", "chrome", "google-chrome", "chromium",
-                   "chromium-browser", "brave")]
-    if os.name == "nt":
-        for root in (os.environ.get("ProgramFiles", ""),
-                     os.environ.get("ProgramFiles(x86)", ""),
-                     os.environ.get("LocalAppData", "")):
+def own_window_command(browser, url, profile=None):
+    """The argv that opens the app as its own window.
+
+    ``--app`` is the whole point: a standalone window with no
+    address bar and no tabs -- CronoHash as software, not as a
+    website.  ``--user-data-dir`` (the installed launcher passes
+    one) gives that window a profile of its own, so everyday
+    browsing, extensions and signed-in accounts stay out of it.
+    No ``--app-id``: that flag names an already-installed web
+    app, and inventing an id would claim an installation that
+    never happened; the window takes its title and icon from
+    the page itself."""
+    command = [browser, f"--app={url}", "--window-size=1180,840",
+               "--no-first-run", "--no-default-browser-check"]
+    if profile is not None:
+        command.append(f"--user-data-dir={profile}")
+    return command
+
+
+def _app_mode_candidates(env=None, os_name=None, which=None):
+    """Chromium-family browsers that may offer an app mode.
+
+    On Windows the stock install locations come first -- the
+    browser that ships with the system is not on PATH, and its
+    64-bit build usually sits under the (x86) root for
+    historical reasons -- then anything on PATH."""
+    env = os.environ if env is None else env
+    os_name = os.name if os_name is None else os_name
+    which = shutil.which if which is None else which
+    candidates = []
+    if os_name == "nt":
+        for root in (env.get("ProgramFiles(x86)", ""),
+                     env.get("ProgramFiles", ""),
+                     env.get("LocalAppData", "")):
             if root:
                 candidates += [
                     str(Path(root) / "Microsoft/Edge/Application/msedge.exe"),
                     str(Path(root) / "Google/Chrome/Application/chrome.exe")]
-    for candidate in candidates:
+    candidates += [which(n) for n in
+                   ("msedge", "chrome", "google-chrome", "chromium",
+                    "chromium-browser", "brave")]
+    return candidates
+
+
+def open_own_window(url, profile=None) -> bool:
+    """A Chromium-family app window when one exists: own window,
+    own name, no address bar.  False means the caller should use
+    the default browser -- said plainly, never faked."""
+    for candidate in _app_mode_candidates():
         if candidate and Path(candidate).exists():
             try:
                 subprocess.Popen(
-                    [candidate, f"--app={url}",
-                     "--window-size=1180,840"],
+                    own_window_command(candidate, url, profile),
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
             except OSError:
                 continue
     return False
-
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(

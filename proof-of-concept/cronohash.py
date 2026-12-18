@@ -93,12 +93,17 @@ from production_verifier import parse_strict_json
 # UTXO set, six holes from an internal adversarial code audit
 # closed -- not an independent audit -- the live calendar Bitcoin
 # branch observed for an unsigned test leaf, and the Portuguese
-# local app in app/, no Windows installer yet); v1.5.0 counts
+# local app in app/); v1.5.0 counts
 # ordinary mail on a synthetic corpus of 2,326 messages in 36
 # classes (per-class table in the round-203 log; a synthetic
 # corpus measures the shapes it was told about, not a percentage
 # of real mail) and admits five unambiguous shapes it found
-# falsely rejected, HTML-only still refused by decision.  Minor,
+# falsely rejected, HTML-only still refused by decision; v1.6.0
+# makes that app installable on Windows (packaging/windows/, an
+# unsigned Portuguese installer with embedded Python, tested as
+# a user under Wine in Windows 11 mode and not yet retested by
+# the author on real Windows 11), formats and verdicts intact.
+# Minor,
 # not major,
 # each time:
 # FE3 hashes, FE4 digests and honest bundles and sidecars keep
@@ -107,7 +112,7 @@ from production_verifier import parse_strict_json
 # nested trust root or non-canonical nested hex stops passing,
 # which no honest bundle ever carried.  Format versions below are
 # a different thing and do not move with it.
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"

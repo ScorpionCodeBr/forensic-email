@@ -8,25 +8,60 @@ library only, no account and no network by default.
 *Manual em português: [`MANUAL.pt-BR.md`](MANUAL.pt-BR.md) — and the
 same manual is a tab inside the app.*
 
-## Run it today, without makeup
+## Install it on Windows, or run it from source
+
+**Windows:** [`../download/CronoHash-Setup-1.6.0.exe`](../download/CronoHash-Setup-1.6.0.exe)
+— 9,677,223 bytes, SHA-256 `777627358fc05b272651a58fac5cef9f5ee04ad2f6d437205cf44dcab904bbd7`
+(also in the `.sha256` beside it). A Portuguese step-by-step
+wizard, per-user, no administrator, embedded Python so nothing
+else needs installing, a **CronoHash** icon on the desktop and in
+the Start Menu, and this exact app in its own window: no
+terminal, no address to type, offline. The installer is
+**unsigned**, so SmartScreen may show a blue screen saying it
+prevented an unrecognized app from starting — "never seen this
+program", not "this is a virus", and not a safety certificate
+either; only continue (**More info** → **Run anyway**, in
+Portuguese **Mais informações** → **Executar assim mesmo**) with a
+copy from this project whose SHA-256 you checked. The limit, in
+the same breath: it was tested as a user under Wine in Windows 11 mode, not yet retested by the author on real Windows 11 —
+that retest is the final proof. Round 207
+(`../docs/research/2026-12-17-round-207-windows-installer.md`)
+records exactly what was driven: a clean prefix, the wizard
+page by page, the shortcut, signing a realistic message with an
+accented attachment, the OK verdict, a tampered value and a
+renamed attachment failing in Portuguese, the time screen with
+nothing submitted, and the uninstaller. What emulation cannot
+prove is named there too: the stock browser's app window on a
+real machine (Wine has none, so the logged default-browser
+fallback is what ran, and the page was driven in headless
+Chromium), SmartScreen itself, and real file locking.
+
+How the installed copy works, without makeup: the shortcut runs
+the bundled `pythonw.exe` on `cronohash_launcher.pyw`, which
+starts this app on 127.0.0.1 with a fresh per-run token, waits
+until it answers, and opens its own application window (a
+Chromium-family browser in app mode, a window profile of its
+own; the default browser only as a logged fallback). A second
+click reuses the running session; the session file carrying the
+token lives in the person's own per-user folder and the token is
+never logged. Closing the window leaves an idle loopback session
+the next click reuses; reinstalling or uninstalling ends it
+first, scoped to the install folder. Keys, bundles and e-mail
+never live inside the program, so uninstalling touches none of
+them. `manifest.json` in the install records the version and the
+SHA-256 of every payload file; the payload is the source itself,
+named file by file in `../packaging/windows/build_installer.py`,
+with the interpreter pinned by hash. amd64 only, no auto-update.
+
+**From source** (Linux, or anywhere with Python 3):
 
     python3 app/cronohash_app.py
 
-That is the honest command. It serves one page to 127.0.0.1 alone,
-on a free port, with a fresh secret token in the address it opens,
-and opens its own window when a Chromium-family browser offers an
-app mode (own window, own name, no address bar); otherwise it uses
-the default browser. Close the terminal window to stop it.
-
-**There is no Windows installer yet.** That is the exact remaining
-slice, and it is not small print: an embedded Python, a
-Portuguese step-by-step installer, desktop icon, own window with
-own name and icon, no terminal on first run, an unsigned-installer
-explanation with a SHA-256 on the download page, and a real
-Windows 11 retest as the final proof. Nothing in this directory
-should be announced as that installer. The path is credible —
-standard library only, one page, no dependencies to bundle beyond
-Python itself — but credible is not built.
+That serves one page to 127.0.0.1 alone, on a free port, with a
+fresh secret token in the address it opens, and opens its own
+window when a Chromium-family browser offers an app mode (own
+window, own name, no address bar); otherwise it uses the default
+browser. Close the terminal window to stop it.
 
 ## What it does, really
 
@@ -107,7 +142,7 @@ escaped before it reaches the page.
     python3 app/test_app.py
 
 Those 11 tests also run inside the project's one suite
-(`proof-of-concept/run_tests.py`, 466 tests at v1.5.0), and
+(`proof-of-concept/run_tests.py`, 476 tests at v1.6.0, the installer's 9 included), and
 `python3 app/cronohash_app.py --version` prints the same release
 as `../VERSION` and the command line.
 
@@ -116,4 +151,4 @@ in `proof-of-concept/test_ots_anchor.py`. The live calendar
 measurement is in `proof-of-concept/OTS_ANCHOR.md` -- the Bitcoin
 branch observed and checked for an unsigned test leaf, one calendar
 of four, never a signed anchor; nothing was submitted live again to
-make this app. Mail diversity was measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail; HTML-only mail stays refused by decision until a new versioned format can say raw bytes were bound and no rendering was. There is still no Windows installer: this app runs with `python3 app/cronohash_app.py`.
+make this app. Mail diversity was measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail; HTML-only mail stays refused by decision until a new versioned format can say raw bytes were bound and no rendering was. Since v1.6.0 this app also installs on Windows (`../download/`, unsigned, tested as a user under Wine in Windows 11 mode, not yet retested by the author on real Windows 11).

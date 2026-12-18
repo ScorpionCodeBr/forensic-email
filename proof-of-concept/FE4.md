@@ -437,8 +437,9 @@ observed live as far as a checked Bitcoin branch for an unsigned test leaf
 (`OTS_ANCHOR.md`), never a signed one. There is no adoption, no deployment,
 mail diversity was measured on a synthetic corpus of 2,326 messages in 36 classes, per-class table in `../docs/research/2026-12-17-round-203-mail-diversity.md` — a synthetic corpus measures the shapes it was told about, so that is not a percentage of real mail (HTML-only refused by decision, above), and no independent review --
 v1.4.0's adversarial code audit closed six real holes and is internal. A
-Portuguese-first local app (`../app/`) signs FE4 in a window; no Windows
-installer yet. FE4 still binds no `Reply-To`, unknown part header, preamble or
+Portuguese-first local app (`../app/`) signs FE4 in a window,
+installable on Windows since v1.6.0 (`../download/`, unsigned,
+tested as a user under Wine in Windows 11 mode, not yet retested by the author on real Windows 11). FE4 still binds no `Reply-To`, unknown part header, preamble or
 epilogue, or remote content, it judges no name honest, and no bundle here
 shows which person held a key, that a message was sent or received, or that
 `From` tells the truth.
