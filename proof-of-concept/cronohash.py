@@ -209,8 +209,8 @@ def _read_file(path, what) -> bytes:
                        f"{exc.strerror or exc}") from None
 
 
-def _read_json(path, what):
-    text = _read_file(path, what)
+def _read_json(path, what, raw=None):
+    text = _read_file(path, what) if raw is None else raw
     try:
         return parse_strict_json(text.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -387,12 +387,12 @@ def command_sign(args) -> int:
     return 0
 
 
-def load_bundle(path):
+def load_bundle(path, raw=None):
     # Public, with bundle_crypto / load_anchor / summary_and_digest:
     # signed_bundle_verifier.py reuses these strict readers rather
     # than copying them, so the CLI and the strict verifier cannot
     # drift into two readings of one bundle.
-    data = _read_json(path, "bundle")
+    data = _read_json(path, "bundle", raw)
     if not isinstance(data, dict) or data.get("format") != BUNDLE_FORMAT:
         raise CliError(f"{path} is not a {BUNDLE_FORMAT} bundle")
     if set(data) != _BUNDLE_KEYS:
@@ -402,9 +402,21 @@ def load_bundle(path):
         # override printed all four raw inside the FAILED line --
         # the clock-claim defect of round 199, arriving through
         # the key set instead of a value.
+        # And bounded (round 208): every differing name used to
+        # be echoed, so a bundle of 500,000 junk keys produced a
+        # 5.4 MB error line -- the presenter choosing how much
+        # the verifier prints -- and one megabyte-long key did
+        # the same alone.  The first few names and the count say
+        # everything a reader can act on; the verdict is the
+        # same rejection either way.
+        differing = sorted(set(data) ^ _BUNDLE_KEYS)
+        shown = ", ".join(
+            repr(name[:60]) + ("..." if len(name) > 60 else "")
+            for name in differing[:8])
+        if len(differing) > 8:
+            shown += f", and {len(differing) - 8} more"
         raise CliError("bundle has unexpected or missing fields: "
-                       + ", ".join(repr(name) for name in
-                                   sorted(set(data) ^ _BUNDLE_KEYS)))
+                       + shown)
     if data["hash_format"] not in ("FE4", "FE3"):
         raise CliError(f"bundle hash format "
                        f"{data['hash_format']!r} is not FE4 or FE3")
@@ -680,9 +692,15 @@ def command_anchor_upgrade(args) -> int:
 
 def command_verify(args) -> int:
     raw = _read_file(args.message, "message")
-    _read_file(args.bundle, "bundle")   # missing is an input error
+    # Read once (round 208): missing is an input error, raised
+    # before the FAILED handling below, and the bytes that were
+    # checked for existence are the bytes that are parsed -- the
+    # file used to be read twice, so a bundle replaced between
+    # the reads was not the one whose presence was established,
+    # and a large hostile bundle was loaded twice over.
+    bundle_raw = _read_file(args.bundle, "bundle")
     try:
-        bundle = load_bundle(args.bundle)
+        bundle = load_bundle(args.bundle, bundle_raw)
         digest, salt, public, signature = bundle_crypto(bundle)
     except CliError as exc:
         print(f"FAILED: {exc}")

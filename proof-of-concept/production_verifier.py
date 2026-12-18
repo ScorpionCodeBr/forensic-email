@@ -210,6 +210,7 @@ stdout), 2 = verifier-configuration / usage error (no verdict).
 import argparse
 import hashlib
 import json
+import re
 import sys
 
 from mail_canonical import canonicalize_mail
@@ -365,6 +366,16 @@ class VerifierConfigError(ValueError):
     """
 
 
+# Round 208, speed only: the lone-surrogate scan below used to
+# ask ord() about every character of every string in Python --
+# most of the cost of parsing a presenter's bundle with a
+# multi-megabyte string (5 MB: 0.33 s of which the scan was the
+# larger part, 0.09 s now), paid before any field was judged.  The
+# same range as a compiled class is searched in C; the set of
+# strings it finds is identical, U+D800 to U+DFFF either way.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def parse_strict_json(text):
     """JSON text -> value, rejecting duplicate keys and non-JSON
     constants (round 139).
@@ -403,7 +414,13 @@ def parse_strict_json(text):
         obj = {}
         for key, value in pairs:
             if key in obj:
-                raise ValueError(f"duplicate JSON object key {key!r}")
+                # Bounded echo (round 208): the key is presenter
+                # text and may be megabytes long; a verdict must
+                # not re-emit it whole.  Ordinary keys print as
+                # before.
+                raise ValueError(
+                    f"duplicate JSON object key {key[:60]!r}"
+                    + ("..." if len(key) > 60 else ""))
             obj[key] = value
         return obj
 
@@ -437,7 +454,7 @@ def parse_strict_json(text):
     while pending:
         item = pending.pop()
         if isinstance(item, str):
-            if any(0xD800 <= ord(c) <= 0xDFFF for c in item):
+            if _LONE_SURROGATE.search(item):
                 raise ValueError(
                     "JSON string carries a lone surrogate, which "
                     "is not Unicode text")

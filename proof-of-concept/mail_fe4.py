@@ -97,6 +97,7 @@ from mail_canonical import (
     _parse_content_type,
     _parse_header_block,
     _split_head_body,
+    _split_multipart,
     _transfer_decode,
     canonicalize_mail,
 )
@@ -702,27 +703,11 @@ def _walk(fields: list, body: bytes, leaves: list,
 
     if maintype.startswith("multipart/"):
         marker = b"--" + boundary.encode("ascii", "strict")
-        parts, current = [], None
-        for match in re.finditer(rb"[^\r\n]*(?:\r\n|\n|\r|$)", body):
-            line = match.group()
-            if not line:
-                continue
-            content = line.rstrip(b"\r\n") \
-                if line.startswith(marker) else b""
-            if content.rstrip(b" \t") in (marker, marker + b"--"):
-                if current is not None:
-                    part = b"".join(current)
-                    for ending in (b"\r\n", b"\n", b"\r"):
-                        if part.endswith(ending):
-                            part = part[:-len(ending)]
-                            break
-                    parts.append(part)
-                current = [] if content.rstrip(b" \t") == marker \
-                    else None
-                if content.rstrip(b" \t") == marker + b"--":
-                    break
-            elif current is not None:
-                current.append(line)
+        # The same candidate split as FE3 (round 208): FE4
+        # runs FE3 first in full, so a missing closing
+        # delimiter has already rejected there, and the flag
+        # is not read again here.
+        parts, _closed = _split_multipart(body, marker)
         entity.children = []
         for part in parts:
             if part.startswith(b"\r\n"):
