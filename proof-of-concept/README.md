@@ -80,7 +80,12 @@ after five corrections of unambiguous shapes falsely rejected,
 digests of everything already signed identical; HTML-only stays
 refused by decision (raw HTML needs a new versioned format whose
 verdict says raw bytes were bound and no rendering was), and huge
-nesting remains slow, with numbers in that log.
+nesting remains slow, with numbers in that log. Round 208
+(`../docs/research/2026-12-18-round-208-hostile-cost.md`) then closed
+an exponential phrase ReDoS, a quadratic encoded-word check and most
+of the nesting amplification with identical digests; declared size
+caps remain an open author decision, so bounded verifier work is
+still not claimed.
 
 The external-audit correction, v1.3.0 (round 198,
 `../AUDIT_RESPONSE.md`), adds `cronohash-bundle/2`: FE4
