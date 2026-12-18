@@ -33,13 +33,17 @@ unit-tested on Linux with injected factories; only the message
 box is Windows-specific, with a printed fallback.
 """
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sys
 import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from datetime import datetime
@@ -124,22 +128,48 @@ def _redirect_streams(data: Path) -> None:
 
 
 def probe(url: str, timeout: float = 1.5) -> bool:
-    """True when ``url`` answers like the CronoHash page itself.
+    """True only when whoever listens at ``url`` proves it holds
+    the session token -- without being told it.
 
-    The page needs the per-run token, so a foreign local server
-    squatting on the recorded port, or a stale session file,
-    never counts as CronoHash running."""
+    The first version fetched the page with the token in the
+    address and believed a public ``<title>``: that authenticated
+    the client, not the server, so any local process squatting
+    on a stale session's port was handed the token and then
+    opened in the app window as CronoHash.  Now the launcher
+    sends a fresh nonce to ``/probe`` and checks the HMAC of it
+    under the token from the session file (the port bound in,
+    so the nonce cannot be relayed to a genuine session
+    elsewhere); the token itself never crosses the socket, in
+    the address or a header.  A session started by an older
+    build has no ``/probe`` and therefore cannot prove itself:
+    it counts as not running, and a fresh session starts on a
+    new port -- the old idle server keeps no key and no e-mail,
+    and uninstalling ends it."""
+    parsed = urllib.parse.urlsplit(url)
+    token = urllib.parse.parse_qs(parsed.query).get("t", [""])[0]
+    if not token or not parsed.port:
+        return False
+    nonce = secrets.token_hex(32)
     try:
         request = urllib.request.Request(
-            url, headers={"User-Agent": "cronohash-launcher"})
+            f"http://127.0.0.1:{parsed.port}/probe?n={nonce}",
+            headers={"User-Agent": "cronohash-launcher"})
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             if resp.status != 200:
                 return False
-            body = resp.read(65536).decode("utf-8", "replace")
+            answer = json.loads(resp.read(4096).decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return False
-    return "<title>CronoHash</title>" in body
-
+    if not isinstance(answer, dict):
+        return False
+    expected = hmac.new(
+        token.encode("utf-8"),
+        f"cronohash-probe-v1:{parsed.port}:{nonce}".encode("ascii"),
+        hashlib.sha256).hexdigest()
+    given = answer.get("proof")
+    return isinstance(given, str) and secrets.compare_digest(
+        given.encode("utf-8", "surrogatepass"),
+        expected.encode("ascii"))
 
 def find_running(data: Path, probe_fn=probe):
     """Address of the session already running, if it proves

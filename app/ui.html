@@ -485,11 +485,11 @@ function summaryHTML(s,fmt){
  for(const f of ["from","to","date","subject"])
   if(s[f]!=null) rows+=`<dt>${t(f)}</dt><dd>${esc(s[f])}</dd>`;
  let parts="";
- if(s.parts) parts="<ul class='parts'>"+s.parts.map(p=>{
+ if(Array.isArray(s.parts)) parts="<ul class='parts'>"+s.parts.filter(p=>p&&typeof p==="object").map(p=>{
    const name=p.role==="body"?t("body"):(p.filename||t("no_name"));
    const kind=p.role==="body"?"":(p.disposition==="attachment"?t("attachment"):t("inline_part"))+" · ";
    return `<li><span>${esc(name)}</span><span class="meta">${kind}${esc(p.content_type)} ${p.size_bytes==null?"":" · "+kb(p.size_bytes)}</span></li>`}).join("")+"</ul>";
- else if(s.attachment_sizes_bytes)
+ else if(Array.isArray(s.attachment_sizes_bytes))
   parts=`<p class="hint">${t("attachment")}: ${s.attachment_sizes_bytes.length} (${s.attachment_sizes_bytes.map(kb).join(", ")||"—"}) · FE3</p>`;
  return `<dl class="summary">${rows}</dl>${parts}`;
 }
@@ -510,7 +510,10 @@ function anchorHTML(a){
  const cals=a.calendars.map(c=>`<li><code>${esc(c.calendar)}</code> — ${esc(c.state)}${
    c.attestations.map(x=>` · ${esc(x.type)} ${esc(x.height)}`).join("")}</li>`).join("")
   +a.failures.map(f=>`<li><code>${esc(f.calendar)}</code> — ${esc(f.error)}</li>`).join("");
- return `<div class="alert ${a.state==="pending"?"warn":"good"}"><div class="title">${state}</div>
+ /* Green only for an attestation: a broken or empty receipt
+    (invalid / no_known_attestation) must never wear the colour
+    of a pass. */
+ return `<div class="alert ${a.state.includes("attested")?"good":a.state==="pending"?"warn":"bad"}"><div class="title">${state}</div>
   <ul>${cals}</ul></div>`;
 }
 const busyBtn=(id,label,disabled)=>`<button class="btn" id="${id}" ${disabled||S.busy?"disabled":""}>${

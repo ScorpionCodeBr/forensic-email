@@ -44,6 +44,8 @@ import argparse
 import base64
 import binascii
 import datetime
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -166,6 +168,13 @@ class _TempFiles:
         path.write_bytes(raw)
         return path
 
+    def scrub(self, text: str) -> str:
+        """Core refusals name the path they read; that path is a
+        temporary directory of ours, and on Windows %TEMP%
+        carries the account name.  The person needs the reason,
+        never our scratch path."""
+        return text.replace(self._dir.name, "<temporary>")
+
 
 def _load_bundle(raw: bytes, tmp):
     if not raw:
@@ -180,11 +189,17 @@ def _load_bundle(raw: bytes, tmp):
         bundle = core.load_bundle(tmp.put("bundle.json", raw))
         crypto = core.bundle_crypto(bundle)
     except core.CliError as exc:
-        raise AppError("bundle_invalid", str(exc)) from None
+        raise AppError("bundle_invalid", tmp.scrub(str(exc))) from None
     return bundle, crypto
 
 
 def _load_key(raw: bytes, tmp):
+    # The core's strict reader takes a path, so the key exists
+    # briefly as a file in our temporary directory (mode 0700
+    # on POSIX, the per-user %TEMP% on Windows), deleted with
+    # the request.  An in-memory reader belongs to the core;
+    # reimplementing its strictness here to avoid the file would
+    # be two readings of a key, which is worse.
     if raw.lstrip()[:1] != b"{":
         raise AppError("key_not_json")
     if _peek_format(raw) == core.BUNDLE_FORMAT:
@@ -192,7 +207,7 @@ def _load_key(raw: bytes, tmp):
     try:
         return core.load_key(tmp.put("key.json", raw))
     except core.CliError as exc:
-        raise AppError("key_invalid", str(exc)) from None
+        raise AppError("key_invalid", tmp.scrub(str(exc))) from None
 
 
 def _peek_format(raw):
@@ -258,14 +273,66 @@ def sign_email(raw: bytes, key_raw: bytes, name: str = "") -> dict:
             "clock_claim": bundle["signer_clock_claim_utc"]}
 
 
+def _safe_summary(summary) -> dict:
+    """A bundle's readable summary, reduced to shapes the window
+    can display.
+
+    The summary is presenter input: the core's strict reader
+    checks only that it is a dict, because the verdict never
+    trusts it (it is recomputed and compared whole).  Display
+    must not trust it either -- ``parts`` as an integer once
+    crashed the mismatch screen with a 500 and blanked the
+    anchor preview.  So anything shown passes through here:
+    known fields, strings where strings belong, a list of part
+    dicts, sizes that are plain non-negative integers, bounded
+    counts and lengths.  Whatever does not fit is dropped, not
+    rendered; an unrecognisable summary degrades to ``{}``.
+    The exact comparison in ``verify_email`` still uses the
+    bundle's raw summary, so sanitising for display can never
+    turn an altered description into a pass."""
+    if not isinstance(summary, dict):
+        return {}
+    out = {}
+    for field in ("from", "to", "date", "subject"):
+        value = summary.get(field)
+        if isinstance(value, str):
+            out[field] = value[:4000]
+    parts = summary.get("parts")
+    if isinstance(parts, list):
+        clean = []
+        for part in parts[:1000]:
+            if not isinstance(part, dict):
+                continue
+            item = {}
+            for field in ("role", "content_type", "filename",
+                          "disposition", "content_id"):
+                value = part.get(field)
+                if isinstance(value, str):
+                    item[field] = value[:1000]
+            size = part.get("size_bytes")
+            if isinstance(size, int) and not isinstance(size, bool) \
+                    and 0 <= size < 2 ** 40:
+                item["size_bytes"] = size
+            clean.append(item)
+        out["parts"] = clean
+    sizes = summary.get("attachment_sizes_bytes")
+    if isinstance(sizes, list):
+        out["attachment_sizes_bytes"] = [
+            n for n in sizes[:1000]
+            if isinstance(n, int) and not isinstance(n, bool)
+            and 0 <= n < 2 ** 40]
+    return out
+
+
 def _summary_differences(described, presented):
     """What visibly differs between the bundle's description and
     the message in hand.  The description is NOT signed, so this
     is a reading aid the UI labels as such -- the failure itself
-    comes from the digest, never from this list."""
+    comes from the digest, never from this list.  Presenter
+    input reaches it only through ``_safe_summary``, so no shape
+    of bundle can raise here."""
     diffs = []
-    if not isinstance(described, dict):
-        return diffs
+    described = _safe_summary(described)
     for field in ("from", "to", "date", "subject"):
         if described.get(field) != presented.get(field):
             diffs.append({"kind": "header", "field": field,
@@ -277,8 +344,6 @@ def _summary_differences(described, presented):
         diffs.append({"kind": "part_count", "described": len(old),
                       "presented": len(new)})
     for i, (a, b) in enumerate(zip(old, new)):
-        if not isinstance(a, dict):
-            continue
         for field in ("filename", "content_type", "disposition",
                       "size_bytes"):
             if a.get(field) != b.get(field):
@@ -287,7 +352,6 @@ def _summary_differences(described, presented):
                               "described": a.get(field),
                               "presented": b.get(field)})
     return diffs
-
 
 def verify_email(raw, bundle_raw, anchor_raw=None, pinned="",
                  name="") -> dict:
@@ -326,7 +390,7 @@ def verify_email(raw, bundle_raw, anchor_raw=None, pinned="",
             return {**base, "verdict": "failed",
                     "failure": "no_canonical_form",
                     "reason": reason_code(str(exc)),
-                    "detail": str(exc)}
+                    "detail": tmp.scrub(str(exc))}
         base["summary"] = summary
         if recomputed != digest:
             return {**base, "verdict": "failed",
@@ -348,7 +412,7 @@ def verify_email(raw, bundle_raw, anchor_raw=None, pinned="",
             except core.CliError as exc:
                 return {**base, "verdict": "failed",
                         "failure": "anchor_refused",
-                        "detail": str(exc)}
+                        "detail": tmp.scrub(str(exc))}
             if (verdict["state"] in ("invalid", "no_known_attestation")
                     or any(c["state"] == "invalid"
                            for c in verdict["calendars"])):
@@ -394,7 +458,7 @@ def anchor_preview(bundle_raw) -> dict:
     return {"commitment_hex": commitment.hex(),
             "bytes": len(commitment),
             "calendars": list(ots_anchor.DEFAULT_CALENDARS),
-            "summary": bundle["summary"],
+            "summary": _safe_summary(bundle["summary"]),
             "clock_claim": bundle["signer_clock_claim_utc"]}
 
 
@@ -430,7 +494,7 @@ def anchor_status(bundle_raw, anchor_raw) -> dict:
             receipt, verdict = core.load_anchor(
                 tmp.put("anchor.json", anchor_raw), digest, signature)
         except core.CliError as exc:
-            raise AppError("anchor_not_this_bundle", str(exc)) from None
+            raise AppError("anchor_not_this_bundle", tmp.scrub(str(exc))) from None
     return {"anchor": _anchor_view(verdict, receipt)}
 
 
@@ -442,7 +506,7 @@ def anchor_upgrade(bundle_raw, anchor_raw, transport=None,
             receipt, _verdict = core.load_anchor(
                 tmp.put("anchor.json", anchor_raw), digest, signature)
         except core.CliError as exc:
-            raise AppError("anchor_not_this_bundle", str(exc)) from None
+            raise AppError("anchor_not_this_bundle", tmp.scrub(str(exc))) from None
     try:
         upgraded = ots_anchor.upgrade(
             receipt,
@@ -541,10 +605,50 @@ def _r_upgrade(p):
     return anchor_upgrade(_file(p, "bundle")[0], _file(p, "anchor")[0])
 
 
+def probe_proof(token: str, port: int, nonce: str) -> str:
+    """The server proving itself to the launcher, without the
+    token ever crossing the socket.
+
+    The launcher sends a fresh nonce to whoever listens on the
+    recorded port; only a holder of the per-run token can answer
+    this HMAC.  The port is bound in, so a squatter cannot relay
+    the nonce to a genuine session listening elsewhere and pass
+    the answer off as its own.  An HMAC oracle is safe here: the
+    token is 256 bits of randomness, and no set of answers
+    recovers it.  The launcher (``packaging/windows/``) computes
+    the same value from its session file; the integration test
+    pins the two sides together."""
+    return hmac.new(token.encode("utf-8"),
+                    f"cronohash-probe-v1:{port}:{nonce}".encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def _token_ok(given, token) -> bool:
+    """compare_digest on str refuses non-ASCII with TypeError,
+    and a request line can carry any bytes: compare as bytes."""
+    return secrets.compare_digest(
+        str(given).encode("utf-8", "surrogatepass"),
+        token.encode("utf-8"))
+
+
+def _without_temp_paths(text: str) -> str:
+    """Belt to ``_TempFiles.scrub``'s braces, for technical
+    detail only -- never applied to message content, which may
+    legitimately contain such a string."""
+    for root in (tempfile.gettempdir(), str(Path.home())):
+        if root and root != "/":
+            text = text.replace(root, "<local>")
+    return text
+
+
 def make_handler(token):
     class Handler(BaseHTTPRequestHandler):
         server_version = "CronoHash"
         sys_version = ""
+        # Per socket operation, not per request: a local client
+        # that opens a connection and then says nothing holds a
+        # thread for half a minute, not forever.
+        timeout = 30
 
         def log_message(self, *args):      # no file names in logs
             pass
@@ -577,6 +681,19 @@ def make_handler(token):
             if not self._loopback_host():
                 return self._json(403, {"ok": False, "code": "forbidden"})
             path, _, query = self.path.partition("?")
+            if path == "/probe":
+                # Challenge-response for the launcher (see
+                # probe_proof).  No token is asked for or sent:
+                # asking would hand it to a squatter, which is
+                # the defect this route exists to close.
+                nonce = dict(p.split("=", 1) for p in query.split("&")
+                             if "=" in p).get("n", "")
+                if not 32 <= len(nonce) <= 128 or any(
+                        c not in "0123456789abcdef" for c in nonce):
+                    return self._json(400, {"ok": False,
+                                            "code": "bad_probe"})
+                return self._json(200, {"ok": True, "proof": probe_proof(
+                    token, self.server.server_address[1], nonce)})
             if path in ("/", "/index.html"):
                 # The page carries the session token, so the page
                 # itself needs it: the address this program opens
@@ -584,7 +701,7 @@ def make_handler(token):
                 # does not.
                 given = dict(p.split("=", 1) for p in query.split("&")
                              if "=" in p).get("t", "")
-                if not secrets.compare_digest(given, token):
+                if not _token_ok(given, token):
                     return self._send(
                         403, ("<!doctype html><meta charset=utf-8>"
                               "<title>CronoHash</title>"
@@ -607,13 +724,20 @@ def make_handler(token):
             self._json(404, {"ok": False, "code": "not_found"})
 
         def do_POST(self):
-            if not self._loopback_host() or not secrets.compare_digest(
+            if not self._loopback_host() or not _token_ok(
                     self.headers.get("X-CronoHash-Token", ""), token):
                 return self._json(403, {"ok": False, "code": "forbidden"})
             name = self.path.split("?", 1)[0].removeprefix("/api/")
             if name not in ROUTES:
                 return self._json(404, {"ok": False, "code": "not_found"})
-            length = int(self.headers.get("Content-Length") or 0)
+            # int() alone accepts "1_0" and raises on "abc" --
+            # a malformed header gets a clean refusal, never a
+            # crashed handler and a dropped connection.
+            declared = (self.headers.get("Content-Length") or "").strip()
+            if not declared.isascii() or not declared.isdigit():
+                return self._json(400, {"ok": False,
+                                        "code": "upload_broken"})
+            length = int(declared)
             if length <= 0 or length > MAX_BODY:
                 return self._json(413, {"ok": False, "code": "too_big"})
             try:
@@ -624,13 +748,19 @@ def make_handler(token):
                 return self._json(400, {"ok": False,
                                         "code": "upload_broken"})
             try:
-                self._json(200, {"ok": True, **ROUTES[name](payload)})
+                result = ROUTES[name](payload)
+                if isinstance(result.get("detail"), str):
+                    result["detail"] = _without_temp_paths(
+                        result["detail"])
+                self._json(200, {"ok": True, **result})
             except AppError as exc:
                 self._json(200, {"ok": False, "code": exc.code,
-                                 "detail": exc.detail, **exc.fields})
+                                 "detail": _without_temp_paths(exc.detail),
+                                 **exc.fields})
             except Exception as exc:       # a sentence, not a traceback
                 self._json(500, {"ok": False, "code": "unexpected",
-                                 "detail": f"{type(exc).__name__}: {exc}"})
+                                 "detail": _without_temp_paths(
+                                     f"{type(exc).__name__}: {exc}")})
 
     return Handler
 
@@ -653,7 +783,22 @@ def own_window_command(browser, url, profile=None):
     No ``--app-id``: that flag names an already-installed web
     app, and inventing an id would claim an installation that
     never happened; the window takes its title and icon from
-    the page itself."""
+    the page itself.
+
+    A stated limit: the address in ``--app=`` carries the
+    per-run token, so the browser's command line does too.
+    On Linux ``/proc/<pid>/cmdline`` is world-readable under
+    the usual mount options, so another local account can read
+    a running session's token there; on Windows a command line
+    is readable by the same user and administrators.  The
+    clean cure -- a one-time handoff code exchanged for a
+    session cookie, so a reload still works -- changes how the
+    installed window authenticates, and that window has not yet
+    been retested on real Windows 11; shipping an unverifiable
+    authentication change to it blind would risk the own window
+    itself.  Recorded, not hidden: this is the next front once
+    the window is confirmed on the real system, and until then
+    a shared Linux machine is the case to know about."""
     command = [browser, f"--app={url}", "--window-size=1180,840",
                "--no-first-run", "--no-default-browser-check"]
     if profile is not None:
