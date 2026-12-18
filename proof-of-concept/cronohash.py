@@ -224,26 +224,78 @@ def _read_json(path, what, raw=None):
                        f"{exc}") from None
 
 
-def _load_key(path):
-    data = _read_json(path, "key file")
+_KEY_IN_MEMORY = "<key in memory>"
+
+
+def _key_from_bytes(raw, source):
+    """The one strict reading of a key, whatever carried it here.
+
+    ``source`` only names the key in a refusal -- a path for a
+    file, a fixed label for bytes -- so a key on disk and the
+    same key in memory are accepted, or refused in the same
+    words, by this single function and cannot drift into two
+    readings.  Strict JSON (no duplicate keys, no non-JSON
+    constants, no lone surrogates), the exact format, exactly
+    the three fields, canonical lowercase hex of the exact
+    sizes, and a public key that really is the seed's.
+    """
+    data = _read_json(source, "key file", raw)
     if not isinstance(data, dict) or data.get("format") != KEY_FORMAT:
-        raise CliError(f"{path} is not a {KEY_FORMAT} key file "
+        raise CliError(f"{source} is not a {KEY_FORMAT} key file "
                        "(make one with: cronohash.py keygen)")
     if set(data) != {"format", "seed_hex", "public_key_hex"}:
-        raise CliError(f"key file {path} has unexpected or missing "
+        raise CliError(f"key file {source} has unexpected or missing "
                        "fields")
     seed = _hex_bytes(data["seed_hex"], 32, "key seed")
     public = _hex_bytes(data["public_key_hex"], 32, "public key")
     if ed25519_public_key(seed) != public:
-        raise CliError(f"key file {path} is inconsistent: the "
+        raise CliError(f"key file {source} is inconsistent: the "
                        "public key does not match the private seed")
     return seed, public
 
 
+def _load_key(path):
+    return _key_from_bytes(_read_file(path, "key file"), path)
+
+
+def load_key_bytes(raw):
+    """A key already in memory, read as strictly as a key file.
+
+    This exists so a front end holding the key's bytes -- the
+    local app, whose window sends the key back only for the
+    signing its owner asked for -- never has to write the
+    private seed to a temporary file just to satisfy a reader
+    that takes a path.  It is the same ``_key_from_bytes`` the
+    path reader ends in, so every rejection is the path
+    reader's, in the same words, with the fixed label
+    ``<key in memory>`` where a path would stand.  The label is
+    fixed on purpose: no caller-supplied name, which could be
+    presenter text, enters a refusal through it.
+
+    What differs, honestly.  Only the filesystem's own refusals
+    are path-only: not found, a directory, unreadable.  No
+    permission check is lost, because the path reader never
+    made one -- keygen creates the file 0600 on POSIX, but
+    loading accepts any readable file whatever its mode, owner
+    or symlinks, and this reader changes none of that.  And
+    "in memory" is not "wiped": bytes are immutable, Python may
+    copy them, and swap or a core dump are the operating
+    system's business.  The claim is exactly that this reader
+    creates no file; the seed still lives in this process for
+    as long as the caller holds it, and whoever holds the seed
+    can sign as that key -- possession of a key, never which
+    person held it.
+    """
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise CliError("a key in memory must be given as bytes")
+    return _key_from_bytes(bytes(raw), _KEY_IN_MEMORY)
+
+
 # The local app (app/cronohash_app.py) is a second front end over
-# this exact core, so the three helpers it needs carry public
-# names: same functions, no behaviour change, and no front end
-# reaching into private names that a refactor could quietly move.
+# this exact core, so the helpers it needs carry public names
+# (load_key_bytes above is one): same functions, no behaviour
+# change, and no front end reaching into private names that a
+# refactor could quietly move.
 load_key = _load_key
 fingerprint = _fingerprint
 safe_display = _safe_display

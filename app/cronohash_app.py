@@ -35,9 +35,11 @@ cross-origin), the Host header must be loopback (DNS rebinding),
 no CORS, a strict CSP, no caching, and bounded request bodies.
 The private key is never stored by the server: it is generated,
 handed to you to save, and sent back by your own window only for
-the signing you asked for.  Uploaded files live in memory, plus a
-temporary directory that is deleted with the request when the
-strict readers of the core need a path.
+the signing you asked for -- and read in memory by the core's
+strict reader, never written to a file here, not even briefly.
+Other uploaded files live in memory, plus a temporary directory
+that is deleted with the request when the strict readers of the
+core need a path.
 """
 
 import argparse
@@ -193,21 +195,23 @@ def _load_bundle(raw: bytes, tmp):
     return bundle, crypto
 
 
-def _load_key(raw: bytes, tmp):
-    # The core's strict reader takes a path, so the key exists
-    # briefly as a file in our temporary directory (mode 0700
-    # on POSIX, the per-user %TEMP% on Windows), deleted with
-    # the request.  An in-memory reader belongs to the core;
-    # reimplementing its strictness here to avoid the file would
-    # be two readings of a key, which is worse.
+def _load_key(raw: bytes):
+    # The core reads a key in memory with the exact strictness
+    # of its path reader (one function in the core, so the two
+    # cannot drift), so the private seed never exists as a file
+    # of ours -- not in a temporary directory, not briefly.
+    # "In memory" is not "wiped": the seed lives in this process
+    # while the request holds it, and swap is the operating
+    # system's business.  No path stands in a refusal either, so
+    # there is no scratch path to scrub out of the detail.
     if raw.lstrip()[:1] != b"{":
         raise AppError("key_not_json")
     if _peek_format(raw) == core.BUNDLE_FORMAT:
         raise AppError("that_is_a_bundle")
     try:
-        return core.load_key(tmp.put("key.json", raw))
+        return core.load_key_bytes(raw)
     except core.CliError as exc:
-        raise AppError("key_invalid", tmp.scrub(str(exc))) from None
+        raise AppError("key_invalid", str(exc)) from None
 
 
 def _peek_format(raw):
@@ -235,8 +239,7 @@ def make_key() -> dict:
 
 
 def key_info(raw: bytes) -> dict:
-    with _TempFiles() as tmp:
-        _seed, public = _load_key(raw, tmp)
+    _seed, public = _load_key(raw)
     return {"public_key_hex": public.hex(),
             "fingerprint": core.fingerprint(public)}
 
@@ -252,8 +255,7 @@ def sign_email(raw: bytes, key_raw: bytes, name: str = "") -> dict:
     renamed attachment pass.  Verifying an old FE3 bundle still
     works, with its limits stated."""
     check_email_bytes(raw, name)
-    with _TempFiles() as tmp:
-        seed, public = _load_key(key_raw, tmp)
+    seed, public = _load_key(key_raw)
     salt = secrets.token_bytes(32)
     summary, digest = _canonical_or_explain(raw, "FE4", salt)
     bundle = {
