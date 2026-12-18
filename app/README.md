@@ -10,8 +10,8 @@ same manual is a tab inside the app.*
 
 ## Install it on Windows, or run it from source
 
-**Windows:** [`../download/CronoHash-Setup-1.6.1.exe`](../download/CronoHash-Setup-1.6.1.exe)
-— 9,679,858 bytes, SHA-256 `8440194c1e3294ccde036fc5a65f5b23d85691738a13a8831373c6b41462e671`
+**Windows:** [`../download/CronoHash-Setup-1.6.2.exe`](../download/CronoHash-Setup-1.6.2.exe)
+— 9,684,925 bytes, SHA-256 `cb680cdea1c475e726e951551ef937595163a509c97e400c8460276a76896e7d`
 (also in the `.sha256` beside it). A Portuguese step-by-step
 wizard, per-user, no administrator, embedded Python so nothing
 else needs installing, a **CronoHash** icon on the desktop and in
@@ -125,9 +125,11 @@ helpers the app needs were given public names (`load_key`,
 `fingerprint`, `safe_display`, same functions, no behaviour
 change), and the app
 and the command line sign and verify each other's bundles, tested
-both ways. Uploaded files live in memory, plus a temporary
-directory deleted with the request when the core's strict readers
-need a path.
+both ways. The private key is read strictly in memory
+(`load_key_bytes`, the same refusals as the path reader) and is
+never written to a file by this app, not even briefly. Other
+uploaded files live in memory, plus a temporary directory deleted
+with the request when the core's strict readers need a path.
 
 A local server is still a server: loopback only, the page itself
 needs the per-run token (another local account guessing the port
@@ -142,7 +144,7 @@ escaped before it reaches the page.
     python3 app/test_app.py
 
 Those 11 tests also run inside the project's one suite
-(`proof-of-concept/run_tests.py`, 490 tests at v1.6.1, the installer's 9 included), and
+(`proof-of-concept/run_tests.py`, 510 tests at v1.6.2, the installer's 9 included), and
 `python3 app/cronohash_app.py --version` prints the same release
 as `../VERSION` and the command line.
 

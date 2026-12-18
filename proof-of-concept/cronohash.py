@@ -109,6 +109,12 @@ from production_verifier import parse_strict_json
 # the documents saying canonical covered content, not byte
 # identity -- rebuilt into the installer so nobody retests a
 # binary with a known defect, golden vectors unchanged.
+# v1.6.2 is a patch (round 210): the private key is read
+# strictly in memory and the app never writes it to a file,
+# hostile-input cost falls at the anchor, verifier and script
+# doors with equivalence proof, and a response-speed ruler
+# measures the main paths -- no new cap invented, golden
+# vectors unchanged.
 # Minor,
 # not major,
 # each time:
@@ -118,7 +124,7 @@ from production_verifier import parse_strict_json
 # nested trust root or non-canonical nested hex stops passing,
 # which no honest bundle ever carried.  Format versions below are
 # a different thing and do not move with it.
-__version__ = "1.6.1"
+__version__ = "1.6.2"
 
 KEY_FORMAT = "cronohash-key/1"
 BUNDLE_FORMAT = "cronohash-signed-email/1"
