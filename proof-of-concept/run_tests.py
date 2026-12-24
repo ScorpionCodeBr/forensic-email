@@ -11,6 +11,12 @@ belong to the same suite and the same count, never a second number
 nobody adds up), calls each `test_*` function, and reports a real
 pass/fail count with a non-zero exit code on any failure.
 
+TestCase classes are collected too (round 212): a module written in
+unittest style used to be silently skipped by the plain-function
+scan above — its tests existed, passed under unittest, and never
+entered this count. Each TestCase method now runs through the real
+unittest machinery (setUp/tearDown included) and counts once.
+
 Usage:
     python3 run_tests.py            # all tests
     python3 run_tests.py -v         # also print each test name as it runs
@@ -19,6 +25,7 @@ Usage:
 import importlib
 import sys
 import traceback
+import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,9 +41,35 @@ def collect() -> list:
         for name in sorted(dir(module)):
             if name.startswith("test_"):
                 fn = getattr(module, name)
-                if callable(fn):
+                if callable(fn) and not (
+                        isinstance(fn, type)
+                        and issubclass(fn, unittest.TestCase)):
                     tests.append((f"{path.stem}::{name}", fn))
+        for case in _iter_test_cases(
+                unittest.TestLoader().loadTestsFromModule(module)):
+            tests.append((f"{path.stem}::{case.id().split('.')[-1]}",
+                          _case_runner(case)))
     return tests
+
+
+def _iter_test_cases(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _iter_test_cases(item)
+        else:
+            yield item
+
+
+def _case_runner(case):
+    def run() -> None:
+        result = unittest.TestResult()
+        case.run(result)
+        if not result.wasSuccessful():
+            details = "".join(
+                tb for _, tb in result.failures + result.errors)
+            raise AssertionError(
+                f"unittest case failed:\n{details}")
+    return run
 
 
 def main() -> int:
