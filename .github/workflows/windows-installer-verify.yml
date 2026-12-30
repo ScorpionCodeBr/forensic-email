@@ -1,0 +1,132 @@
+name: Windows Installer (.exe), SLSA Attestation & Multi-OS Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/windows/**'
+      - 'app/**'
+      - 'proof-of-concept/**'
+      - 'VERSION'
+      - '.github/workflows/windows-installer-verify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: forensic-email-windows-verify
+  cancel-in-progress: true
+
+jobs:
+  build-and-attest-exe:
+    name: Build 64-bit CronoHash .exe (NSIS) & Sign SLSA Provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install NSIS (amd64-unicode) and build CronoHash Windows installer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis
+          makensis -VERSION
+          python3 packaging/windows/build_installer.py . dist-win
+          ls -lh dist-win/
+      - name: Generate Sigstore / SLSA Build Provenance Attestation (free cryptographic signing)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist-win/CronoHash-Setup-*.exe'
+      - name: Upload verified Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: forensic-email-windows-installer-verified
+          path: dist-win/*
+          retention-days: 30
+
+  verify-on-windows:
+    name: Install, Execute, Upgrade & Uninstall .exe on Real Windows
+    needs: build-and-attest-exe
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Prevent CRLF conversion
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: forensic-email-windows-installer-verified
+          path: dist-win
+      - name: Verify SHA-256 and silently install, execute, upgrade, and uninstall .exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem "dist-win\*.sha256" | ForEach-Object {
+            $line = (Get-Content $_.FullName -Raw).Trim()
+            $parts = $line -split '\s+'
+            $expected = $parts[0].ToLowerInvariant()
+            $file = Join-Path "dist-win" $parts[1]
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1])" }
+            Write-Host "[OK] SHA-256 verified: $($parts[1])"
+          }
+
+          $exe = Get-ChildItem "dist-win\CronoHash-Setup-*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No CronoHash-Setup-*.exe found" }
+          $instDir = Join-Path $env:LOCALAPPDATA "Programs\CronoHashTest"
+
+          # 1. Clean silent install
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "/S", "/D=$instDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+
+          # 2. Verify installed layout & registry
+          foreach ($rel in @("python\python.exe", "python\pythonw.exe", "cronohash_launcher.pyw", "app\cronohash_app.py", "Desinstalar.exe")) {
+            $full = Join-Path $instDir $rel
+            if (-not (Test-Path $full)) { throw "Expected installed file missing: $full" }
+          }
+          $reg = Get-ItemProperty "HKCU:\Software\CronoHash" -ErrorAction Stop
+          Write-Host "[OK] Installed to $($reg.InstallLocation)"
+
+          # 3. Execute bundled embedded Python and verify core imports
+          $py = Join-Path $instDir "python\python.exe"
+          & $py -c "import sys; sys.path.insert(0, r'$instDir\app'); sys.path.insert(0, r'$instDir\proof-of-concept'); import cronohash_app, production_verifier; print('FORENSIC_EMAIL_WIN_OK')"
+          if ($LASTEXITCODE -ne 0) { throw "Bundled Python failed forensic-email import check" }
+
+          # 4. Upgrade-in-place
+          $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "/S", "/D=$instDir" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Upgrade-in-place failed ($($p2.ExitCode))" }
+
+          # 5. Silent uninstall & registry cleanup
+          $u = Start-Process -FilePath (Join-Path $instDir "Desinstalar.exe") -ArgumentList "/S", "_?=$instDir" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Silent uninstall failed ($($u.ExitCode))" }
+          Start-Sleep -Seconds 2
+          if (Test-Path "HKCU:\Software\CronoHash") { throw "Registry key HKCU:\Software\CronoHash was not removed" }
+          Write-Host "[OK] CronoHash 64-bit .exe passed install, exec, upgrade, and uninstall on real Windows!"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run native Windows app & security tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install pytest cryptography
+          python -m pytest app/test_app.py app/test_key_never_a_file.py app/test_windows_installer.py -q
+
+  verify-macos:
+    name: Native macOS App & Key-Safety Verification
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run native macOS app & security tests
+        run: |
+          python3 -m pip install pytest cryptography
+          python3 -m pytest app/test_app.py app/test_key_never_a_file.py -q
