@@ -26,8 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Install NSIS (amd64-unicode) and build CronoHash Windows installer
@@ -38,11 +38,11 @@ jobs:
           python3 packaging/windows/build_installer.py . dist-win
           ls -lh dist-win/
       - name: Generate Sigstore / SLSA Build Provenance Attestation (free cryptographic signing)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'dist-win/CronoHash-Setup-*.exe'
       - name: Upload verified Windows installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forensic-email-windows-installer-verified
           path: dist-win/*
@@ -57,8 +57,8 @@ jobs:
       - name: Prevent CRLF conversion
         shell: pwsh
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: forensic-email-windows-installer-verified
           path: dist-win
@@ -107,7 +107,7 @@ jobs:
           Start-Sleep -Seconds 2
           if (Test-Path "HKCU:\Software\CronoHash") { throw "Registry key HKCU:\Software\CronoHash was not removed" }
           Write-Host "[OK] CronoHash 64-bit .exe passed install, exec, upgrade, and uninstall on real Windows!"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run native Windows app & security tests
@@ -122,8 +122,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run native macOS app & security tests
