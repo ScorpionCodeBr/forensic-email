@@ -51,6 +51,14 @@ class ForensicReportTests(unittest.TestCase):
                 self.assertEqual(main([str(p), "--format", "html"]), 0)
             self.assertIn("FAILED", buf.getvalue())
 
+    def test_cli_invalid_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.json"
+            p.write_text("{not-valid-json", encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(main([str(p)]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
